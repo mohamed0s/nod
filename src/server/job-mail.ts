@@ -1006,8 +1006,9 @@ export function createJobMail(options: {
     };
   }
 
-  async function matchMail(turn: TurnRef, signal?: AbortSignal) {
-    await mayApplyMail(pool, turn);
+  async function matchMail(turn?: TurnRef, signal?: AbortSignal) {
+    if (turn) await mayApplyMail(pool, turn);
+    const run = turn?.turnId ?? randomUUID();
     const state = await settings(pool);
     if (!state.account)
       throw failure(
@@ -1095,11 +1096,11 @@ export function createJobMail(options: {
       const target = employerOf(mail, companies);
       return target && target !== 'ambiguous' ? [{ mail, target }] : [];
     });
-    const used = labelled.get(turn.turnId) ?? 0;
+    const used = labelled.get(run) ?? 0;
     const candidates = pending.slice(0, Math.max(0, mostLabels - used));
     const deferred = pending.length - candidates.length;
     if (candidates.length) {
-      labelled.set(turn.turnId, used + candidates.length);
+      labelled.set(run, used + candidates.length);
       if (labelled.size > 200) labelled.delete(labelled.keys().next().value!);
     }
     const checks = new Map<string, boolean | string>();
@@ -1327,108 +1328,106 @@ export function createJobMail(options: {
       return 'done';
     };
 
-    await options.turnWrite(
-      turn,
-      async (client) => {
-        await mayApplyMail(client, turn);
-        await dropOldAccepts(client, ownerId);
-        const current = await eligible(client);
-        for (const id of unreadable)
-          await claim(client, { id, date: new Date().toISOString() }, 'mail_ignored', 'unreadable');
-        for (const mail of mails) {
-          await client.query('SAVEPOINT job_mail_one');
-          try {
-            const outcome = await applyOne(client, mail, current);
-            await client.query('RELEASE SAVEPOINT job_mail_one');
-            if (outcome === 'seen') counts.seenBefore++;
-            else if (outcome === 'unverified') counts.unverified++;
-            else if (outcome === 'misaddressed') counts.misaddressed++;
-            else if (outcome === 'ignored') counts.ignored++;
-            else if (outcome === 'already') counts.already++;
-            else if (outcome === 'withheld') {
-              counts.withheld++;
-              later(mail.date);
-            } else if (outcome === 'later') later(mail.date);
-          } catch (error) {
-            await client.query('ROLLBACK TO SAVEPOINT job_mail_one');
-            logFailure('job_mail_apply_failed', error);
-            reasons.push(
-              `One email couldn't be applied (${plain(message(error), 200)}); Nod tries it again on the next run.`,
-            );
+    const save = async (client: Query) => {
+      if (turn) await mayApplyMail(client, turn);
+      await dropOldAccepts(client, ownerId);
+      const current = await eligible(client);
+      for (const id of unreadable)
+        await claim(client, { id, date: new Date().toISOString() }, 'mail_ignored', 'unreadable');
+      for (const mail of mails) {
+        await client.query('SAVEPOINT job_mail_one');
+        try {
+          const outcome = await applyOne(client, mail, current);
+          await client.query('RELEASE SAVEPOINT job_mail_one');
+          if (outcome === 'seen') counts.seenBefore++;
+          else if (outcome === 'unverified') counts.unverified++;
+          else if (outcome === 'misaddressed') counts.misaddressed++;
+          else if (outcome === 'ignored') counts.ignored++;
+          else if (outcome === 'already') counts.already++;
+          else if (outcome === 'withheld') {
+            counts.withheld++;
             later(mail.date);
-          }
+          } else if (outcome === 'later') later(mail.date);
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT job_mail_one');
+          logFailure('job_mail_apply_failed', error);
+          reasons.push(
+            `One email couldn't be applied (${plain(message(error), 200)}); Nod tries it again on the next run.`,
+          );
+          later(mail.date);
         }
-        counts.accepted = accepted.length;
-        counts.personReplies = personReplies.length;
-        counts.employerReplies = employerReplies.length;
-        counts.toAsk = toAsk.length;
-        counts.unreadable = unreadable.length;
-        if (unreadable.length)
-          reasons.push(
-            `Gmail returned ${unreadable.length} ${unreadable.length === 1 ? 'email' : 'emails'} that Nod couldn't read, such as one too large or in spam, sent mail or drafts, so Nod skipped ${unreadable.length === 1 ? 'it' : 'them'}.`,
-          );
-        if (counts.misaddressed)
-          reasons.push(
-            `${counts.misaddressed} ${counts.misaddressed === 1 ? "email wasn't" : "emails weren't"} sent to the job mail account itself, so Nod didn't apply ${counts.misaddressed === 1 ? 'it' : 'them'}.`,
-          );
-        if (counts.withheld)
-          reasons.push(
-            `Nod's safety check couldn't clear ${counts.withheld} employer ${counts.withheld === 1 ? 'email' : 'emails'}, so ${counts.withheld === 1 ? 'it waits' : 'they wait'} for the next run.`,
-          );
-        if (retried.length)
-          reasons.push(
-            `Nod couldn't label ${retried.length} employer ${retried.length === 1 ? 'email' : 'emails'}, so the next run tries again: ${retried[0]}.`,
-          );
-        if (counts.unverified)
-          reasons.push(
-            `${counts.unverified} ${counts.unverified === 1 ? 'email' : 'emails'} failed Gmail's sender check, so Nod didn't apply ${counts.unverified === 1 ? 'it' : 'them'}.`,
-          );
-        if (toAsk.length)
-          reasons.push(
-            `${toAsk.length} ${toAsk.length === 1 ? 'email matched' : 'emails matched'} nobody, or more than one person, in the job search.`,
-          );
-        const seconds = (ids: string[]) =>
-          mails
-            .filter((mail) => ids.includes(mail.id))
-            .map((mail) => Math.floor(Date.parse(mail.date) / 1000));
-        let cursor = olderThan;
-        let pending = state.run?.pendingOlder ?? null;
-        if (older) {
-          const lowest = Math.min(pending ?? Number.POSITIVE_INFINITY, ...seconds(freshOlder));
-          const recorded =
-            (
-              await client.query<{ count: number }>(
-                "SELECT count(*)::int AS count FROM job_events WHERE owner_id=$1 AND source='gmail' AND source_ref=ANY($2::text[])",
-                [ownerId, older.ids],
-              )
-            ).rows[0]!.count === older.ids.length;
-          if (recorded && !older.more) [cursor, pending] = [null, null];
-          else if (recorded && Number.isFinite(lowest)) [cursor, pending] = [lowest, null];
-          else pending = Number.isFinite(lowest) ? lowest : null;
-        } else if (newest.more) {
-          const lowest = Math.min(...seconds(freshNewest));
-          if (Number.isFinite(lowest)) [cursor, pending] = [lowest, null];
-        }
-        const run: JobMailRun & {
-          retryFrom: string | null;
-          olderThan: number | null;
-          pendingOlder: number | null;
-        } = {
-          at: new Date().toISOString(),
-          counts,
-          reasons: reasons.slice(0, 10),
-          retryFrom,
-          olderThan: cursor,
-          pendingOlder: pending,
-        };
-        await client.query(
-          `INSERT INTO job_profile(owner_id,mail_run) VALUES($1,$2)
-           ON CONFLICT (owner_id) DO UPDATE SET mail_run=$2,mail_failure=NULL`,
-          [ownerId, JSON.stringify(run)],
+      }
+      counts.accepted = accepted.length;
+      counts.personReplies = personReplies.length;
+      counts.employerReplies = employerReplies.length;
+      counts.toAsk = toAsk.length;
+      counts.unreadable = unreadable.length;
+      if (unreadable.length)
+        reasons.push(
+          `Gmail returned ${unreadable.length} ${unreadable.length === 1 ? 'email' : 'emails'} that Nod couldn't read, such as one too large or in spam, sent mail or drafts, so Nod skipped ${unreadable.length === 1 ? 'it' : 'them'}.`,
         );
-      },
-      signal,
-    );
+      if (counts.misaddressed)
+        reasons.push(
+          `${counts.misaddressed} ${counts.misaddressed === 1 ? "email wasn't" : "emails weren't"} sent to the job mail account itself, so Nod didn't apply ${counts.misaddressed === 1 ? 'it' : 'them'}.`,
+        );
+      if (counts.withheld)
+        reasons.push(
+          `Nod's safety check couldn't clear ${counts.withheld} employer ${counts.withheld === 1 ? 'email' : 'emails'}, so ${counts.withheld === 1 ? 'it waits' : 'they wait'} for the next run.`,
+        );
+      if (retried.length)
+        reasons.push(
+          `Nod couldn't label ${retried.length} employer ${retried.length === 1 ? 'email' : 'emails'}, so the next run tries again: ${retried[0]}.`,
+        );
+      if (counts.unverified)
+        reasons.push(
+          `${counts.unverified} ${counts.unverified === 1 ? 'email' : 'emails'} failed Gmail's sender check, so Nod didn't apply ${counts.unverified === 1 ? 'it' : 'them'}.`,
+        );
+      if (toAsk.length)
+        reasons.push(
+          `${toAsk.length} ${toAsk.length === 1 ? 'email matched' : 'emails matched'} nobody, or more than one person, in the job search.`,
+        );
+      const seconds = (ids: string[]) =>
+        mails
+          .filter((mail) => ids.includes(mail.id))
+          .map((mail) => Math.floor(Date.parse(mail.date) / 1000));
+      let cursor = olderThan;
+      let pending = state.run?.pendingOlder ?? null;
+      if (older) {
+        const lowest = Math.min(pending ?? Number.POSITIVE_INFINITY, ...seconds(freshOlder));
+        const recorded =
+          (
+            await client.query<{ count: number }>(
+              "SELECT count(*)::int AS count FROM job_events WHERE owner_id=$1 AND source='gmail' AND source_ref=ANY($2::text[])",
+              [ownerId, older.ids],
+            )
+          ).rows[0]!.count === older.ids.length;
+        if (recorded && !older.more) [cursor, pending] = [null, null];
+        else if (recorded && Number.isFinite(lowest)) [cursor, pending] = [lowest, null];
+        else pending = Number.isFinite(lowest) ? lowest : null;
+      } else if (newest.more) {
+        const lowest = Math.min(...seconds(freshNewest));
+        if (Number.isFinite(lowest)) [cursor, pending] = [lowest, null];
+      }
+      const saved: JobMailRun & {
+        retryFrom: string | null;
+        olderThan: number | null;
+        pendingOlder: number | null;
+      } = {
+        at: new Date().toISOString(),
+        counts,
+        reasons: reasons.slice(0, 10),
+        retryFrom,
+        olderThan: cursor,
+        pendingOlder: pending,
+      };
+      await client.query(
+        `INSERT INTO job_profile(owner_id,mail_run) VALUES($1,$2)
+           ON CONFLICT (owner_id) DO UPDATE SET mail_run=$2,mail_failure=NULL`,
+        [ownerId, JSON.stringify(saved)],
+      );
+    };
+    if (turn) await options.turnWrite(turn, save, signal);
+    else await options.owned(save);
     options.changed();
     const asking = toAsk.length
       ? 'Ask the owner in one short message who each toAsk entry is, by its name and date, and save their answer with person_update. Accepts also wait on the Companies tab of the Jobs page, where the owner can pick the person, add them or dismiss it. '
@@ -1822,8 +1821,14 @@ export function createJobMail(options: {
     return untrustedBlock('job search records', JSON.stringify(value));
   }
 
+  let checking: Promise<unknown> | undefined;
+
   function registerRoutes(app: FastifyInstance) {
     app.get('/api/jobs/mail', () => view(pool));
+    app.post('/api/jobs/mail/check', async () => {
+      await (checking ??= matchMail().finally(() => (checking = undefined)));
+      return view(pool);
+    });
     app.put('/api/jobs/mail', async (request) => {
       const input = parse(
         z

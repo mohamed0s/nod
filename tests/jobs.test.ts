@@ -6744,27 +6744,55 @@ test(
 
         await t.test('a job mail check Gmail refuses is shown until one works', async () => {
           let refused = true;
+          const inbox: string[] = [];
           const y = owner('synthetic-owner-y', false, {
             mailboxes: async () => [{ id: 'gmail-y', address: 'sam@example.test' }],
             mail: {
               list: async () => {
                 if (refused) throw new Error('Gmail answered with HTTP 401 (authError).');
-                return { ids: [], more: false };
+                return { ids: inbox, more: false };
               },
-              read: async () => [],
+              read: async (_connection, ids) =>
+                ids.map((id) => ({
+                  id,
+                  receivedAt: Date.now(),
+                  sender: 'invitations@linkedin.com',
+                  recipients: ['sam@example.test'],
+                  senderName: 'LinkedIn',
+                  subject: 'Sam Example accepted your invitation',
+                  authenticatedDomain: 'linkedin.com',
+                  signedDomains: ['linkedin.com'],
+                  text: '',
+                  links: [],
+                })),
             },
           });
           await y.app.ready();
           await body('PUT', '/api/jobs/mail', { account: 'gmail-y', revision: 0 }, y);
           const check = async () => y.jobs.execute(await turn(y, 'user'), { action: 'match_mail' });
           const view = async (side = y) => body('GET', '/api/jobs/mail', undefined, side);
+          const press = () => request(y, 'POST', '/api/jobs/mail/check');
           await assert.rejects(check(), /HTTP 401 \(authError\)/);
+          assert.match((await press()).json().message, /HTTP 401 \(authError\)/);
           assert.match((await view()).lastFailure.reason, /HTTP 401 \(authError\)/);
           assert.equal((await view(p)).lastFailure, null);
           refused = false;
           await check();
           assert.equal((await view()).lastFailure, null);
           assert.ok((await view()).lastRun.at);
+          const sam = await logged(
+            { ...person('sam-y', 'Mail Example', 'invited'), name: 'Sam Example' },
+            y,
+          );
+          inbox.push('accept');
+          const pressed = await press();
+          assert.equal(pressed.json().lastRun?.counts.accepted, 1, pressed.body);
+          assert.equal(
+            (await pageOf(sam.companyId, y)).people.find(
+              (entry: { id: string }) => entry.id === sam.id,
+            ).status,
+            'accepted',
+          );
           await y.app.close();
         });
 
