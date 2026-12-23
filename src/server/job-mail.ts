@@ -912,9 +912,9 @@ export function createJobMail(options: {
     const own = accept ? await options.ownProfiles(client) : [];
     const [sender, ...more] = [...slugs].filter((slug) => !own.includes(slug));
     const other = accept && sender && !more.length;
-    const could = (row: Person) =>
-      nameKey(row.name) === key && (!other || /^ACoAA/.test(row.profile_key));
     const key = nameKey(name);
+    const agrees = (row: Person) => `${nameKey(row.name)} `.startsWith(`${key} `);
+    const could = (row: Person) => agrees(row) && (!other || /^ACoAA/.test(row.profile_key));
     const linked =
       slugs.size || members.size
         ? await people(
@@ -927,7 +927,7 @@ export function createJobMail(options: {
       return linked.length
         ? { kind: 'ambiguous', name, people: linked }
         : { kind: 'unmatched', name };
-    const found = linked.filter((row) => nameKey(row.name) === key);
+    const found = linked.filter(agrees);
     const pick = (row: Person, by: 'slug' | 'member id' | 'name'): Match =>
       open.includes(row.status)
         ? { kind: 'matched', person: row, by }
@@ -938,9 +938,11 @@ export function createJobMail(options: {
     }
     if (found.length > 1) return { kind: 'ambiguous', name, people: found };
     const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(could);
-    if (named.length === 1) return pick(named[0]!, 'name');
-    if (named.length > 1) return { kind: 'ambiguous', name, people: named };
-    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(could);
+    if (named.length === 1 && nameKey(named[0]!.name) === key) return pick(named[0]!, 'name');
+    if (named.length) return { kind: 'ambiguous', name, people: named };
+    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
+      (row) => could(row) && nameKey(row.name) === key,
+    );
     if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
     if (nameless.length) return { kind: 'ambiguous', name, people: nameless };

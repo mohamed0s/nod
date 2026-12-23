@@ -6796,6 +6796,68 @@ test(
           await y.app.close();
         });
 
+        await t.test(
+          'an accept email with only a first name matches through its profile link',
+          async () => {
+            const inbox: Array<{ name: string; links: string[] }> = [];
+            const z = owner('synthetic-owner-z', false, {
+              mailboxes: async () => [{ id: 'gmail-z', address: 'sam@example.test' }],
+              mail: {
+                list: async () => ({ ids: inbox.map((entry) => entry.name), more: false }),
+                read: async (_connection, ids) =>
+                  inbox
+                    .filter((entry) => ids.includes(entry.name))
+                    .map((entry) => ({
+                      id: entry.name,
+                      receivedAt: Date.now(),
+                      sender: 'invitations@linkedin.com',
+                      recipients: ['sam@example.test'],
+                      senderName: 'LinkedIn',
+                      subject: `${entry.name} accepted your invitation`,
+                      authenticatedDomain: 'linkedin.com',
+                      signedDomains: ['linkedin.com'],
+                      text: '',
+                      links: entry.links,
+                    })),
+              },
+            });
+            await z.app.ready();
+            await body('PUT', '/api/jobs/mail', { account: 'gmail-z', revision: 0 }, z);
+            const invite = (slug: string, name: string) =>
+              logged({ ...person(slug, 'Mail Example', 'invited'), name }, z);
+            const [ada, kim] = [
+              await invite('ada-z', 'Ada Example'),
+              await invite('kim-z', 'Kim Example'),
+            ];
+            await invite('lee-z', 'Lee Example');
+            inbox.push(
+              { name: 'Ada', links: ['https://www.linkedin.com/comm/in/ada-z?trk=synthetic'] },
+              { name: 'Kim', links: [] },
+              { name: 'Lee', links: ['https://www.linkedin.com/comm/in/another-lee'] },
+            );
+            const result = (await body('POST', '/api/jobs/mail/check', undefined, z)) as {
+              lastRun: { counts: Record<string, number> };
+            };
+            assert.deepEqual([result.lastRun.counts.accepted, result.lastRun.counts.toAsk], [1, 2]);
+            const statuses = async () =>
+              Object.fromEntries(
+                (await pageOf(ada.companyId, z)).people.map(
+                  (entry: { name: string; status: string }) => [entry.name, entry.status],
+                ),
+              );
+            assert.deepEqual(await statuses(), {
+              'Ada Example': 'accepted',
+              'Kim Example': 'invited',
+              'Lee Example': 'invited',
+            });
+            const waiting = await body('GET', '/api/jobs/accepts', undefined, z);
+            const asked = waiting.accepts.find((entry: { name: string }) => entry.name === 'Kim');
+            await body('POST', `/api/jobs/accepts/${asked.id}`, { personId: kim.id }, z);
+            assert.equal((await statuses())['Kim Example'], 'accepted');
+            await z.app.close();
+          },
+        );
+
         await t.test('an accept Nod couldn’t match waits for the owner', async () => {
           const inbox: Array<{ id: string; name: string; at: number }> = [];
           const u = owner('synthetic-owner-u', false, {
