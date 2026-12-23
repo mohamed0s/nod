@@ -24,6 +24,7 @@ import { copyContent } from '../lib/clipboard';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
+import { openJobs } from './jobs-address';
 import { PostingCard } from './jobs-postings';
 
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
@@ -747,12 +748,11 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
   );
 }
 
-export function Companies() {
+export function Companies({ open }: { open: string | null }) {
   const [filter, setFilter] = useState<JobCompanyFilter>('all');
-  const [open, setOpen] = useState<string | null>(null);
   return open ? (
-    <CompanyDetail id={open} onBack={() => setOpen(null)} />
+    <CompanyDetail key={open} id={open} onBack={() => openJobs('companies')} />
   ) : (
-    <CompanyList filter={filter} onFilter={setFilter} onOpen={setOpen} />
+    <CompanyList filter={filter} onFilter={setFilter} onOpen={(id) => openJobs('companies', id)} />
   );
 }

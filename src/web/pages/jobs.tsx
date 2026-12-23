@@ -23,9 +23,9 @@ import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
 import { Postings, refreshPostings, Sources } from './jobs-postings';
+import { openJobs, useJobsAddress, type JobView } from './jobs-address';
 import './jobs.css';
 
-type View = 'postings' | 'companies' | 'cvs' | 'profile' | 'templates' | 'sources' | 'helper';
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 
 const checklist: Record<JobSetup['items'][number]['key'], string> = {
@@ -882,10 +882,15 @@ function Templates() {
 
 export function Jobs() {
   const tabsId = useId();
-  const [chosen, setView] = useState<View | null>(null);
+  const address = useJobsAddress();
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
-  const view = chosen ?? (cvs.data?.length ? 'postings' : 'cvs');
+  const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
+  useEffect(() => {
+    document
+      .getElementById(`${tabsId}-${view}`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tabsId, view]);
   useEffect(
     () =>
       subscribeAppEvents(undefined, {
@@ -914,14 +919,14 @@ export function Jobs() {
           { value: 'sources', label: 'Sources' },
           { value: 'helper', label: 'Helper' },
         ]}
-        onValueChange={setView}
+        onValueChange={(next) => openJobs(next)}
       />
       <div id={`${tabsId}-panel`} role="tabpanel" aria-labelledby={`${tabsId}-${view}`}>
         {view === 'cvs' && <Cvs />}
         {view === 'profile' && <Profile />}
         {view === 'templates' && <Templates />}
         {view === 'postings' && <Postings />}
-        {view === 'companies' && <Companies />}
+        {view === 'companies' && <Companies open={address.company} />}
         {view === 'sources' && <Sources />}
         {view === 'helper' && <Helper />}
       </div>
