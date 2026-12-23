@@ -241,10 +241,18 @@ test(
         assert.equal(page.pageId, trackerId);
         assert.equal(page.revision, 3);
         assert.equal(page.created, false);
-        const again = await publish(a, scheduled, {
+        const changed = async ({ turnId }: { turnId: string }) =>
+          (await db.pool.query('SELECT outside_action_at FROM turns WHERE id=$1', [turnId])).rows[0]
+            .outside_action_at !== null;
+        assert.equal(await changed(scheduled), true);
+        const later = await turn(a, 'schedule', {
+          sourceId: `schedule:${randomUUID()}:${randomUUID()}`,
+        });
+        const again = await publish(a, later, {
           pageId: trackerId,
           workspaceFile: 'fresh/tracker.html',
         });
+        assert.equal(await changed(later), false);
         assert.equal(again.unchanged, true);
         assert.equal(again.revision, 3);
         assert.equal((await latest(trackerId)).artifact_title, 'Reading tracker');

@@ -9,6 +9,7 @@ import type { Workspace } from '../ports/computer.ts';
 import { artifactView, type ArtifactService } from './artifacts.ts';
 import { lockKey } from './locks.ts';
 import { afterCommit, transaction } from './transaction.ts';
+import { markTurnChanged } from './turn-work.ts';
 
 type Query = Pick<PoolClient, 'query'>;
 type TurnRef = { threadId: string; turnId: string; signal?: AbortSignal };
@@ -201,12 +202,10 @@ export function createPages(options: {
           name,
         ]);
         const page = (await pages(client, { id: saved.version!.id }))[0]!;
+        const unchanged = existing?.artifact_id === saved.id;
+        if (!unchanged) await markTurnChanged(client, ownerId, turnId);
         afterCommit(client, changed);
-        return {
-          ...toolView(page),
-          created: !existing && page.revision === 1,
-          unchanged: existing?.artifact_id === saved.id,
-        };
+        return { ...toolView(page), created: !existing && page.revision === 1, unchanged };
       });
     } catch (error) {
       await cleanup?.().catch(() => {});
