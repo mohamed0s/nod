@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { create } from 'tar';
-import { hostDatabase, loadDatabase, saveDatabase } from './desktop-database.ts';
+import { hostDatabase, loadDatabase, saveHostDatabase } from './desktop-database.ts';
 import {
   appRunning,
   desktopNames,
@@ -124,33 +124,6 @@ async function containerStates(docker: Docker, names: string[]) {
       return [name.replace(/^\//, ''), { image, running: running === 'true' }];
     }),
   );
-}
-
-async function saveHostDatabase(
-  root: string,
-  url: string | undefined,
-  open: boolean,
-  out: string,
-  log: (line: string) => void,
-) {
-  if (url) {
-    const { tables, rows } = await saveDatabase(url, join(out, 'database'));
-    log(`Saved the database (${tables} tables, ${rows} rows).`);
-    return;
-  }
-  if (open)
-    throw new Error("Nod's database is not running. Back up again once Nod has finished starting.");
-  await create(
-    {
-      cwd: root,
-      file: join(out, 'database.tgz'),
-      gzip: true,
-      portable: true,
-      filter: (path) => !/postmaster\.(?:pid|opts)$|\.log(?:\.start)?$/.test(path),
-    },
-    ['database'],
-  );
-  log('Saved the database folder.');
 }
 
 async function restore(userData: string, from: string, log: (line: string) => void) {

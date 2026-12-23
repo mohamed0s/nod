@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import pg from 'pg';
+import { list } from 'tar';
 import { loadIntegrationIdentity } from '../src/providers/composio/identity.ts';
 import { openLocalSession } from '../src/providers/pi/checkpoint.ts';
 import { createArtifactService } from '../src/server/artifacts.ts';
@@ -25,7 +27,12 @@ import {
   restoreDatabase,
 } from '../scripts/windows/desktop-move/import.ts';
 import { desktopProfile, readPlan, run } from '../scripts/windows/desktop-move/shared.ts';
-import { hostDatabase, loadDatabase, saveDatabase } from '../scripts/windows/desktop-database.ts';
+import {
+  hostDatabase,
+  loadDatabase,
+  saveDatabase,
+  saveHostDatabase,
+} from '../scripts/windows/desktop-database.ts';
 
 const oldOwner = 'local-development';
 const newOwner = randomUUID();
@@ -333,13 +340,33 @@ test('a saved desktop database loads back with its rows, links and counters', sk
     assert.equal(await hostDatabase(place.root), undefined);
     await state(true);
     assert.deepEqual(await hostDatabase(place.root), { url: undefined });
-    await writeFile(
-      join(place.root, 'database', 'data', 'postmaster.pid'),
-      '4242\nC:/synthetic/data\n1700000000\n54999\n\n127.0.0.1\n0\nready\n',
-    );
-    assert.deepEqual(await hostDatabase(place.root), {
-      url: 'postgresql://nod:synthetic-password@127.0.0.1:54999/nod',
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, '127.0.0.1', done));
+    const { port } = closed.address() as { port: number };
+    await new Promise((done) => closed.close(done));
+    const lock = (pid: number) =>
+      writeFile(
+        join(place.root, 'database', 'data', 'postmaster.pid'),
+        `${pid}\nC:/synthetic/data\n1700000000\n${port}\n\n127.0.0.1\n0\nready\n`,
+      );
+    await lock(999_999_999);
+    assert.deepEqual(await hostDatabase(place.root), { url: undefined });
+    await lock(process.pid);
+    const host = await hostDatabase(place.root);
+    assert.deepEqual(host, {
+      url: `postgresql://nod:synthetic-password@127.0.0.1:${port}/nod`,
     });
+    const out = join(place.root, 'saved');
+    await mkdir(out);
+    const save = (open: boolean) => saveHostDatabase(place.root, host!.url, open, out, () => {});
+    await assert.rejects(save(true), /ECONNREFUSED/);
+    assert.deepEqual(await readdir(out), []);
+    await save(false);
+    assert.deepEqual(await readdir(out), ['database.tgz']);
+    const files: string[] = [];
+    await list({ file: join(out, 'database.tgz'), onReadEntry: ({ path }) => files.push(path) });
+    assert.ok(files.includes('database/state.json'));
+    assert.ok(!files.some((path) => path.includes('postmaster')));
   } finally {
     await Promise.all([from.close(), to.close(), place.close()]);
   }

@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import pg from 'pg';
 import { from as copyFrom, to as copyTo } from 'pg-copy-streams';
+import { create } from 'tar';
 import { z } from 'zod';
 
 const stateSchema = z.object({ password: z.string().min(1), ready: z.boolean() });
@@ -39,6 +40,16 @@ async function ownColumns(client: pg.Client) {
 const columnList = (columns: string[]) =>
   columns.map((name) => pg.escapeIdentifier(name)).join(',');
 
+function alive(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 export async function hostDatabase(root: string) {
   const text = await readFile(join(root, 'database', 'state.json'), 'utf8').catch(() => undefined);
   if (text === undefined) return undefined;
@@ -51,7 +62,7 @@ export async function hostDatabase(root: string) {
   const port = Number(lock[3]);
   return {
     url:
-      Number.isInteger(port) && port > 0
+      alive(Number(lock[0])) && Number.isInteger(port) && port > 0
         ? `postgresql://nod:${encodeURIComponent(state.data.password)}@127.0.0.1:${port}/nod`
         : undefined,
   };
@@ -69,8 +80,8 @@ async function connected<T>(url: string, work: (client: pg.Client) => Promise<T>
 }
 
 export async function saveDatabase(url: string, folder: string) {
-  await mkdir(folder, { recursive: true });
   return connected(url, async (client) => {
+    await mkdir(folder, { recursive: true });
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const rows = await ownColumns(client);
     const tables: z.infer<typeof indexSchema>['tables'] = [];
@@ -139,4 +150,34 @@ export async function loadDatabase(url: string, folder: string) {
     await client.query('COMMIT');
     return { tables: tables.length, rows: tables.reduce((total, table) => total + table.rows, 0) };
   });
+}
+
+export async function saveHostDatabase(
+  root: string,
+  url: string | undefined,
+  open: boolean,
+  out: string,
+  log: (line: string) => void,
+) {
+  if (url)
+    try {
+      const { tables, rows } = await saveDatabase(url, join(out, 'database'));
+      log(`Saved the database (${tables} tables, ${rows} rows).`);
+      return;
+    } catch (error) {
+      if (open || (error as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw error;
+    }
+  if (open)
+    throw new Error("Nod's database is not running. Back up again once Nod has finished starting.");
+  await create(
+    {
+      cwd: root,
+      file: join(out, 'database.tgz'),
+      gzip: true,
+      portable: true,
+      filter: (path) => !/postmaster\.(?:pid|opts)$|\.log(?:\.start)?$/.test(path),
+    },
+    ['database'],
+  );
+  log('Saved the database folder.');
 }

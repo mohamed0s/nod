@@ -11151,7 +11151,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(document.querySelector('[role="status"] [role="status"]'), null);
         await act(async () => history.querySelector('summary').click());
         await settle(() => history.open);
-        await render({ streams: { 'synthetic-stream': { text: 'Synthetic partial result' } } });
+        await render({ streams: { 'synthetic-stream': 'Synthetic partial result' } });
         assert.equal(document.querySelector('.thinking').hidden, true);
         assert.equal(document.querySelector('.thinking details'), history);
         state = { ...state, activity: [{ ...activity, step: 'Checking the return journey', recent }] };

@@ -1354,6 +1354,28 @@ test(
         Object.fromEntries(['new', 'known', 'merged', 'skipped'].map((key) => [key, result[key]]));
 
       await t.test(
+        'a turn that changed job records is marked, so a failure never runs it again',
+        async () => {
+          const changed = async ({ turnId }: { turnId: string }) =>
+            (await db.pool.query('SELECT outside_action_at FROM turns WHERE id=$1', [turnId]))
+              .rows[0].outside_action_at !== null;
+          const [label] = await mains(a.ownerId);
+          const event = await turn(a, 'event');
+          await assert.rejects(
+            a.jobs.execute(event, { action: 'cv_main', label }),
+            /owner message/,
+          );
+          assert.equal(await changed(event), false);
+          const started = await turn(a, 'user');
+          for (const action of ['setup_status', 'sources', 'sync'])
+            await a.jobs.execute(started, { action });
+          assert.equal(await changed(started), false);
+          await a.jobs.execute(started, { action: 'cv_main', label });
+          assert.equal(await changed(started), true);
+        },
+      );
+
+      await t.test(
         'imports drop the same job by link and by company, title and place',
         async () => {
           const run = await turn(a, 'user');
@@ -1435,6 +1457,34 @@ test(
           );
         },
       );
+
+      await t.test('a task imports from its own folder and from the shared one', async () => {
+        const side = owner('synthetic-owner-folders');
+        const place = await turn(side, 'user');
+        const folder = `tasks/${randomUUID()}`;
+        const task = { ...place, workspaceDir: `/workspace/${place.threadId}/${folder}` };
+        const board = (title: string) => [
+          {
+            url: `https://jobs.example.test/${title.toLowerCase().replaceAll(' ', '-')}`,
+            title,
+            company: `${title} Co`,
+            location: 'Example City',
+          },
+        ];
+        const imported = async (workspaceFile: string) =>
+          records(
+            await side.jobs.execute(task, { action: 'import', workspaceFile, source: 'web' }),
+          ).postings.map((posting: { title: string }) => posting.title);
+        put(place.threadId, 'results.json', board('Main analyst'));
+        await assert.rejects(imported('results.json'), /couldn't read results\.json/);
+        put(place.threadId, `${folder}/results.json`, board('Task analyst'));
+        assert.deepEqual(await imported('results.json'), ['Task analyst']);
+        put(place.threadId, 'shared/boards.json', board('Shared analyst'));
+        assert.deepEqual(await imported('shared/boards.json'), ['Shared analyst']);
+        put(place.threadId, `${folder}/shared/boards.json`, board('Private analyst'));
+        assert.deepEqual(await imported('shared/boards.json'), ['Private analyst']);
+        await assert.rejects(imported('../../../elsewhere/boards.json'), /outside this workspace/);
+      });
 
       await t.test('schedules may import and check postings; other work may not', async () => {
         const event = await turn(a, 'event');
