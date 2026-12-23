@@ -36,6 +36,7 @@ export function languageSelect(
   return (
     <select
       className="input"
+      aria-label="Language"
       value={custom ? 'other' : value}
       onChange={(event) => onPick(event.target.value === 'other' ? null : event.target.value)}
     >

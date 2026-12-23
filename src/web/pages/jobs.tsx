@@ -100,6 +100,7 @@ function Checklist({
   onAsk(text: string): void;
 }) {
   const mail = usePageData<JobMailView>(mailPath);
+  const [mailOpen, setMailOpen] = useState(false);
   if (setup.items.every((item) => item.done)) return null;
   return (
     <section className="jobs-checklist" aria-labelledby="jobs-checklist-title">
@@ -120,15 +121,25 @@ function Checklist({
                   Open {target.label}
                 </Button>
               )}
+              {item.key === 'mail' && !item.done && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={mailOpen}
+                  onClick={() => setMailOpen(!mailOpen)}
+                >
+                  {mailOpen ? 'Close' : 'Set up'}
+                </Button>
+              )}
+              {item.key === 'mail' && !item.done && mailOpen && mail.data && (
+                <div className="jobs-checklist-mail">
+                  <MailSetup view={mail.data} onAsk={onAsk} />
+                </div>
+              )}
             </li>
           );
         })}
       </ul>
-      {mail.data && setup.items.some((item) => item.key === 'mail' && !item.done) && (
-        <div className="jobs-checklist-mail">
-          <MailSetup view={mail.data} onAsk={onAsk} />
-        </div>
-      )}
     </section>
   );
 }
@@ -889,7 +900,7 @@ export function Jobs({ onAsk }: { onAsk(text: string): void }) {
     document
       .getElementById(`${tabsId}-${view}`)
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [tabsId, view]);
+  }, [tabsId, view, cvs.data?.length]);
   useEffect(
     () =>
       subscribeAppEvents(undefined, {

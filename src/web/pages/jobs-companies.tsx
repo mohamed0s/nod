@@ -28,7 +28,7 @@ import { replaceNavigation } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
 import { jobsPath, openJobs } from './jobs-address';
-import { automaticText, automationPath } from './jobs-automation';
+import { automaticText, automationPath, listed } from './jobs-automation';
 import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
@@ -296,6 +296,7 @@ function AddPersonForm({
           <Field label="Status">
             <select
               className="input"
+              aria-label="Status"
               value={form.status}
               onChange={(event) =>
                 setForm({ ...form, status: event.target.value as typeof form.status })
@@ -746,10 +747,10 @@ function DraftBox({
 }
 
 const typedFields = [
-  { name: 'first_name', send: 'name', label: 'Their name' },
-  { name: 'role', send: 'role', label: 'Role' },
-  { name: 'programme', send: 'programme', label: 'Programme' },
-  { name: 'track', send: 'track', label: 'Track' },
+  { name: 'first_name', send: 'name', label: 'Their name', need: 'their name' },
+  { name: 'role', send: 'role', label: 'Role', need: 'a role' },
+  { name: 'programme', send: 'programme', label: 'Programme', need: 'a programme' },
+  { name: 'track', send: 'track', label: 'Track', need: 'a track' },
 ] as const;
 type TypedField = (typeof typedFields)[number]['name'];
 const profileFields: Record<string, string> = {
@@ -766,7 +767,7 @@ function missingText(missing: string[]) {
     ...(profile.length ? [`Add ${profile.join(' and ')} on the Profile tab.`] : []),
     ...(here.length
       ? [
-          `Your template needs ${here.map((field) => field.label.toLowerCase()).join(', ')} for this person.`,
+          `Your template needs ${listed.format(here.map((field) => field.need))} for this person: fill ${here.length === 1 ? 'it' : 'them'} in here.`,
         ]
       : []),
     'Then select Make it.',
@@ -930,7 +931,12 @@ function MergeCompany({
         label="The same company, saved under another name"
         hint="Its people, postings and apply chat move here, and its name is kept as another name of this one. This can’t be undone."
       >
-        <select className="input" value={from} onChange={(event) => setFrom(event.target.value)}>
+        <select
+          className="input"
+          aria-label="The same company, saved under another name"
+          value={from}
+          onChange={(event) => setFrom(event.target.value)}
+        >
           <option value="">Choose a company</option>
           {others.map((entry) => (
             <option key={entry.id} value={entry.id}>

@@ -291,6 +291,7 @@ export function Postings() {
           <Field label="Score">
             <select
               className="input"
+              aria-label="Score"
               value={minScore}
               onChange={(event) => {
                 setMinScore(event.target.value);
@@ -305,6 +306,7 @@ export function Postings() {
           <Field label="Source">
             <select
               className="input"
+              aria-label="Source"
               value={source}
               onChange={(event) => {
                 setSource(event.target.value as JobSourceKind | '');

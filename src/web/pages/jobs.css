@@ -18,15 +18,22 @@
 }
 .jobs-checklist li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
+.jobs-checklist li > svg {
+  flex: none;
+}
+.jobs-checklist li > span {
+  flex: 1 1 200px;
+  min-width: 0;
+}
 .jobs-checklist-mail {
   display: grid;
+  flex: 1 1 100%;
   gap: 12px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--accent-border);
+  padding: 12px 0;
 }
 .jobs-mail-setup {
   align-items: center;

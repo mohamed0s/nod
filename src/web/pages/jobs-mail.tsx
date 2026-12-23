@@ -63,6 +63,7 @@ export function MailSetup({ view, onAsk }: { view: JobMailView; onAsk: Ask }) {
         >
           <select
             className="input"
+            aria-label="Gmail account linked to LinkedIn"
             value={account?.id ?? ''}
             disabled={busy}
             onChange={(event) => void choose(event.target.value)}
@@ -89,31 +90,33 @@ export function MailSetup({ view, onAsk }: { view: JobMailView; onAsk: Ask }) {
           another.
         </Notice>
       )}
-      <div className="jobs-actions jobs-mail-setup">
-        <span className="jobs-meta">
-          {schedule?.enabled
-            ? `Schedule "${schedule.title}" is on. It checks every 30 minutes and skips the run when the account has no new mail.`
-            : schedule
-              ? `Schedule "${schedule.title}" is paused, so Nod doesn't notice accepts by email.`
-              : account
-                ? 'The button asks Nod in chat to check it every 30 minutes from 8:00 to 22:30.'
-                : 'Choose the account first. Then Nod can check it every 30 minutes.'}
-        </span>
-        {schedule && !schedule.enabled && (
-          <Button size="sm" variant="secondary" onClick={() => navigate('/tasks')}>
-            Open Scheduled
-          </Button>
-        )}
-        {!schedule && (
-          <Button
-            size="sm"
-            disabled={!account || busy}
-            onClick={() => account && onAsk(scheduleRequest(account.address))}
-          >
-            Check it every 30 minutes
-          </Button>
-        )}
-      </div>
+      {(schedule || view.accounts.length > 0) && (
+        <div className="jobs-actions jobs-mail-setup">
+          <span className="jobs-meta">
+            {schedule?.enabled
+              ? `Schedule "${schedule.title}" is on. It checks every 30 minutes and skips the run when the account has no new mail.`
+              : schedule
+                ? `Schedule "${schedule.title}" is paused, so Nod doesn't notice accepts by email.`
+                : account
+                  ? 'The button asks Nod in chat to check it every 30 minutes from 8:00 to 22:30.'
+                  : 'Choose the account first. Then Nod can check it every 30 minutes.'}
+          </span>
+          {schedule && !schedule.enabled && (
+            <Button size="sm" variant="secondary" onClick={() => navigate('/tasks')}>
+              Open Scheduled
+            </Button>
+          )}
+          {!schedule && (
+            <Button
+              size="sm"
+              disabled={!account || busy}
+              onClick={() => account && onAsk(scheduleRequest(account.address))}
+            >
+              Check it every 30 minutes
+            </Button>
+          )}
+        </div>
+      )}
       {error && <Notice>{error}</Notice>}
     </>
   );

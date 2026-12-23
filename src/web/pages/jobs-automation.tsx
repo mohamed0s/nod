@@ -43,8 +43,11 @@ export function blockedBy(reason: JobAutomationReason) {
 
 export function automaticText(automation: JobAutomation | null, daily: string, open: boolean) {
   if (!automation) return '';
-  if (!automation.opensChats)
-    return `Nod doesn't open an apply chat by itself right now, because ${listed.format(automation.reasons.flatMap((reason) => blockedBy(reason) ?? []))}. You can still tick No luck, apply here.`;
+  if (!automation.opensChats) {
+    const why = listed.format(automation.reasons.flatMap((reason) => blockedBy(reason) ?? []));
+    const model = automation.reasons.some((reason) => reason.key === 'model');
+    return `Nod doesn't open an apply chat by itself right now, because ${why}.${model ? '' : ' You can still tick No luck, apply here.'}`;
+  }
   const rule = automation.reasons.find((reason) => reason.key === 'rule');
   return `${open ? 'Nod' : 'Once it has an open posting, Nod'} opens one chat by itself, for at most ${daily} a day${
     rule?.state === 'missing'
