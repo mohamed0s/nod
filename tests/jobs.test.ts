@@ -6243,6 +6243,21 @@ test(
           );
           const kept = await move(companyId, id, 'invited');
           assert.deepEqual([kept.draft, kept.times], ['My own words.', { invited }]);
+
+          const met = await logged(person('undated-example', 'Undated Example', 'accepted'));
+          const { today } = (await pageOf(met.companyId)).waves;
+          const undated = await move(met.companyId, met.id, 'invited');
+          assert.deepEqual([undated.times, undated.statusAt], [{}, null]);
+          assert.equal((await pageOf(met.companyId)).waves.today, today);
+          await settle(q, { waves: { size: 1, max: 2 } });
+          assert.equal((await pageOf(met.companyId)).waves.state, 'waiting');
+          await db.pool.query(
+            "UPDATE job_people SET created_at=now()-interval '8 days' WHERE id=$1",
+            [met.id],
+          );
+          assert.equal((await pageOf(met.companyId)).waves.state, 'next');
+          await settle(q, { waves: { size: 5, max: 10 } });
+          await body('DELETE', `/api/jobs/companies/${met.companyId}`, undefined, q);
         });
 
         await t.test('a person can be added on the page, once', async () => {

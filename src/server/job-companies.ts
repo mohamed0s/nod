@@ -705,7 +705,7 @@ export function createJobCompanies(options: {
        FROM job_companies c
        LEFT JOIN LATERAL (SELECT count(*)::int AS open,max(j.score) AS best FROM job_postings j
          WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')) p ON true
-       LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',e.invited_at,
+       LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',COALESCE(e.invited_at,e.created_at),
            'asked_at',e.asked_at,'declined_at',e.declined_at)) AS people,max(e.updated_at) AS active
          FROM job_people e WHERE e.owner_id=c.owner_id AND e.company_id=c.id) f ON true
        WHERE c.owner_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
@@ -918,10 +918,15 @@ export function createJobCompanies(options: {
       ...undone,
       ...(undone.includes('asked_at') ? ['follow_up', 'follow_up_at'] : []),
     ];
+    const original = !undone.length
+      ? 'now()'
+      : status === 'invited'
+        ? column
+        : `${column},LEAST(${undone.join(',')}),now()`;
     return write(label, { profile: fields.profile_key, urn: fields.member_urn }, async () => {
       await client.query(
         `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,
-           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,${undone.length ? `${column},LEAST(${undone.join(',')}),` : ''}now()) ELSE ${column} END,
+           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,${original}) ELSE ${column} END,
            ${cleared.map((name) => `${name}=NULL,`).join('')}revision=revision+1,updated_at=now()
          WHERE owner_id=$1 AND id=$2`,
         [
