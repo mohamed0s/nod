@@ -6043,6 +6043,36 @@ test(
           );
         });
 
+        await t.test(
+          'filters and search reach every posting, and the counts match them',
+          async () => {
+            const l = owner('synthetic-owner-l');
+            await l.app.ready();
+            await db.pool.query(
+              `INSERT INTO job_postings(id,owner_id,url_key,url,title,company,location,score,status)
+             SELECT gen_random_uuid(),$1,'list.example.test/'||n,'https://list.example.test/'||n,
+               CASE WHEN n%2=0 THEN 'Data Analyst' ELSE 'Nurse' END,'List Example','Zedland',
+               CASE WHEN n<=1200 THEN 4 ELSE 2 END,CASE WHEN n%10=0 THEN 'skipped' ELSE 'new' END
+             FROM generate_series(1,1300) n`,
+              [l.ownerId],
+            );
+            const read = (query: string) =>
+              body('GET', `/api/jobs/postings?${query}`, undefined, l);
+            const good = await read('minScore=3');
+            assert.deepEqual([good.postings.length, good.total], [100, 1080]);
+            assert.deepEqual([good.counts.new, good.counts.skipped], [1080, 120]);
+            assert.equal((await read('minScore=3&limit=1100')).postings.length, 1080);
+            const found = await read('search=ANALYST%20zedland&minScore=3&status=all');
+            assert.deepEqual(
+              [found.total, found.counts.new, found.counts.skipped],
+              [600, 480, 120],
+            );
+            const none = await read('source=telegram');
+            assert.deepEqual([none.total, none.counts.new], [0, 0]);
+            await l.app.close();
+          },
+        );
+
         const pings: string[] = [];
         const q = owner('synthetic-owner-q', false, {
           notify: async (_client, notice) => {

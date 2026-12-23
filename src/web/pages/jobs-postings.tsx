@@ -14,6 +14,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { pageDataCache } from '../lib/page-data-cache';
+import { JobSearch, useKept } from './jobs-list';
 import { JobMail, refreshJobMail } from './jobs-mail';
 
 type StatusFilter = JobPostingStatus | 'all';
@@ -71,14 +72,11 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
   const format = useDateFormat();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const move = async (status: JobPostingStatus) => {
+  const change = async (method: 'PATCH' | 'DELETE', body?: unknown) => {
     setBusy(true);
     setError('');
     try {
-      await send(`/api/jobs/postings/${posting.id}`, 'PATCH', {
-        status,
-        revision: posting.revision,
-      });
+      await send(`/api/jobs/postings/${posting.id}`, method, body);
       onChanged();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -87,6 +85,8 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
       setBusy(false);
     }
   };
+  const move = (status: JobPostingStatus) =>
+    change('PATCH', { status, revision: posting.revision });
   const place = [posting.company, posting.location].filter(Boolean).join(' · ');
   const programme = [posting.programme, posting.track].filter(Boolean).join(' · ');
   const note = posting.summary || posting.excerpt;
@@ -220,10 +220,13 @@ export function Postings() {
   const [status, setStatus] = useState<StatusFilter>('new');
   const [minScore, setMinScore] = useState('');
   const [source, setSource] = useState<JobSourceKind | ''>('');
+  const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(100);
+  const filtered = Boolean(minScore || source || search);
   const query = new URLSearchParams({ status, limit: String(limit) });
   if (minScore) query.set('minScore', minScore);
   if (source) query.set('source', source);
+  if (search) query.set('search', search);
   const path = `/api/jobs/postings?${query}`;
   useEffect(() => {
     postingsPath = path;
@@ -232,7 +235,8 @@ export function Postings() {
     };
   }, [path]);
   const data = usePageData<JobPostingsView>(path);
-  const counts = data.data?.counts;
+  const view = useKept(data.data, status);
+  const counts = view?.counts;
   const total = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : undefined;
   return (
     <div className="jobs-panel">
@@ -254,12 +258,22 @@ export function Postings() {
             setLimit(100);
           }}
         />
+        <JobSearch
+          label="Search title, company or place"
+          onSearch={(value) => {
+            setSearch(value);
+            setLimit(100);
+          }}
+        />
         <div className="jobs-numbers">
           <Field label="Score">
             <select
               className="input"
               value={minScore}
-              onChange={(event) => setMinScore(event.target.value)}
+              onChange={(event) => {
+                setMinScore(event.target.value);
+                setLimit(100);
+              }}
             >
               <option value="">Any score</option>
               <option value="3">3 or more</option>
@@ -270,7 +284,10 @@ export function Postings() {
             <select
               className="input"
               value={source}
-              onChange={(event) => setSource(event.target.value as JobSourceKind | '')}
+              onChange={(event) => {
+                setSource(event.target.value as JobSourceKind | '');
+                setLimit(100);
+              }}
             >
               <option value="">Every source</option>
               {(Object.keys(sourceLabels) as JobSourceKind[]).map((kind) => (
@@ -285,24 +302,31 @@ export function Postings() {
       <div id={`${tabsId}-list`} role="tabpanel" aria-labelledby={`${tabsId}-${status}`}>
         {data.error ? (
           <Notice>Could not load postings. {data.error}</Notice>
-        ) : !data.data ? (
+        ) : !view ? (
           <Loading label="Loading postings…" />
-        ) : data.data.postings.length ? (
-          <div className="saved-plan-list">
-            {data.data.postings.map((posting) => (
+        ) : view.postings.length ? (
+          <div className="saved-plan-list" aria-busy={!data.data}>
+            {view.postings.map((posting) => (
               <PostingCard key={posting.id} posting={posting} onChanged={refreshPostings} />
             ))}
-            {data.data.postings.length < data.data.total && limit < 500 && !minScore && !source && (
-              <Button size="sm" variant="ghost" onClick={() => setLimit(limit + 100)}>
-                Show more
+            {view.postings.length < view.total && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!data.data}
+                onClick={() => setLimit(limit + 100)}
+              >
+                Show more ({view.postings.length} of {view.total} shown)
               </Button>
             )}
           </div>
         ) : (
           <p className="muted">
-            {status === 'new'
-              ? 'No new postings. The Job radar adds them each morning, or ask Nod to look for jobs.'
-              : 'No postings here.'}
+            {filtered
+              ? `No ${status === 'all' ? '' : `${statusLabels[status].toLowerCase()} `}postings match your search and filters.`
+              : status === 'new'
+                ? 'No new postings. The Job radar adds them each morning, or ask Nod to look for jobs.'
+                : 'No postings here.'}
           </p>
         )}
       </div>

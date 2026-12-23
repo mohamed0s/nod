@@ -87,7 +87,7 @@ Nod also suggests a few public Telegram job channels for your regions and roles.
 
 ## Postings
 
-The **Postings** tab lists the jobs Nod found, best score first. Filter by status (new, shortlisted, applied, skipped or all), score and source. Each posting shows its score (a short check, or **full** for a full score), Nod's one-line reason and where it came from. Its title opens the job in a new tab. A posting Nod [applied to](#applying) shows **Applied on** with the date, the site's reference and its tailored CV, and **Apply chat** opens the chat that applied.
+The **Postings** tab lists the jobs Nod found, best score first. Search by title, company or place, and filter by status (new, shortlisted, applied, skipped or all), score and source. The number on each status counts what matches your search and filters, and **Show more** goes on until every match is shown. Each posting shows its score (a short check, or **full** for a full score), Nod's one-line reason and where it came from. Its title opens the job in a new tab. A posting Nod [applied to](#applying) shows **Applied on** with the date, the site's reference and its tailored CV, and **Apply chat** opens the chat that applied.
 
 Select **Shortlist** or **Skip**, or **Back to new**. Select **I applied** when you applied yourself, for example in your own browser. Your choice stays: the Job radar changes the status of new postings only. If a posting changed since you loaded the list, Nod doesn't save your change and asks you to reload.
 
@@ -99,7 +99,7 @@ The **Sources** tab lists your Telegram channels, with when Nod last read each o
 
 The **Companies** tab lists each company with open postings or people, with its best score and how many people you invited, how many accepted, how many you asked for a referral and how many replied, with a badge for the last email the company sent you (**Interview**, **Rejected** or **Email reply**) and one for [follow-ups](#follow-ups) due. Every posting joins its company by name, so "Example Co" and "Example Co, Inc." are one company. A posting whose company is hidden, such as "Confidential" or "N/A", joins no company.
 
-Filter the list:
+Search the list by name, or filter it:
 
 | Filter                  | Shows companies where                                           |
 | ----------------------- | --------------------------------------------------------------- |

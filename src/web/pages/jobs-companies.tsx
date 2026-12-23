@@ -25,6 +25,7 @@ import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
 import { openJobs } from './jobs-address';
+import { JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
@@ -195,8 +196,9 @@ function CompanyList({
   onOpen(id: string): void;
 }) {
   const tabsId = useId();
+  const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(100);
-  const path = `/api/jobs/companies?${new URLSearchParams({ filter, limit: String(limit) })}`;
+  const path = `/api/jobs/companies?${new URLSearchParams({ filter, limit: String(limit), ...(search ? { search } : {}) })}`;
   useEffect(() => {
     listPath = path;
     return () => {
@@ -204,6 +206,7 @@ function CompanyList({
     };
   }, [path]);
   const data = usePageData<JobCompaniesView>(path);
+  const view = useKept(data.data, filter);
   return (
     <div className="jobs-panel">
       <div className="jobs-filters">
@@ -217,33 +220,47 @@ function CompanyList({
           items={jobCompanyFilters.map((value) => ({
             value,
             label: filterLabels[value],
-            count: data.data?.counts[value],
+            count: view?.counts[value],
           }))}
           onValueChange={(value) => {
             onFilter(value);
             setLimit(100);
           }}
         />
+        <JobSearch
+          label="Search companies"
+          onSearch={(value) => {
+            setSearch(value);
+            setLimit(100);
+          }}
+        />
       </div>
       <div id={`${tabsId}-list`} role="tabpanel" aria-labelledby={`${tabsId}-${filter}`}>
-        {data.data && <p className="jobs-meta jobs-invites">{invitesText(data.data.invites)}</p>}
+        {view && <p className="jobs-meta jobs-invites">{invitesText(view.invites)}</p>}
         {data.error ? (
           <Notice>Could not load companies. {data.error}</Notice>
-        ) : !data.data ? (
+        ) : !view ? (
           <Loading label="Loading companies…" />
-        ) : data.data.companies.length ? (
-          <div className="saved-plan-list">
-            {data.data.companies.map((company) => (
+        ) : view.companies.length ? (
+          <div className="saved-plan-list" aria-busy={!data.data}>
+            {view.companies.map((company) => (
               <CompanyCard key={company.id} company={company} onOpen={onOpen} />
             ))}
-            {data.data.companies.length < data.data.total && limit < 500 && (
-              <Button size="sm" variant="ghost" onClick={() => setLimit(limit + 100)}>
-                Show more
+            {view.companies.length < view.total && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!data.data}
+                onClick={() => setLimit(limit + 100)}
+              >
+                Show more ({view.companies.length} of {view.total} shown)
               </Button>
             )}
           </div>
         ) : (
-          <p className="muted">{emptyText[filter]}</p>
+          <p className="muted">
+            {search ? 'No company here matches your search.' : emptyText[filter]}
+          </p>
         )}
       </div>
     </div>
@@ -420,11 +437,11 @@ function PersonCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const statusId = useId();
-  const send = async (path: string, method: 'PATCH' | 'PUT', body: unknown) => {
+  const send = async (path: string, method: 'PATCH' | 'PUT' | 'DELETE', body?: unknown) => {
     setBusy(true);
     setError('');
     try {
-      await api(path, { method, body: JSON.stringify(body) });
+      await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {

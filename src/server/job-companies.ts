@@ -27,6 +27,7 @@ import {
   chatWaiting,
   companyLabel,
   failure,
+  mostListed,
   parse,
   rootedIn,
   type Query,
@@ -1541,7 +1542,7 @@ export function createJobCompanies(options: {
             .object({
               filter: z.enum(jobCompanyFilters).optional(),
               search: z.string().trim().min(1).max(80).optional(),
-              limit: z.coerce.number().int().min(1).max(500).optional(),
+              limit: z.coerce.number().int().min(1).max(mostListed).optional(),
             })
             .strict(),
           request.query,

@@ -30,6 +30,7 @@ import {
 import {
   applyChatOf,
   failure,
+  mostListed,
   parse,
   rootedIn,
   type Lineage,
@@ -259,6 +260,15 @@ const toolInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('telegram'), channel: telegramChannel.optional() }).strict(),
 ]);
 
+type PostingFilter = {
+  id?: string;
+  minScore?: number;
+  scored?: 'none' | 'short' | 'full';
+  source?: JobSourceKind;
+  sinceHours?: number;
+  companyId?: string;
+  search?: string;
+};
 type PostingRow = {
   id: string;
   url: string;
@@ -375,42 +385,49 @@ export function createJobPostings(options: {
     return lineage;
   }
 
+  const matching = `p.owner_id=$1 AND ($2::uuid IS NULL OR p.id=$2) AND ($3::real IS NULL OR p.score>=$3)
+    AND ($4::text IS NULL OR ($4='none' AND p.score IS NULL) OR p.score_kind=$4)
+    AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM job_posting_links s WHERE s.owner_id=p.owner_id AND s.posting_id=p.id AND s.source=$5))
+    AND ($6::int IS NULL OR p.first_seen_at>now()-make_interval(hours=>$6))
+    AND ($7::uuid IS NULL OR p.company_id=$7)
+    AND ($8::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($8::text[]) word
+      WHERE strpos(lower(concat_ws(' ',p.title,p.company,p.location)),word)=0))`;
+  const matched = (filter: PostingFilter) => [
+    ownerId,
+    filter.id ?? null,
+    filter.minScore ?? null,
+    filter.scored ?? null,
+    filter.source ?? null,
+    filter.sinceHours ?? null,
+    filter.companyId ?? null,
+    filter.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? null,
+  ];
+
+  async function counted(client: Query, filter: PostingFilter) {
+    const counts = Object.fromEntries(jobPostingStatuses.map((status) => [status, 0])) as Record<
+      JobPosting['status'],
+      number
+    >;
+    const { rows } = await client.query<{ status: JobPosting['status']; count: number }>(
+      `SELECT p.status,count(*)::int AS count FROM job_postings p WHERE ${matching} GROUP BY p.status`,
+      matched(filter),
+    );
+    for (const row of rows) if (row.status in counts) counts[row.status] = row.count;
+    return counts;
+  }
+
   async function postings(
     client: Query,
-    filter: {
-      id?: string;
-      status?: z.infer<typeof statusFilter>;
-      minScore?: number;
-      scored?: 'none' | 'short' | 'full';
-      source?: JobSourceKind;
-      sinceHours?: number;
-      limit?: number;
-      companyId?: string;
-    } = {},
+    filter: PostingFilter & { status?: z.infer<typeof statusFilter>; limit?: number } = {},
   ) {
     const { rows } = await client.query<PostingRow>(
       `SELECT p.*,a.name AS tailored_cv_name,COALESCE((SELECT json_agg(json_build_object('kind',l.source,'detail',l.source_detail,'url',l.url)
            ORDER BY l.first_seen_at,l.url_key) FROM job_posting_links l WHERE l.owner_id=p.owner_id AND l.posting_id=p.id),'[]') AS sources
        FROM job_postings p
        LEFT JOIN artifacts a ON a.id=p.tailored_cv_artifact_id AND a.owner_id=p.owner_id AND a.deleting_at IS NULL
-       WHERE p.owner_id=$1 AND ($2::uuid IS NULL OR p.id=$2) AND ($3::text IS NULL OR $3='all' OR p.status=$3)
-         AND ($4::real IS NULL OR p.score>=$4)
-         AND ($5::text IS NULL OR ($5='none' AND p.score IS NULL) OR p.score_kind=$5)
-         AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM job_posting_links s WHERE s.owner_id=p.owner_id AND s.posting_id=p.id AND s.source=$6))
-         AND ($7::int IS NULL OR p.first_seen_at>now()-make_interval(hours=>$7))
-         AND ($9::uuid IS NULL OR p.company_id=$9)
-       ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $8`,
-      [
-        ownerId,
-        filter.id ?? null,
-        filter.status ?? null,
-        filter.minScore ?? null,
-        filter.scored ?? null,
-        filter.source ?? null,
-        filter.sinceHours ?? null,
-        filter.limit ?? 50,
-        filter.companyId ?? null,
-      ],
+       WHERE ${matching} AND ($9::text IS NULL OR $9='all' OR p.status=$9)
+       ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $10`,
+      [...matched(filter), filter.status ?? null, filter.limit ?? 50],
     );
     return rows.map(view);
   }
@@ -998,33 +1015,20 @@ export function createJobPostings(options: {
               status: statusFilter.optional(),
               minScore: z.coerce.number().min(0).max(5).optional(),
               source: z.enum(jobSourceKinds).optional(),
-              limit: z.coerce.number().int().min(1).max(500).optional(),
+              search: z.string().trim().min(1).max(80).optional(),
+              limit: z.coerce.number().int().min(1).max(mostListed).optional(),
             })
             .strict(),
           request.query,
           'The postings filter',
         );
-        const counts = Object.fromEntries(
-          jobPostingStatuses.map((status) => [status, 0]),
-        ) as Record<JobPosting['status'], number>;
-        for (const row of (
-          await pool.query<{ status: JobPosting['status']; count: number }>(
-            `SELECT status,count(*)::int AS count FROM job_postings WHERE owner_id=$1 GROUP BY status`,
-            [ownerId],
-          )
-        ).rows)
-          if (row.status in counts) counts[row.status] = row.count;
-        const list = await postings(pool, {
-          status: query.status ?? 'new',
-          minScore: query.minScore,
-          source: query.source,
-          limit: query.limit ?? 100,
-        });
+        const { status = 'new', limit = 100, ...filter } = query;
+        const counts = await counted(pool, filter);
         const total =
-          (query.status ?? 'new') === 'all'
+          status === 'all'
             ? Object.values(counts).reduce((sum, count) => sum + count, 0)
-            : counts[(query.status ?? 'new') as JobPosting['status']];
-        return { postings: list, total, counts };
+            : counts[status];
+        return { postings: await postings(pool, { ...filter, status, limit }), total, counts };
       },
     );
     app.patch<{ Params: { id: string } }>('/api/jobs/postings/:id', async (request) => {

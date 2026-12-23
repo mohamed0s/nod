@@ -5,6 +5,8 @@ export type Query = Pick<PoolClient, 'query'>;
 export type TurnRef = { threadId: string; turnId: string };
 export type Lineage = 'owner' | 'schedule' | 'other';
 
+export const mostListed = 100_000;
+
 export function failure(message: string, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
 }
