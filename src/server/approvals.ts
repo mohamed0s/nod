@@ -958,7 +958,8 @@ export async function createApprovals(
     if (!interpret) return undefined;
     const approval = await confirmationFor(input);
     if (!approval) return undefined;
-    if (!(await answersSeat(pool, ownerId, approval.turn_id as string, input.text)))
+    const { text, replyToMessageId } = input;
+    if (!(await answersSeat(pool, ownerId, approval.turn_id, text, Boolean(replyToMessageId))))
       return undefined;
     const approvalId = approval.id as string;
     if (input.hasAttachments) return { approvalId };

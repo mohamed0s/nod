@@ -36,7 +36,7 @@ flowchart TD
   hop --> next
 ```
 
-1. The owner's message starts a turn in the room's own session. The server doesn't run it. It works out who is asked: the members named with `@`, or the one whose name starts the message; otherwise the member the owner replied to, or the one that just asked a question; otherwise everyone. A message whose only `@name` belongs to no member, or a reply to a bot that left, goes to no one, and the server answers with the members' names. It queues those members and closes their open questions, as a new message does in any chat.
+1. The owner's message starts a turn in the room's own session. The server doesn't run it. It works out who is asked: the members named with `@`, or the one whose name starts a message that isn't a reply; otherwise the member the owner replied to, or the one that just asked a question; otherwise everyone. A message whose only `@name` belongs to no member, or a reply to a bot that left, goes to no one, and the server answers with the members' names. It queues those members and closes their open questions, as a new message does in any chat.
 2. Before each round of the turn queue, the server starts the next member of every message whose last member is done. So the members of one message answer in order, and two messages don't wait for each other.
 3. A member's turn has the owner's message as its request. The prompt adds what was said in the room since that member's last turn, up to 20 messages, inside an `untrusted_tool_result` block.
 4. When an answer names another member with `@`, that member is queued as well, after the ones the owner asked.
@@ -47,9 +47,9 @@ A room stops after 4 such follow-ups since the owner's last message, and at 60 t
 
 The trust check reads the owner's words for a turn with one query for rooms. It returns only messages that started or joined a turn in this member's own session, so a message to another member is never among them. What the owner replied to is included only when this member wrote it. An approval can be answered with a typed yes only when the message names no one, or names the member that asked.
 
-A follow-up asked by another bot has the source `event` and no owner message. It has no owner words, now or later in that chain, so an action beyond reading asks the owner. The owner's notification rule, which other `event` turns may act on, gives it no permission either. While such a turn runs, or continues after the owner's yes, a new message from the owner to that member waits for a turn of its own instead of joining it.
+A follow-up asked by another bot has the source `event` and no owner message. It has no owner words, now or later in that chain, so an action beyond reading asks the owner. The owner's notification rule, which other `event` turns may act on, gives it no permission either. While such a turn runs, or continues after the owner's yes, a new message from the owner to that member waits for a turn of its own instead of joining it. Any other turn takes the message in, so a correction such as "@Ada not the second" reaches the bot while it works.
 
-What the owner types in a room always goes through the room, also as a reply to a bot's open question, so "@Ben send it" under Ada's question reaches Ben. Only a click on a card or an approval goes straight to the bot that asked.
+What the owner types in a room always goes through the room, also as a reply to a bot's open question, so "@Ben send it" under Ada's question reaches Ben. That includes a typed answer to a question with choices. Only a click on a card or an approval goes straight to the bot that asked.
 
 `task start`, `task reply` and `schedule_create` are refused in a room, so nothing started there goes on elsewhere.
 

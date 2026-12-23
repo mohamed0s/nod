@@ -104,7 +104,7 @@ import {
 import { resemblesTaskAcknowledgement } from '../shared/task-ack.ts';
 import { inChatSql, taskChat } from './chat-scope.ts';
 import { createCardInteractions } from './card-interactions.ts';
-import { clearRoomQueue, openRoom, roomOf } from './bot-room-scope.ts';
+import { answersReply, clearRoomQueue, openRoom, roomOf } from './bot-room-scope.ts';
 
 const queue = 'thread-drain';
 const cardInteractions = createCardInteractions(pool, ownerId);
@@ -1122,7 +1122,7 @@ export async function submitUserMessage(
           previous.audio_caption !== (options.audioCaption ?? null) ||
           previous.reply_to_message_id !== (options.replyToMessageId ?? null) ||
           previous.reply_quote !== (options.replyQuote ?? null) ||
-          !sameQuestionAnswer(previous.question_answer, options.questionAnswer) ||
+          (!inRoom && !sameQuestionAnswer(previous.question_answer, options.questionAnswer)) ||
           Boolean(previous.card_choice) !== Boolean(options.cardChoice) ||
           previous.approval_answer !== (options.approvalAnswer?.approved ?? null) ||
           (options.approvalAnswer && previous.approval_id !== options.approvalAnswer.approvalId) ||
@@ -1144,8 +1144,13 @@ export async function submitUserMessage(
     }
     await messageIntakeSignal(stop, { ...options, threadId: thread.id }, client);
     await assertReplyTarget(client, thread.id, options.replyToMessageId, false, botId);
+    const typed = inRoom && options.questionAnswer && !('choiceIds' in options.questionAnswer);
+    const questionAnswer =
+      typed && !(await answersReply(client, ownerId, options.replyToMessageId, text))
+        ? undefined
+        : options.questionAnswer;
     let choiceQuestion: { id: string; session_id: string; background: boolean } | undefined;
-    if (options.questionAnswer !== undefined) {
+    if (options.questionAnswer !== undefined && !typed) {
       const submitted = questionAnswerSchema.parse(options.questionAnswer);
       if (
         !options.replyToMessageId ||
@@ -1321,7 +1326,7 @@ export async function submitUserMessage(
         options.replyToMessageId ?? null,
         options.replyQuote ?? null,
         options.audioCaption ?? null,
-        options.questionAnswer ? JSON.stringify(options.questionAnswer) : null,
+        questionAnswer ? JSON.stringify(questionAnswer) : null,
         options.cardChoice === true,
         botId,
         mentions.length ? JSON.stringify(mentions) : null,
