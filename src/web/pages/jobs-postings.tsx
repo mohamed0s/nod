@@ -52,7 +52,7 @@ const switchLabels: Record<JobSwitch, { label: string; hint: string }> = {
   },
   email: {
     label: 'Job-alert emails',
-    hint: 'Nod reads recent job alerts in your Gmail when it is connected. It never opens their links to import them.',
+    hint: 'Nod reads recent job alerts in the Gmail account chosen under Job mail, or in your only connected one. It never opens their links to import them.',
   },
 };
 

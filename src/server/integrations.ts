@@ -3169,9 +3169,14 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
         const { reader, accountId } = await jobMailAccount(connectionId, signal);
         return reader.list(accountId, query, max, signal);
       },
-      async read(connectionId: string, ids: string[], signal: AbortSignal) {
+      async read(
+        connectionId: string,
+        ids: string[],
+        signal: AbortSignal,
+        options?: { html?: boolean },
+      ) {
         const { reader, accountId } = await jobMailAccount(connectionId, signal);
-        return reader.read(accountId, ids, signal);
+        return reader.read(accountId, ids, signal, options);
       },
     },
     list,

@@ -17,6 +17,7 @@ import {
   type JobSwitch,
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
+import { alertStates, type JobAlerts } from './job-alerts.ts';
 import { applyOpen, ensureCompany, peopleLink } from './job-companies.ts';
 import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
@@ -196,13 +197,16 @@ const toolInput = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('import'),
-      workspaceFile: z.string().trim().min(1).max(4096),
+      workspaceFile: z.string().trim().min(1).max(4096).optional(),
       source: z.enum(['career-ops', 'email', 'web']),
       sweep: z.literal(true).optional(),
     })
     .strict()
     .refine((value) => !value.sweep || value.source === 'career-ops', {
       message: 'sweep goes only with source career-ops, for the weekly scan:full import.',
+    })
+    .refine((value) => value.workspaceFile !== undefined || value.source === 'email', {
+      message: 'Source career-ops and web need workspaceFile. Only email works without a file.',
     }),
   z
     .object({
@@ -396,6 +400,7 @@ export function createJobPostings(options: {
   ownerId: string;
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
+  alerts: JobAlerts;
   pages: CareersPages;
   scanSummary: (
     client: Query,
@@ -712,9 +717,64 @@ export function createJobPostings(options: {
     }
   }
 
+  async function sourceRead(client: Query, key: JobSwitch, at = new Date()) {
+    await client.query(
+      `INSERT INTO job_sources(id,owner_id,kind,name,enabled,last_read_at) VALUES($1,$2,'switch',$3,$4,$5)
+       ON CONFLICT (owner_id,kind,lower(name)) DO UPDATE SET last_read_at=$5`,
+      [randomUUID(), ownerId, key, jobSwitchDefaults[key], at],
+    );
+  }
+
+  async function importAlerts(turn: TurnRef, signal?: AbortSignal) {
+    await writer(pool, turn, 'import job postings');
+    const source = (await sources(pool)).switches.find((entry) => entry.key === 'email')!;
+    if (!source.enabled)
+      throw failure(
+        "The owner turned job-alert emails off on the Sources tab, so Nod doesn't read them. Turn them on with source_update only when the owner asks for it.",
+        403,
+      );
+    const found = await options.alerts.read(source.lastRunAt, signal);
+    return options.turnWrite(
+      turn,
+      async (client) => {
+        await writer(client, turn, 'import job postings');
+        const emails = await options.alerts.claim(client, found.emails);
+        const { counts, deleted } = await importRows(
+          client,
+          'email',
+          emails.flatMap((email) => email.rows),
+        );
+        await sourceRead(client, 'email', found.readUpTo);
+        const next = [
+          ...(found.waiting ? ['More alerts are waiting: call this import again.'] : []),
+          ...(counts.new ? ["Read the new postings with jobs list {scored:'none'}."] : []),
+        ].join(' ');
+        return {
+          ...counts,
+          ...(deleted ? { deletedByOwner: deleted } : {}),
+          emails: emails.length,
+          ...Object.fromEntries(
+            alertStates.map((state) => [
+              state,
+              emails.filter((email) => email.state === state).length,
+            ]),
+          ),
+          seenBefore: found.seenBefore,
+          waiting: found.waiting,
+          ...(next ? { next } : {}),
+        };
+      },
+      signal,
+    );
+  }
+
   async function importFile(
     turn: TurnRef,
-    request: { workspaceFile: string; source: 'career-ops' | 'email' | 'web'; sweep?: true },
+    request: {
+      workspaceFile: string;
+      source: 'career-ops' | 'email' | 'web';
+      sweep?: true | undefined;
+    },
     signal?: AbortSignal,
   ) {
     if (!options.read) throw failure('The workspace is unavailable.', 503);
@@ -744,12 +804,7 @@ export function createJobPostings(options: {
       turn,
       async (client) => {
         await writer(client, turn, 'import job postings');
-        if (request.sweep)
-          await client.query(
-            `INSERT INTO job_sources(id,owner_id,kind,name,enabled,last_read_at) VALUES($1,$2,'switch','scan:full',$3,now())
-             ON CONFLICT (owner_id,kind,lower(name)) DO UPDATE SET last_read_at=now()`,
-            [randomUUID(), ownerId, jobSwitchDefaults['scan:full']],
-          );
+        if (request.sweep) await sourceRead(client, 'scan:full');
         return report(await importRows(client, request.source, rows), extra);
       },
       signal,
@@ -1110,8 +1165,12 @@ export function createJobPostings(options: {
             postings: (await postings(pool, { status: 'new', ...filter })).map(toolPosting),
           };
         }
-        case 'import':
-          return importFile(turn, request, signal);
+        case 'import': {
+          const { workspaceFile, source, sweep } = request;
+          return workspaceFile === undefined
+            ? importAlerts(turn, signal)
+            : importFile(turn, { workspaceFile, source, sweep }, signal);
+        }
         case 'posting_update':
           return updatePostings(turn, request.postings, signal);
         case 'sources':
