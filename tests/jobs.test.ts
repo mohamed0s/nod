@@ -6142,6 +6142,37 @@ test(
           assert.deepEqual([kept.draft, kept.times], ['My own words.', { invited }]);
         });
 
+        await t.test('a missing role, programme or track can be typed for one person', async () => {
+          const { revision } = await body('GET', '/api/jobs/templates', undefined, q);
+          const templates = [
+            template('en', '{greeting} {first_name}: {role} at {company}, {programme} ({track}).'),
+          ];
+          await body('PUT', '/api/jobs/templates', { revision, templates }, q);
+          const { id, companyId } = await logged({
+            ...person('typed-example', 'Typed Example', 'accepted'),
+            name: '',
+          });
+          const [waiting] = (await pageOf(companyId)).people;
+          assert.deepEqual(
+            [waiting.draft, [...waiting.draftInfo.missing].sort()],
+            ['', ['first_name', 'programme', 'role', 'track']],
+          );
+          const make = async (typed: Record<string, string>, draftRevision: number) =>
+            body('POST', `/api/jobs/people/${id}/draft`, { draftRevision, ...typed }, q);
+          const some = await make({ role: 'Analyst', track: 'Data' }, waiting.draftRevision);
+          assert.deepEqual([...some.missing].sort(), ['first_name', 'programme']);
+          const { person: made, missing } = await make(
+            { name: 'Robin Example', programme: 'Synthetic Programme' },
+            some.person.draftRevision,
+          );
+          assert.deepEqual(missing, []);
+          assert.equal(
+            made.draft,
+            'Hi Robin: Analyst at Typed Example, Synthetic Programme (Data).',
+          );
+          await body('DELETE', `/api/jobs/companies/${companyId}`, undefined, q);
+        });
+
         await t.test('what the owner deletes stays deleted', async () => {
           const here = await turn(q, 'schedule');
           const scan = async (jobs: Array<[string, string, string]>) => {

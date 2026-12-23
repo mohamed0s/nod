@@ -1647,8 +1647,16 @@ export function createJobCompanies(options: {
       return updatePerson(request.params.id, next, revision, { replaceEdits: true });
     });
     app.post<{ Params: { id: string } }>('/api/jobs/people/:id/draft', async (request) => {
-      const { draftRevision } = parse(
-        z.object({ draftRevision: z.int().min(0) }).strict(),
+      const { draftRevision, name, ...inputs } = parse(
+        z
+          .object({
+            draftRevision: z.int().min(0),
+            name: text(160).optional(),
+            role: text(160).optional(),
+            programme: text(160).optional(),
+            track: text(160).optional(),
+          })
+          .strict(),
         request.body,
         'The remake',
       );
@@ -1659,7 +1667,8 @@ export function createJobCompanies(options: {
             'This message changed since you opened it. Reload the company, then remake it again.',
             409,
           );
-        const made = await options.drafts.make(client, current.id, { replace: true });
+        if (name) await change(client, current, { name }, 'The person');
+        const made = await options.drafts.make(client, current.id, { replace: true, inputs });
         return {
           person: personView(await onePerson(client, current.id), await viewer(client)),
           missing: made.missing,

@@ -17,7 +17,7 @@ import type { JobTemplatesView } from '../../shared/jobs';
 import { ArrowLeft } from '../ui/icons';
 import { Tabs } from '../ui/tabs';
 import { Checkbox } from '../ui/check-controls';
-import { Button, Loading, Notice } from '../ui/ui';
+import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { copyContent } from '../lib/clipboard';
@@ -283,6 +283,7 @@ function DraftBox({
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const languageId = useId();
+  const fieldsId = useId();
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -295,13 +296,31 @@ function DraftBox({
       onChanged();
     }
   };
+  const [typed, setTyped] = useState<Partial<Record<TypedField, string>>>({});
+  const [lacking, setLacking] = useState<string[]>([]);
+  const missing = draft?.state === 'missing' && !draft.text ? draft.missing : lacking;
+  const wanted = missing.includes('template')
+    ? []
+    : typedFields.filter((field) => missing.includes(field.name));
   const remake = () =>
     run(async () => {
       const result = await api<{ person: JobPerson; missing: string[] }>(
         `/api/jobs/people/${person.id}/draft`,
-        { method: 'POST', body: JSON.stringify({ draftRevision: person.draftRevision }) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            draftRevision: person.draftRevision,
+            ...Object.fromEntries(
+              wanted.flatMap(({ name, send }) => {
+                const value = typed[name]?.trim();
+                return value ? [[send, value]] : [];
+              }),
+            ),
+          }),
+        },
       );
-      if (result.missing.length) setError(missingText(result.missing));
+      setLacking(result.missing);
+      if (!result.missing.length) setTyped({});
     });
   const switchLanguage = (language: string) =>
     run(async () => {
@@ -358,12 +377,36 @@ function DraftBox({
             : 'Nod puts the referral message here once it has prepared it.'}
         </p>
       )}
+      {editing === null && wanted.length > 0 && (
+        <form
+          id={fieldsId}
+          className="jobs-numbers"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void remake();
+          }}
+        >
+          {wanted.map(({ name, label }) => (
+            <Field key={name} label={label}>
+              <Input
+                dir="auto"
+                maxLength={160}
+                value={typed[name] ?? ''}
+                onChange={(event) => setTyped({ ...typed, [name]: event.target.value })}
+              />
+            </Field>
+          ))}
+        </form>
+      )}
       {draft?.note && editing === null && (
         <p className="jobs-meta" dir="auto">
           What Nod changed and why: {draft.note}
         </p>
       )}
       {draft?.reason && editing === null && <p className="jobs-meta">{draft.reason}</p>}
+      {draft?.text && lacking.length > 0 && editing === null && (
+        <p className="jobs-meta">{missingText(lacking)}</p>
+      )}
       {editing === null && (
         <div className="jobs-actions">
           {draft?.text && (
@@ -387,9 +430,20 @@ function DraftBox({
               Edit
             </Button>
           )}
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remake()}>
-            {draft?.text ? 'Remake' : 'Make it'}
-          </Button>
+          {wanted.length > 0 ? (
+            <Button
+              type="submit"
+              form={fieldsId}
+              size="sm"
+              disabled={busy || wanted.some(({ name }) => !typed[name]?.trim())}
+            >
+              Make it
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remake()}>
+              {draft?.text ? 'Remake' : 'Make it'}
+            </Button>
+          )}
           {choices.length > 0 && (
             <label className="jobs-inline-field" htmlFor={languageId}>
               <span>Language</span>
@@ -419,10 +473,32 @@ function DraftBox({
   );
 }
 
+const typedFields = [
+  { name: 'first_name', send: 'name', label: 'Their name' },
+  { name: 'role', send: 'role', label: 'Role' },
+  { name: 'programme', send: 'programme', label: 'Programme' },
+  { name: 'track', send: 'track', label: 'Track' },
+] as const;
+type TypedField = (typeof typedFields)[number]['name'];
+const profileFields: Record<string, string> = {
+  my_name: 'your name',
+  my_intro: 'your introduction',
+};
+
 function missingText(missing: string[]) {
-  return missing.includes('template')
-    ? 'Save a message template on the Templates tab, then select Make it.'
-    : `Nod needs ${missing.map((name) => `{${name}}`).join(', ')} to fill your template. Add it to your profile or the posting, or tell Nod in chat, then select Make it.`;
+  if (missing.includes('template'))
+    return 'Save a message template on the Templates tab, then select Make it.';
+  const profile = missing.flatMap((name) => profileFields[name] ?? []);
+  const here = typedFields.filter((field) => missing.includes(field.name));
+  return [
+    ...(profile.length ? [`Add ${profile.join(' and ')} on the Profile tab.`] : []),
+    ...(here.length
+      ? [
+          `Your template needs ${here.map((field) => field.label.toLowerCase()).join(', ')} for this person.`,
+        ]
+      : []),
+    'Then select Make it.',
+  ].join(' ');
 }
 
 function PersonCard({

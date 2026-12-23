@@ -396,7 +396,7 @@ export function createJobDrafts(options: {
     if (!draft?.text) {
       const text = [
         ...head,
-        `Nod couldn't fill your referral message: it needs ${needs(draft?.missing.length ? draft.missing : ['template'])}. Tell Nod in chat, or add it and select Make it on the Jobs page.`,
+        `Nod couldn't fill your referral message: it needs ${needs(draft?.missing.length ? draft.missing : ['template'])}. Tell Nod in chat, or type it on their card on the Jobs page, Companies tab, and select Make it.`,
       ].join('\n');
       return { text, fallback: text };
     }
