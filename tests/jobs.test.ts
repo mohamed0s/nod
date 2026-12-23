@@ -6893,7 +6893,16 @@ test(
           assert.equal((await request(p, 'POST', path, { from: drop })).statusCode, 404);
           assert.equal((await request(q, 'POST', path, { from: keep })).statusCode, 400);
           assert.equal((await request(q, 'POST', path, { from: drop })).statusCode, 409);
-          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [other]);
+          await db.pool.query('DELETE FROM tasks WHERE id=$1', [other]);
+          await db.pool.query(
+            "UPDATE job_companies SET apply_started_at=now()-interval '1 hour' WHERE id=$1",
+            [keep],
+          );
+          const open = await request(q, 'POST', path, { from: drop });
+          assert.equal(open.statusCode, 409);
+          assert.match(open.json().message, /Open Second Example and merge Merge Example into it/);
+          assert.equal((await pageOf(drop)).applyChat.id, chat);
+          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
           const merged = await body('POST', path, { from: drop }, q);
           assert.deepEqual(
             merged.people.map((entry: { profileKey: string }) => entry.profileKey).sort(),
@@ -6903,18 +6912,6 @@ test(
             [merged.postings.map((entry: { id: string }) => entry.id), merged.applyChat.id],
             [[job], chat],
           );
-          await db.pool.query('DELETE FROM tasks WHERE id=$1', [chat]);
-          const third = (await logged(person('merge-three', 'Third Name Example', 'invited')))
-            .companyId;
-          await db.pool.query('UPDATE job_companies SET apply_session_id=$2 WHERE id=$1', [
-            third,
-            other,
-          ]);
-          await db.pool.query(
-            "UPDATE job_companies SET apply_started_at=now()-interval '1 hour' WHERE id=$1",
-            [keep],
-          );
-          assert.equal((await body('POST', path, { from: third }, q)).applyChat.id, other);
           assert.deepEqual(
             [merged.aliases, merged.waves.invited, merged.linkedinUrl],
             [['Second Example'], 2, 'https://www.linkedin.com/company/second-example/'],

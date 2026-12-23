@@ -1542,6 +1542,11 @@ export function createJobCompanies(options: {
         'Both companies have an open apply chat. Tell Nod in one of them to stop, then merge.',
         409,
       );
+    if (drop.chat === 3)
+      throw failure(
+        `${drop.name} has an open apply chat, which only works while that company exists. Open ${drop.name} and merge ${keep.name} into it instead.`,
+        409,
+      );
     const move = (sql: string) => client.query(sql, [ownerId, keep.id, drop.id]);
     await move('UPDATE job_people SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
     await move('UPDATE job_postings SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');

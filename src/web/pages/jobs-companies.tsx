@@ -996,7 +996,7 @@ function MergeForm({
     <div className="jobs-merge">
       <Field
         label="The same company, saved under another name"
-        hint="Its people, postings and apply chat move here, and its name is kept as another name of this one. This can’t be undone."
+        hint="Its people and postings move here, and its name is kept as another name of this one. This can’t be undone."
       >
         <select
           className="input"
