@@ -358,9 +358,11 @@ function shortName(name: string) {
   return key && key !== keyOf(name) ? { name: short, key } : null;
 }
 
+export const spokenCompany = (name: string) => shortName(name)?.name ?? name;
+
 const slugKey = (slug: string) => `linkedin:${slug}`;
 
-async function companyNamed(client: Query, ownerId: string, name: string, slug?: string) {
+export async function companyNamed(client: Query, ownerId: string, name: string, slug?: string) {
   const key = keyOf(name);
   const { rows } = await client.query<{ id: string; exact: boolean }>(
     `SELECT c.id,k.key=$2 AS exact FROM (SELECT id,key,true AS own FROM job_companies WHERE owner_id=$1 AND key=ANY($3::text[])

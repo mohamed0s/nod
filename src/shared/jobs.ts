@@ -74,7 +74,15 @@ export const jobProfileFields = {
     })
     .strict(),
   programmes: z
-    .array(z.object({ name: item(160), tracks: z.array(item(160)).max(50) }).strict())
+    .array(
+      z
+        .object({
+          name: item(160),
+          company: item(160).optional(),
+          tracks: z.array(item(160)).max(50),
+        })
+        .strict(),
+    )
     .max(50),
   workAuthorization: text(400),
   links: z
@@ -179,9 +187,15 @@ export function profileProblem(issue: z.core.$ZodIssue, path = issue.path.map(St
           path[3] === undefined ? `Programme ${place}` : `A track of programme ${place}`,
           'tracks',
         )
-      : (tooLong(issue, `The name of programme ${place}`) ?? `Programme ${place} needs a name.`);
+      : part === 'company'
+        ? (tooLong(issue, `The company of programme ${place}`) ??
+          `Programme ${place} needs a company after @, or no @.`)
+        : (tooLong(issue, `The name of programme ${place}`) ?? `Programme ${place} needs a name.`);
   return tooLong(issue, `${label}, line ${place},`);
 }
+
+export const programmeLine = (entry: JobProfile['programmes'][number]) =>
+  `${entry.name}${entry.company ? ` @ ${entry.company}` : ''}${entry.tracks.length ? `: ${entry.tracks.join(', ')}` : ''}`;
 
 export const jobPortalsSchema = z.record(z.string().min(1).max(80), z.unknown());
 

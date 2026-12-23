@@ -1,4 +1,4 @@
-import { type JobNumber, type JobProfile } from '../../shared/jobs';
+import { programmeLine, type JobNumber, type JobProfile } from '../../shared/jobs';
 
 export type ProfileForm = Record<
   | 'name'
@@ -53,11 +53,7 @@ export function toForm(profile: JobProfile): ProfileForm {
     byCountry: Object.entries(profile.languageRule.byCountry)
       .map(([country, language]) => `${country} = ${language}`)
       .join('\n'),
-    programmes: profile.programmes
-      .map((entry) =>
-        entry.tracks.length ? `${entry.name}: ${entry.tracks.join(', ')}` : entry.name,
-      )
-      .join('\n'),
+    programmes: profile.programmes.map(programmeLine).join('\n'),
     workAuthorization: profile.workAuthorization,
     links: profile.links.map((entry) => `${entry.label}: ${entry.url}`).join('\n'),
     'inviteLimits.daily': String(profile.inviteLimits.daily),
@@ -90,9 +86,11 @@ export function fromForm(form: ProfileForm): JobProfile {
       ),
     },
     programmes: lines(form.programmes).map((line) => {
-      const [name, tracks] = split(line, /:\s*/);
+      const [programme, tracks] = split(line, /:\s*/);
+      const [name, company] = split(programme, /\s+@\s*/);
       return {
         name,
+        ...(company ? { company } : {}),
         tracks: tracks
           .split(',')
           .map((track) => track.trim())

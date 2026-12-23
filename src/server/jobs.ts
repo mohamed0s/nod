@@ -41,10 +41,12 @@ import { createJobAlerts } from './job-alerts.ts';
 import { createJobApply, entryStep, jobApplyTables, type Automatic } from './job-apply.ts';
 import {
   aliasCompanies,
+  companyNamed,
   createJobCompanies,
   jobCompanyTables,
   linkedInPerson,
   linkPostings,
+  spokenCompany,
 } from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
@@ -446,6 +448,8 @@ export function createJobs(options: {
     ownerId,
     profile: async (client) => (await profileState(client)).profile,
     templates: savedTemplates,
+    companyId: async (client, name) => (await companyNamed(client, ownerId, name))?.id,
+    spokenCompany,
     timeZone,
     ...(options.curator ? { curator: options.curator } : {}),
     ...(options.notify ? { notify: options.notify } : {}),

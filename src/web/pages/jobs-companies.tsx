@@ -761,7 +761,12 @@ function DraftBox({
 const typedFields = [
   { name: 'first_name', send: 'name', label: 'Their name', need: 'their name' },
   { name: 'role', send: 'role', label: 'Role', need: 'a role' },
-  { name: 'programme', send: 'programme', label: 'Programme', need: 'a programme' },
+  {
+    name: 'programme',
+    send: 'programme',
+    label: 'Job or programme',
+    need: 'the job or programme',
+  },
   { name: 'track', send: 'track', label: 'Track', need: 'a track' },
 ] as const;
 type TypedField = (typeof typedFields)[number]['name'];
