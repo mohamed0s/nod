@@ -76,7 +76,12 @@ export type JobMailAccess = {
     max: number,
     signal: AbortSignal,
   ): Promise<{ ids: string[]; more: boolean }>;
-  read(connectionId: string, ids: string[], signal: AbortSignal): Promise<JobMailMessage[]>;
+  read(
+    connectionId: string,
+    ids: string[],
+    signal: AbortSignal,
+    options?: { html?: boolean },
+  ): Promise<JobMailMessage[]>;
 };
 
 export const jobMailSenders = {
@@ -109,7 +114,7 @@ export const atsDomains = [
   'applytojob.com',
 ];
 
-const jobBoards = [
+export const jobBoards = [
   'linkedin.com',
   'indeed.com',
   'indeedemail.com',
@@ -212,7 +217,8 @@ const plain = (value: string, max = 160) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-const within = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
+export const within = (host: string, domain: string) =>
+  host === domain || host.endsWith(`.${domain}`);
 
 const siteOf = (domain: string) =>
   domainParts(domain.replace(/\.$/, ''), { allowPrivateDomains: true }).domain?.toLowerCase() ?? '';

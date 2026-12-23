@@ -32,6 +32,10 @@ const displayName = (value: string) =>
   /^\s*"?([^"<]*?)"?\s*<[^<>]+>\s*$/.exec(value)?.[1]?.trim() ?? '';
 const sent = (message: Message) => message.labelIds?.includes('SENT') ?? false;
 
+const refusal = z.object({
+  error: z.object({ errors: z.array(z.object({ reason: z.string().regex(/^\w{1,60}$/) })).min(1) }),
+});
+
 export function gmail(client: Client, accountId: string, signal: AbortSignal) {
   return async (path: string, parameters: Array<[string, string | number]>) => {
     signal.throwIfAborted();
@@ -45,7 +49,12 @@ export function gmail(client: Client, accountId: string, signal: AbortSignal) {
       { signal },
     );
     signal.throwIfAborted();
-    if (response.status !== 200) throw new Error('Gmail did not answer.');
+    if (response.status !== 200) {
+      const reason = refusal.safeParse(response.data).data?.error.errors[0]!.reason;
+      throw new Error(
+        `Gmail answered with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`,
+      );
+    }
     return JSON.stringify(response.data).length > 1_000_000 ? undefined : response.data;
   };
 }

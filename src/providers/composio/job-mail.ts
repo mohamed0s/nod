@@ -17,11 +17,10 @@ const idList = z.object({
 const skipped = new Set(['SPAM', 'TRASH', 'SENT', 'DRAFT']);
 const mostLinks = 500;
 
-function linksIn(payload: unknown) {
-  const links = new Set<string>();
+function* textParts(payload: unknown, largest: number) {
   const queue: Array<{ value: unknown; depth: number }> = [{ value: payload, depth: 0 }];
   let visited = 0;
-  while (queue.length && visited++ < 50 && links.size < mostLinks) {
+  while (queue.length && visited++ < 50) {
     const { value, depth } = queue.shift()!;
     if (!value || typeof value !== 'object' || depth > 8) continue;
     const part = value as Record<string, unknown>;
@@ -31,18 +30,30 @@ function linksIn(payload: unknown) {
       queue.push(...part.parts.slice(0, 50).map((entry) => ({ value: entry, depth: depth + 1 })));
     if (!['text/plain', 'text/html'].includes(String(part.mimeType))) continue;
     const data = (part.body as { data?: unknown } | undefined)?.data;
-    if (typeof data !== 'string' || data.length > 200_000 || !/^[a-zA-Z0-9_=-]*$/.test(data))
+    if (typeof data !== 'string' || data.length > largest || !/^[a-zA-Z0-9_=-]*$/.test(data))
       continue;
-    const text = Buffer.from(data, 'base64url').toString('utf8').replaceAll('&amp;', '&');
-    for (const [link] of text.matchAll(/https?:\/\/[^\s"'<>()[\]{}\\]+/gi)) {
-      links.add(link.replace(/[),.;!?]+$/, ''));
-      if (links.size >= mostLinks) break;
-    }
+    yield { type: part.mimeType, text: Buffer.from(data, 'base64url').toString('utf8') };
   }
+}
+
+function linksIn(payload: unknown) {
+  const links = new Set<string>();
+  for (const { text } of textParts(payload, 200_000))
+    for (const [link] of text
+      .replaceAll('&amp;', '&')
+      .matchAll(/https?:\/\/[^\s"'<>()[\]{}\\]+/gi)) {
+      links.add(link.replace(/[),.;!?]+$/, ''));
+      if (links.size >= mostLinks) return [...links];
+    }
   return [...links];
 }
 
-export function jobMailMessage(message: Message): JobMailMessage | null {
+const htmlIn = (payload: unknown) =>
+  [...textParts(payload, 1_000_000)]
+    .flatMap((part) => (part.type === 'text/html' ? part.text : []))
+    .join('\n');
+
+export function jobMailMessage(message: Message, html = false): JobMailMessage | null {
   if (message.labelIds?.some((label) => skipped.has(label))) return null;
   const headers = (name: string) =>
     message.payload.headers
@@ -118,6 +129,7 @@ export function jobMailMessage(message: Message): JobMailMessage | null {
     signedDomains,
     text: (messageText(message.payload) ?? '').slice(0, 64_000),
     links: linksIn(message.payload),
+    ...(html ? { html: htmlIn(message.payload) } : {}),
   };
 }
 
@@ -142,7 +154,7 @@ export function jobMailReader(client: Client): JobMailReader {
       } while (page && ids.length < max);
       return { ids: ids.slice(0, max), more: Boolean(page) };
     },
-    async read(accountId, ids, signal) {
+    async read(accountId, ids, signal, options) {
       const get = gmail(client, accountId, signal);
       const messages: JobMailMessage[] = [];
       for (let start = 0; start < ids.length; start += 8) {
@@ -151,7 +163,9 @@ export function jobMailReader(client: Client): JobMailReader {
             const parsed = messageSchema.safeParse(
               await get(`messages/${id}`, [['format', 'full']]),
             );
-            return parsed.success && parsed.data.id === id ? jobMailMessage(parsed.data) : null;
+            return parsed.success && parsed.data.id === id
+              ? jobMailMessage(parsed.data, options?.html)
+              : null;
           }),
         );
         for (const message of batch) if (message) messages.push(message);

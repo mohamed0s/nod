@@ -71,7 +71,7 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 | Careers pages you add               | In the same scan: through the hiring system's public API when career-ops knows it, otherwise Nod reads the page itself, without signing in                                                         |
 | Weekly sweep (off at first)         | career-ops reads every company that Greenhouse, Lever and Ashby list publicly, once a week                                                                                                         |
 | Telegram channels                   | Nod reads the public web preview of each channel you add (`t.me/s/<channel>`), without signing in, and remembers the last post it read                                                             |
-| Job-alert emails                    | When your Gmail is connected, Nod reads recent job alerts and takes the title, company, place and link from each one, without reading the email out to the model                                   |
+| Job-alert emails                    | Nod's server reads recent [job alerts in your Gmail](#job-alert-emails), once each, and takes only the title, company, place and link of each job                                                  |
 | Boards without an API               | Nod's own browser, on search result pages only, without signing in                                                                                                                                 |
 
 Until your profile has a target role, a scan reads only the companies and careers pages you follow: without one it can't tell which postings on the boards fit, so it leaves the boards and the weekly sweep out.
@@ -81,6 +81,14 @@ Nod saves only links to public `http` and `https` addresses. A posting saved ear
 The same job from two sources shows once, with both sources: Nod matches postings by their link and by company, title and place.
 
 When a posting's link is on a site your rules tell Nod to avoid, Nod doesn't open it. It looks for the same job on the company's own careers page instead, and otherwise scores it from what the alert says.
+
+### Job-alert emails
+
+Nod's server reads your job alerts itself, through your Gmail connection, without a model. It looks at emails from job boards, such as LinkedIn, Indeed, Bayt and Wuzzuf, and at emails with words such as "jobs" or "job alert" in the sender or subject. Emails about your own applications or interviews are left alone, and so are LinkedIn's accept and message emails, which belong to [Job mail](#job-mail). Gmail's sender check must show that the email really comes from the address it names. While **Job-alert emails** is off on the **Sources** tab, Nod doesn't read any of them.
+
+- **Which account:** the one you chose under **Job mail** on the **Sources** tab, or your only connected Gmail. With more than one connected and none chosen, Nod asks you to choose.
+- **How far back:** the last 2 days, or since the last time it read them when that is longer ago, up to 7 days. Each email is read once, and one run reads at most 100; the next one reads the rest.
+- **What it can't read:** some boards hide the job behind a redirect link. Nod doesn't open links from alerts, so such an email adds no postings.
 
 ## The Job radar
 
@@ -325,7 +333,7 @@ These records are your own private data, so most changes skip the [trust check](
 - Your CVs, profile and templates are saved in Nod's database on your computer, never in the code or on GitHub.
 - Nod copies them as files into its workspace, under `shared/career-ops`, so career-ops can read them. Nod rewrites a file when its record changes and removes it when it no longer applies, for example when the main CV has no text yet.
 - career-ops runs only scripts that don't call a model. Nod's model keys never enter the workspace. Its scans run without the options that open posting pages in a browser.
-- Your postings, channels and switches are saved in Nod's database too. Nod's server reads Telegram channels and parses alert emails itself; the links in alerts are saved, never opened to import them.
+- Your postings, channels and switches are saved in Nod's database too. Nod's server reads Telegram channels and [job-alert emails](#job-alert-emails) itself. From an alert it keeps only each job's title, company, place, link and date, and the email's ID so that it isn't read twice; the conversation gets only counts. The links in alerts are saved, never opened to import them.
 - People you invited are saved in Nod's database with their name, headline, company, status and profile link. Their profile and message links are only shown for you to open; nothing Nod runs opens or fetches them, or contacts LinkedIn.
 - To show whether one of your rules lets Nod apply by itself, Nod sends your rules to your small model once each time they change, and keeps only the answer.
 - To tailor a referral message, Nod sends your small model your filled-in message, your language-by-country rule when you haven't chosen the person's language, and the person's name, headline and company, and nothing else. The message Nod sends you about an accept goes only to you.

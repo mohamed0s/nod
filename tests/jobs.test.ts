@@ -3212,15 +3212,21 @@ test(
             };
           }
           const found = stored.find((entry) => path === `messages/${String(entry.id)}`);
-          return found ? { status: 200, data: found } : { status: 404, data: {} };
+          return found
+            ? { status: 200, data: found }
+            : { status: 404, data: { error: { code: 404, errors: [{ reason: 'notFound' }] } } };
         },
       };
       const reader = jobMailReader(gmailClient as never);
       const mailAccess = {
         list: (connectionId: string, query: string, max: number, signal: AbortSignal) =>
           reader.list(`account-${connectionId}`, query, max, signal),
-        read: (connectionId: string, ids: string[], signal: AbortSignal) =>
-          reader.read(`account-${connectionId}`, ids, signal),
+        read: (
+          connectionId: string,
+          ids: string[],
+          signal: AbortSignal,
+          options?: { html?: boolean },
+        ) => reader.read(`account-${connectionId}`, ids, signal, options),
       };
       const checked: string[] = [];
       const mailCheck = async (emails: Array<{ from: string; subject: string; text: string }>) =>
@@ -6999,6 +7005,140 @@ test(
           await match();
           assert.deepEqual(read, []);
           await v.app.close();
+        });
+
+        await t.test('job alerts in Gmail are imported once, without their text', async () => {
+          const accounts: Array<{ id: string; address: string }> = [];
+          let answers = true;
+          const i = owner('synthetic-owner-i', false, {
+            mailboxes: async () => accounts,
+            mail: {
+              list: mailAccess.list,
+              read: (connection, ...rest) =>
+                mailAccess.read(answers ? connection : 'gone', ...rest),
+            },
+          });
+          await i.app.ready();
+          const read = async (source = 'user') =>
+            records(
+              await i.jobs.execute(await turn(i, source), { action: 'import', source: 'email' }),
+            );
+          const jobLink = (id: number) => `https://jobs.example-board.test/jobs/p/${id}-analyst`;
+          const alert = (id: string, subject: string, job: number, from = 'news@sample.test') =>
+            message(id, `Example Board <${from}>`, subject, {
+              text: `Analyst ${job}\nSample Labs\nRemote\n${jobLink(job)}`,
+            });
+          const linkedIn = 'LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>';
+          const vacancy = (id: number) =>
+            `<p><a href="https://www.linkedin.com/comm/jobs/view/${id}/">Private title</a></p>`;
+          deliver(
+            'gmail-alerts',
+            message('alert-linkedin', linkedIn, '“data analyst” in Example City', {
+              html: alertHtml,
+              text: alertText,
+            }),
+            alert('alert-sender', 'New in Example City', 70001, 'jobalerts@example-board.test'),
+            alert('alert-arabic', '5 وظائف جديدة', 70002),
+            message('alert-accept', invitations, 'Robin I accepted your invitation', {
+              html: `${profileLink('robin-i')}${vacancy(4000000077)}`,
+            }),
+            message('alert-person', 'Kim Example <kim@example.test>', 'Lunch on Friday', {
+              html: vacancy(4000000078),
+            }),
+            message('alert-applied', linkedIn, 'Sam, your application was sent to Example Co', {
+              html: vacancy(4000000079),
+            }),
+            message('alert-forged', linkedIn, 'New jobs for you', {
+              auth: [gmailCheck('fail')],
+              html: vacancy(4000000080),
+            }),
+            message('alert-empty', 'Indeed <alert@indeed.com>', '3 new analyst jobs', {
+              html: '<a href="https://cts.indeed.com/v3/synthetic">Analyst</a>',
+            }),
+          );
+          await assert.rejects(read(), /No Gmail account is connected/);
+          accounts.push({ id: 'gmail-alerts', address: 'sam.jobs@example.test' });
+          await assert.rejects(read('event'), /owner message/);
+          answers = false;
+          await assert.rejects(
+            read(),
+            /couldn't read the job alerts in Gmail: Gmail answered with HTTP 404 \(notFound\)\. No alert was marked as read/,
+          );
+          answers = true;
+          const { next, ...first } = await read('schedule');
+          assert.deepEqual(first, {
+            read: 4,
+            new: 4,
+            known: 0,
+            merged: 0,
+            skipped: 0,
+            emails: 8,
+            alerts: 3,
+            withoutJobs: 1,
+            notAlerts: 3,
+            unverified: 1,
+            unreadable: 0,
+            seenBefore: 0,
+            waiting: 0,
+          });
+          assert.match(next, /jobs list/);
+          const titles = async () =>
+            (await body('GET', '/api/jobs/postings', undefined, i)).postings
+              .map((entry: { title: string }) => entry.title)
+              .sort();
+          const found = ['Analyst 70001', 'Analyst 70002', 'Business Analyst', 'Data Engineer'];
+          assert.deepEqual(await titles(), found);
+
+          accounts.push({ id: 'gmail-other', address: 'sam.home@example.test' });
+          deliver('gmail-other', alert('alert-other', 'New jobs', 70003));
+          await assert.rejects(read(), /under Job mail on the Sources tab/);
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-alerts', revision: 0 }, i);
+          const second = await read();
+          assert.deepEqual([second.new, second.emails, second.seenBefore], [0, 0, 8]);
+          assert.deepEqual(await titles(), found);
+          const robin = await logged(
+            { ...person('robin-i', 'Alert Example', 'invited'), name: 'Robin I' },
+            i,
+          );
+          assert.deepEqual(
+            (await match(i)).accepted.map((entry: { personId: string }) => entry.personId),
+            [robin.id],
+          );
+
+          const window = () => Date.now() - Number(/after:(\d+)/.exec(searches.at(-1)!)![1]) * 1000;
+          const lastRead = (ago: string) =>
+            db.pool.query(
+              "UPDATE job_sources SET last_read_at=now()-$2::interval WHERE owner_id=$1 AND name='email'",
+              [i.ownerId, ago],
+            );
+          deliver(
+            'gmail-alerts',
+            ...Array.from({ length: 130 }, (_, index) =>
+              alert(`alert-many-${index}`, 'New jobs', 71000 + index),
+            ),
+          );
+          await lastRead('5 days');
+          const many = await read();
+          assert.deepEqual([many.new, many.waiting], [100, 30]);
+          assert.match(many.next, /call this import again/);
+          const rest = await read();
+          assert.deepEqual([rest.new, rest.waiting], [30, 0]);
+          assert.ok(window() > 5 * day && window() < 6 * day);
+          await read();
+          assert.ok(window() < 2.1 * day);
+          await lastRead('30 days');
+          await read();
+          assert.ok(window() < 7.1 * day);
+
+          await i.jobs.execute(await turn(i, 'user'), {
+            action: 'source_update',
+            switches: { email: false },
+          });
+          const asked = searches.length;
+          for (const source of ['schedule', 'user'])
+            await assert.rejects(read(source), /turned job-alert emails off on the Sources tab/);
+          assert.equal(searches.length, asked);
+          await i.app.close();
         });
 
         await t.test('a link leads to a company’s people, and never to the model', async () => {

@@ -37,6 +37,7 @@ import {
 import type { ArtifactService } from './artifacts.ts';
 import { logFailure } from './failure-log.ts';
 import { createJobAccepts, jobAcceptTables } from './job-accepts.ts';
+import { createJobAlerts } from './job-alerts.ts';
 import { createJobApply, entryStep, jobApplyTables, type Automatic } from './job-apply.ts';
 import {
   aliasCompanies,
@@ -421,6 +422,12 @@ export function createJobs(options: {
     pool,
     ownerId,
     pages,
+    alerts: createJobAlerts({
+      pool,
+      ownerId,
+      ...(options.mailboxes ? { mailboxes: options.mailboxes } : {}),
+      ...(options.mail ? { mail: options.mail } : {}),
+    }),
     ...(options.workspace ? { read: options.workspace.read } : {}),
     ...(options.telegram ? { telegram: options.telegram } : {}),
     scanSummary: async (client) => {
