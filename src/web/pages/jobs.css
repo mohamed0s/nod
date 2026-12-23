@@ -310,6 +310,23 @@
   gap: 8px;
   flex: 1 1 100%;
 }
+.jobs-accepts {
+  display: grid;
+  gap: 16px;
+  list-style: none;
+}
+.jobs-accepts li {
+  display: grid;
+  gap: 8px;
+}
+.jobs-accepts .jobs-actions {
+  align-items: center;
+}
+.jobs-accepts .jobs-actions .input {
+  flex: 0 1 280px;
+  width: auto;
+  min-width: 0;
+}
 .jobs-company-section {
   display: grid;
   gap: 12px;

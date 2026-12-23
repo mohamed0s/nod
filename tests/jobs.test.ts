@@ -6515,6 +6515,111 @@ test(
           await s.app.close();
         });
 
+        await t.test('an accept Nod couldn’t match waits for the owner', async () => {
+          const inbox: Array<{ id: string; name: string; at: number }> = [];
+          const u = owner('synthetic-owner-u', false, {
+            mailboxes: async () => [{ id: 'gmail-u', address: 'sam@example.test' }],
+            mail: {
+              list: async () => ({ ids: inbox.map((entry) => entry.id), more: false }),
+              read: async (_connection, ids) =>
+                inbox
+                  .filter((entry) => ids.includes(entry.id))
+                  .map((entry) => ({
+                    id: entry.id,
+                    receivedAt: entry.at,
+                    sender: 'invitations@linkedin.com',
+                    recipients: ['sam@example.test'],
+                    senderName: 'LinkedIn',
+                    subject: `${entry.name} accepted your invitation`,
+                    authenticatedDomain: 'linkedin.com',
+                    signedDomains: ['linkedin.com'],
+                    text: '',
+                    links: [],
+                  })),
+            },
+          });
+          await u.app.ready();
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-u', revision: 0 }, u);
+          const waiting = async () =>
+            (await body('GET', '/api/jobs/accepts', undefined, u)) as {
+              accepts: Array<{ id: string; name: string; at: string }>;
+              people: Array<{ id: string; name: string }>;
+            };
+          const names = async () => (await waiting()).accepts.map((entry) => entry.name);
+          const sam = await logged(
+            { ...person('sam-u', 'Mail Example', 'invited', ago(9 * day)), name: 'Sam Example' },
+            u,
+          );
+          const kim = await logged({ ...person('kim-u', 'Mail Example', 'invited') }, u);
+          const at = Date.now() - 2 * day;
+          inbox.push(
+            { id: 'one', name: 'Samuel Example', at },
+            { id: 'two', name: 'Samuel Example', at: at + 60_000 },
+            { id: 'three', name: 'Robin Stranger', at: at + 120_000 },
+            { id: 'four', name: 'Zed Stranger', at: at + 180_000 },
+            { id: 'five', name: 'Ada Later', at: at + 240_000 },
+          );
+          await u.jobs.execute(await turn(u, 'user'), { action: 'match_mail' });
+          assert.deepEqual(await names(), [
+            'Ada Later',
+            'Zed Stranger',
+            'Robin Stranger',
+            'Samuel Example',
+          ]);
+          const { accepts, people } = await waiting();
+          assert.deepEqual(people.map((entry) => entry.id).sort(), [sam.id, kim.id].sort());
+          const [ada, zed, robin, samuel] = accepts as [
+            (typeof accepts)[number],
+            (typeof accepts)[number],
+            (typeof accepts)[number],
+            (typeof accepts)[number],
+          ];
+          const pick = `/api/jobs/accepts/${samuel.id}`;
+          for (const [method, payload] of [
+            ['POST', { personId: sam.id }],
+            ['DELETE', undefined],
+          ] as const)
+            assert.equal((await request(p, method, pick, payload)).statusCode, 404);
+          assert.equal(
+            (await request(u, 'POST', pick, { personId: randomUUID() })).statusCode,
+            404,
+          );
+          await body('POST', pick, { personId: sam.id }, u);
+          const accepted = (await pageOf(sam.companyId, u)).people.find(
+            (entry: { id: string }) => entry.id === sam.id,
+          );
+          assert.deepEqual(
+            [accepted.status, accepted.times.accepted],
+            ['accepted', new Date(at).toISOString()],
+          );
+          const added = await body(
+            'POST',
+            '/api/jobs/people',
+            {
+              profileUrl: profile('robin-u'),
+              company: 'Mail Example',
+              name: 'Robin S.',
+              accept: robin.id,
+            },
+            u,
+          );
+          assert.deepEqual(
+            [added.status, added.times],
+            ['accepted', { accepted: new Date(at + 120_000).toISOString() }],
+          );
+          await body('DELETE', `/api/jobs/accepts/${zed.id}`, undefined, u);
+          assert.deepEqual(await names(), [ada.name]);
+          await logged({ ...person('ada-u', 'Mail Example', 'accepted'), name: 'ADA  Later' }, u);
+          assert.deepEqual(await names(), []);
+          assert.deepEqual(
+            (await db.pool.query('SELECT * FROM job_unmatched_accepts LIMIT 0')).fields
+              .map((field) => field.name)
+              .sort(),
+            ['accepted_at', 'id', 'name', 'owner_id'],
+          );
+          await u.app.close();
+        });
+
         await t.test('a company under two names is one company', async () => {
           const at = async (slug: string, company: string) =>
             (await logged(person(slug, company, 'invited'))).companyId;

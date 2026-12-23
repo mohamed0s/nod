@@ -20,6 +20,7 @@ import type { JobPosting } from '../shared/job-postings.ts';
 import { languageTag, type JobProfile } from '../shared/jobs.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { tailoringRules, type JobDrafts } from './job-drafts.ts';
+import { forgetAccepts, takeAccept } from './job-accepts.ts';
 import { companyReplies, followUpOf } from './job-mail.ts';
 import { companyKey, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
@@ -490,6 +491,7 @@ const newPerson = z
     companyId: z.uuid().optional(),
     name: personFields.name,
     status: z.enum(['invited', 'accepted']).optional(),
+    accept: z.uuid().optional(),
   })
   .strict()
   .refine((entry) => (entry.company === undefined) !== (entry.companyId === undefined), {
@@ -923,6 +925,8 @@ export function createJobCompanies(options: {
       );
       if (undone.includes('accepted_at')) await options.drafts.unaccepted(client, current.id);
       const after = await onePerson(client, current.id);
+      if (after.status !== current.status && after.status !== 'invited')
+        await forgetAccepts(client, ownerId, after.name);
       if (after.status === 'accepted' && current.status !== 'accepted')
         await options.drafts.accepted(client, after.id);
       else if (
@@ -1101,11 +1105,12 @@ export function createJobCompanies(options: {
         ],
       ),
     );
+    if (status !== 'invited') await forgetAccepts(client, ownerId, entry.name ?? '');
     if (status === 'accepted') await options.drafts.accepted(client, id);
     return { created: true, row: await onePerson(client, id) };
   }
 
-  async function addPerson(client: Query, input: z.infer<typeof newPerson>) {
+  async function addPerson(client: Query, { accept, ...input }: z.infer<typeof newPerson>) {
     const profile = linkedInPerson(input.profileUrl);
     if (!profile)
       throw failure(
@@ -1126,7 +1131,10 @@ export function createJobCompanies(options: {
       );
     if (input.company && !keyOf(input.company))
       throw failure(`"${input.company}" isn't a company name Nod can use. Enter the real one.`);
-    const { row } = await savePerson(client, input, 'The person');
+    const accepted = accept
+      ? { status: 'accepted' as const, at: await takeAccept(client, ownerId, accept) }
+      : {};
+    const { row } = await savePerson(client, { ...input, ...accepted }, 'The person');
     return personView(row, await viewer(client));
   }
 

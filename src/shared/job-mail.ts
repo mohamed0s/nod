@@ -23,6 +23,11 @@ export type JobMailRun = {
   reasons: string[];
 };
 
+export type JobAcceptsView = {
+  accepts: Array<{ id: string; name: string; at: string }>;
+  people: Array<{ id: string; name: string; company: string }>;
+};
+
 export type JobMailView = {
   accounts: Array<{ id: string; address: string }>;
   account: { id: string; address: string } | null;

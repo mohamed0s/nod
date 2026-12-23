@@ -112,7 +112,7 @@ export function siteOf(raw: string) {
   return labels.slice(short ? -3 : -2).join('.');
 }
 
-const fold = (text: string) =>
+export const fold = (text: string) =>
   text
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')

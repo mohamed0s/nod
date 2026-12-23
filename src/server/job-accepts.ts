@@ -1,0 +1,124 @@
+import type { FastifyInstance } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { JobPersonStatus } from '../shared/job-companies.ts';
+import type { JobAcceptsView } from '../shared/job-mail.ts';
+import { fold } from './job-urls.ts';
+import { failure, parse, type Query } from './jobs-shared.ts';
+
+export const jobAcceptTables = `
+  CREATE TABLE IF NOT EXISTS job_unmatched_accepts (
+    id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, accepted_at timestamptz NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS job_unmatched_accepts_owner ON job_unmatched_accepts(owner_id,accepted_at DESC);
+`;
+
+type AcceptRow = { id: string; name: string; accepted_at: Date };
+const sameAccept = 7 * 86_400_000;
+
+async function waiting(client: Query, ownerId: string) {
+  return (
+    await client.query<AcceptRow>(
+      `SELECT id,name,accepted_at FROM job_unmatched_accepts WHERE owner_id=$1 ORDER BY accepted_at DESC,id`,
+      [ownerId],
+    )
+  ).rows;
+}
+
+export async function keepAccept(client: Query, ownerId: string, name: string, at: string) {
+  const key = fold(name);
+  const known = (await waiting(client, ownerId)).some(
+    (row) =>
+      key &&
+      fold(row.name) === key &&
+      Math.abs(row.accepted_at.getTime() - Date.parse(at)) <= sameAccept,
+  );
+  if (!known)
+    await client.query(
+      'INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,$3,$4)',
+      [randomUUID(), ownerId, name, at],
+    );
+}
+
+export async function forgetAccepts(client: Query, ownerId: string, name: string) {
+  const key = fold(name);
+  if (!key) return;
+  const ids = (await waiting(client, ownerId))
+    .filter((row) => fold(row.name) === key)
+    .map((row) => row.id);
+  if (ids.length)
+    await client.query(
+      'DELETE FROM job_unmatched_accepts WHERE owner_id=$1 AND id=ANY($2::uuid[])',
+      [ownerId, ids],
+    );
+}
+
+export async function takeAccept(client: Query, ownerId: string, id: string) {
+  const { rows } = await client.query<AcceptRow>(
+    'DELETE FROM job_unmatched_accepts WHERE owner_id=$1 AND id=$2 RETURNING id,name,accepted_at',
+    [ownerId, parse(z.uuid(), id, 'The accept id')],
+  );
+  if (!rows[0]) throw failure('This accept is no longer waiting. Reload the page.', 404);
+  return rows[0].accepted_at.toISOString();
+}
+
+export function createJobAccepts(options: {
+  pool: Pool;
+  ownerId: string;
+  setStatus: (client: Query, id: string, status: JobPersonStatus, at: string) => Promise<unknown>;
+  owned: <T>(operation: (client: PoolClient) => Promise<T>) => Promise<T>;
+}) {
+  const { pool, ownerId } = options;
+
+  async function view(client: Query): Promise<JobAcceptsView> {
+    const accepts = await waiting(client, ownerId);
+    const { rows: people } = accepts.length
+      ? await client.query<JobAcceptsView['people'][number]>(
+          `SELECT p.id,COALESCE(NULLIF(p.name,''),p.profile_key) AS name,c.name AS company FROM job_people p
+           JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
+           WHERE p.owner_id=$1 AND p.status='invited' ORDER BY lower(p.name),p.id`,
+          [ownerId],
+        )
+      : { rows: [] };
+    return {
+      accepts: accepts.map((row) => ({
+        id: row.id,
+        name: row.name,
+        at: row.accepted_at.toISOString(),
+      })),
+      people,
+    };
+  }
+
+  function registerRoutes(app: FastifyInstance) {
+    app.get('/api/jobs/accepts', () => view(pool));
+    app.post<{ Params: { id: string } }>('/api/jobs/accepts/:id', async (request) => {
+      const { personId } = parse(
+        z.object({ personId: z.uuid() }).strict(),
+        request.body,
+        'The person who accepted',
+      );
+      return options.owned(async (client) => {
+        const at = await takeAccept(client, ownerId, request.params.id);
+        const person = (
+          await client.query<{ status: JobPersonStatus }>(
+            'SELECT status FROM job_people WHERE owner_id=$1 AND id=$2 FOR UPDATE',
+            [ownerId, personId],
+          )
+        ).rows[0];
+        if (!person) throw failure('Person not found.', 404);
+        if (person.status === 'invited') await options.setStatus(client, personId, 'accepted', at);
+        return view(client);
+      });
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/accepts/:id', async (request) =>
+      options.owned(async (client) => {
+        await takeAccept(client, ownerId, request.params.id);
+        return view(client);
+      }),
+    );
+  }
+
+  return { registerRoutes };
+}

@@ -36,6 +36,7 @@ import {
 } from '../shared/jobs.ts';
 import type { ArtifactService } from './artifacts.ts';
 import { logFailure } from './failure-log.ts';
+import { createJobAccepts, jobAcceptTables } from './job-accepts.ts';
 import { createJobApply, entryStep, jobApplyTables, type Automatic } from './job-apply.ts';
 import {
   aliasCompanies,
@@ -91,6 +92,7 @@ export const jobTables = `
   ${jobHelperTables}
   ${jobApplyTables}
   ${jobRuleTables}
+  ${jobAcceptTables}
 `;
 
 export const exampleTemplates: JobTemplate[] = [
@@ -471,6 +473,12 @@ export function createJobs(options: {
     companies: companies.helper,
     inviteLimits: async (client) => (await profileState(client)).profile.inviteLimits,
     mainCv,
+    owned,
+  });
+  const accepts = createJobAccepts({
+    pool,
+    ownerId,
+    setStatus: companies.helper.setStatus,
     owned,
   });
   const mail = createJobMail({
@@ -1238,6 +1246,7 @@ export function createJobs(options: {
     apply.registerRoutes(app);
     helper.registerRoutes(app);
     mail.registerRoutes(app);
+    accepts.registerRoutes(app);
     const body = parse;
     app.get('/api/jobs/setup', () => setup(pool));
     app.get('/api/jobs/cvs', async () => (await cvs(pool)).map(cvView));

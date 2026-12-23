@@ -14,6 +14,7 @@ import {
   type JobWaves,
 } from '../../shared/job-companies';
 import type { JobAutomation } from '../../shared/job-automation';
+import type { JobAcceptsView } from '../../shared/job-mail';
 import type { JobTemplatesView } from '../../shared/jobs';
 import { ArrowLeft } from '../ui/icons';
 import { Tabs } from '../ui/tabs';
@@ -31,9 +32,11 @@ import { automaticText, automationPath } from './jobs-automation';
 import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
+type Accept = JobAcceptsView['accepts'][number];
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 type Limits = JobCompaniesView['limits'];
 
+const acceptsPath = '/api/jobs/accepts';
 const everyCompany = '/api/jobs/companies?limit=5000';
 let listPath = '';
 let companyPath = '';
@@ -41,6 +44,7 @@ let companyPath = '';
 export function refreshCompanies() {
   if (listPath) void pageDataCache.refresh(listPath, true);
   if (companyPath) void pageDataCache.refresh(companyPath, true);
+  void pageDataCache.refresh(acceptsPath, true);
 }
 
 const filterLabels: Record<JobCompanyFilter, string> = {
@@ -218,10 +222,12 @@ function AddPerson({
 
 function AddPersonForm({
   company,
+  accept,
   onClose,
   onAdded,
 }: {
   company?: { id: string; name: string };
+  accept?: Accept;
   onClose(): void;
   onAdded(person: JobPerson): void;
 }) {
@@ -229,7 +235,7 @@ function AddPersonForm({
   const [form, setForm] = useState({
     profileUrl: '',
     company: '',
-    name: '',
+    name: accept?.name ?? '',
     status: 'invited' as 'invited' | 'accepted',
   });
   const [busy, setBusy] = useState(false);
@@ -247,7 +253,7 @@ function AddPersonForm({
             await post<JobPerson>('/api/jobs/people', {
               profileUrl: form.profileUrl,
               name: form.name,
-              status: form.status,
+              ...(accept ? { accept: accept.id } : { status: form.status }),
               ...(company ? { companyId: company.id } : { company: form.company }),
             }),
           );
@@ -286,18 +292,20 @@ function AddPersonForm({
             onChange={(event) => setForm({ ...form, name: event.target.value })}
           />
         </Field>
-        <Field label="Status">
-          <select
-            className="input"
-            value={form.status}
-            onChange={(event) =>
-              setForm({ ...form, status: event.target.value as typeof form.status })
-            }
-          >
-            <option value="invited">Invited</option>
-            <option value="accepted">Accepted</option>
-          </select>
-        </Field>
+        {!accept && (
+          <Field label="Status">
+            <select
+              className="input"
+              value={form.status}
+              onChange={(event) =>
+                setForm({ ...form, status: event.target.value as typeof form.status })
+              }
+            >
+              <option value="invited">Invited</option>
+              <option value="accepted">Accepted</option>
+            </select>
+          </Field>
+        )}
       </div>
       <datalist id={listId}>
         {known.data?.companies.map((entry) => (
@@ -318,6 +326,134 @@ function AddPersonForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+const wordsOf = (name: string) =>
+  new Set(
+    name
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean),
+  );
+
+function UnmatchedAccept({
+  accept,
+  people,
+  onResolved,
+  onAdded,
+}: {
+  accept: Accept;
+  people: JobAcceptsView['people'];
+  onResolved(view: JobAcceptsView): void;
+  onAdded(person: JobPerson): void;
+}) {
+  const format = useDateFormat();
+  const [personId, setPersonId] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const name = accept.name || 'Someone, without a name in the email';
+  const words = wordsOf(accept.name);
+  const likely = (person: { name: string }) =>
+    [...wordsOf(person.name)].filter((word) => words.has(word)).length;
+  const resolve = async (method: 'POST' | 'DELETE', body?: unknown) => {
+    setBusy(true);
+    setError('');
+    try {
+      onResolved(
+        await api<JobAcceptsView>(`${acceptsPath}/${accept.id}`, {
+          method,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      );
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setBusy(false);
+      void pageDataCache.refresh(acceptsPath, true);
+    }
+  };
+  return (
+    <li>
+      <div className="jobs-source-name">
+        <span dir="auto">{name}</span>
+        <span className="jobs-meta">
+          Accepted on <time dateTime={accept.at}>{formatDateTime(accept.at, format)}</time>
+        </span>
+      </div>
+      {adding ? (
+        <AddPersonForm accept={accept} onClose={() => setAdding(false)} onAdded={onAdded} />
+      ) : (
+        <div className="jobs-actions">
+          {people.length > 0 && (
+            <>
+              <select
+                className="input"
+                aria-label={`The person you invited who is ${name}`}
+                value={personId}
+                disabled={busy}
+                onChange={(event) => setPersonId(event.target.value)}
+              >
+                <option value="">Choose who you invited</option>
+                {[...people]
+                  .sort((a, b) => likely(b) - likely(a))
+                  .map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name} · {person.company}
+                    </option>
+                  ))}
+              </select>
+              <Button
+                size="sm"
+                disabled={busy || !personId}
+                onClick={() => void resolve('POST', { personId })}
+              >
+                That’s them
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAdding(true)}>
+            Add them
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void resolve('DELETE')}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {error && <Notice>{error}</Notice>}
+    </li>
+  );
+}
+
+function UnmatchedAccepts({ onAdded }: { onAdded(person: JobPerson): void }) {
+  const data = usePageData<JobAcceptsView>(acceptsPath);
+  if (data.error)
+    return <Notice>Could not load the accepts Nod couldn’t match. {data.error}</Notice>;
+  if (!data.data?.accepts.length) return null;
+  const { accepts, people } = data.data;
+  return (
+    <section className="saved-plan jobs-sources" aria-labelledby="jobs-accepts-title">
+      <h2 id="jobs-accepts-title">Accepts Nod couldn’t match</h2>
+      <p className="jobs-meta">
+        LinkedIn emailed you that these people accepted your invite, but Nod knows nobody you
+        invited by that name, or more than one. Say who each one is, so Nod can prepare your
+        message.
+      </p>
+      <ul className="jobs-accepts" role="list">
+        {accepts.map((accept) => (
+          <UnmatchedAccept
+            key={accept.id}
+            accept={accept}
+            people={people}
+            onResolved={(view) => {
+              data.update(() => view);
+              refreshCompanies();
+            }}
+            onAdded={onAdded}
+          />
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -344,6 +480,7 @@ function CompanyList({
   const view = useKept(data.data, filter);
   return (
     <div className="jobs-panel">
+      <UnmatchedAccepts onAdded={(person) => onOpen(person.companyId)} />
       <AddPerson onAdded={(person) => onOpen(person.companyId)} />
       <div className="jobs-filters">
         <Tabs

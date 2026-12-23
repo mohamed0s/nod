@@ -25,7 +25,8 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
+import { keepAccept } from './job-accepts.ts';
+import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import { careersUrl, failure, parse, type Query, type TurnRef } from './jobs-shared.ts';
 import {
@@ -203,15 +204,6 @@ type Match =
   | { kind: 'ambiguous'; name: string; people: Person[] }
   | { kind: 'unmatched'; name: string };
 type Label = { label: EmployerLabel; refused?: string } | { retry: string };
-
-export function nameKey(text: string) {
-  return text
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
 
 const plain = (value: string, max = 160) =>
   clean(value, max)
@@ -1182,6 +1174,7 @@ export function createJobMail(options: {
             return 'ignored';
           }
           await claim(client, mail, `mail_${found.kind}`, kind);
+          if (isAccept) await keepAccept(client, ownerId, found.name, mail.date);
           toAsk.push({
             kind,
             problem: found.kind,
@@ -1408,7 +1401,7 @@ export function createJobMail(options: {
     );
     options.changed();
     const asking = toAsk.length
-      ? 'Ask the owner in one short message who each toAsk entry is, by its name and date, and save their answer with person_update. '
+      ? 'Ask the owner in one short message who each toAsk entry is, by its name and date, and save their answer with person_update. Accepts also wait on the Companies tab of the Jobs page, where the owner can pick the person, add them or dismiss it. '
       : '';
     return {
       counts,
