@@ -132,7 +132,7 @@ const historySchema = z
   })
   .strict();
 const columns =
-  'id,title,prompt,kind,cron,run_at AS "runAt",time_zone AS "timeZone",enabled,revision,next_run_at AS "nextRun",job_id AS "jobId",authority,baseline_observation AS "baselineObservation",watch,watch_marker AS "watchMarker",model,default_key AS "defaultKey",bot_id AS "botId"';
+  'id,title,prompt,kind,cron,run_at AS "runAt",time_zone AS "timeZone",enabled,revision,next_run_at AS "nextRun",job_id AS "jobId",authority,baseline_observation AS "baselineObservation",watch,watch_marker AS "watchMarker",model,default_key AS "defaultKey",bot_id AS "botId",created_at AS "createdAt"';
 
 export interface ScheduleDependencies {
   analytics?: CaptureAnalytics;
@@ -207,6 +207,7 @@ interface ScheduleRow {
   watchMarker: string | null;
   model: ModelSelection | null;
   defaultKey: ScheduleDefaultKey | null;
+  createdAt: Date;
 }
 
 interface ScheduleJob {
@@ -1183,6 +1184,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       model: row.model,
       ...estimate((monthly ?? (await monthlyCosts([row], turnId, connection))).get(row.id)),
       botId: row.botId,
+      createdAt: row.createdAt.toISOString(),
     };
   }
 
@@ -1265,6 +1267,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       baselineObservation: row.baselineObservation,
       watch: row.watch,
       botId: row.botId,
+      createdAt: row.createdAt.toISOString(),
       model: row.model,
       ...estimate(monthly.get(row.id)),
     }));

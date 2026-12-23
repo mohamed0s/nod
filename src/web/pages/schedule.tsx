@@ -366,6 +366,9 @@ export function ScheduleRow({
             <div className="schedule-row-more">
               <p className="saved-plan-description">{schedule.prompt}</p>
               <ScheduleCost schedule={schedule} />
+              {schedule.createdAt && (
+                <p className="saved-plan-note">Created {date(schedule.createdAt)}</p>
+              )}
               {schedule.baselineObservation?.status === 'verified' && (
                 <p className="saved-plan-note">
                   Baseline: {schedule.baselineObservation.value} ·{' '}
@@ -523,6 +526,12 @@ export function ScheduleDetail({
           <span>Model</span>
           <ScheduleModel schedule={schedule} />
         </div>
+        {schedule.createdAt && (
+          <div className="schedule-detail-row">
+            <span>Created</span>
+            <span>{date(schedule.createdAt)}</span>
+          </div>
+        )}
         <div className="schedule-detail-what">
           <span>What it does</span>
           <p data-clamped={long && !more ? true : undefined}>{schedule.prompt}</p>

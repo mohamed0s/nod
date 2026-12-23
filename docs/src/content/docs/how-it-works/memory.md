@@ -20,7 +20,7 @@ The owner can close a bot's notes with its [memory setting](/use/bots/#keep-a-bo
 - the index in the prompt, `memory_find`, `memory_read` and recall;
 - the source messages of a note and the request a skill was learned from: one from a chat the reader can't read is given as missing;
 - `history_search`, also with `chats: all` and `around`, and `usage_get`, by the chat of each message, turn or sign-in;
-- `schedule_list`, `models_get`, `bot list`, a stopped task and any schedule an action returns, which keep IDs, status and times but no titles, instructions or results. The approval question and the log entry for changing such a schedule leave them out too, and `schedule_update` refuses a new instruction from a chat that can't read the current one;
+- `schedule_list`, `models_get`, `bot list`, a stopped task and any schedule an action returns, which keep IDs, status and times but no titles, instructions or results. A schedule is named by its timing and creation date instead, also in the approval question and the log entry for changing it, so the owner can tell two of them apart. `schedule_update` refuses a new instruction from a chat that can't read the current one;
 - what the memory model sees when it saves a note, and the language preferences used for approval questions;
 - `/memory` and the `/usage` statement from a chat app, where a closed chat's requests are listed as `(private)`, and [schedule ideas](/use/schedules/#ideas-from-your-messages), a [new bot's first ideas](/use/bots/#add-a-bot) and the open tasks Nod checks in the background, which all read as Nod.
 

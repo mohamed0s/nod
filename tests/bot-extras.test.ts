@@ -789,8 +789,11 @@ test(
         ]);
         const stored = await pool.query('SELECT prompt FROM schedules WHERE id=$1', [schedule]);
         assert.equal(stored.rows[0].prompt, prompt);
+        await pool.query("UPDATE schedules SET created_at='2026-01-02T03:04:00Z' WHERE id=$1", [
+          schedule,
+        ]);
         const { turnId: asking } = await heard(undefined, 'nod', pause, { status: 'waiting' });
-        assert.match(questions.at(-1)!, /Scout/);
+        assert.match(questions.at(-1)!, /Scout.*every day at 10:00, created 2 January 2026/);
         assert.doesNotMatch(questions.at(-1)!, /heron/i);
         const question = (
           await pool.query('SELECT confirmation_message_id AS id FROM approvals WHERE turn_id=$1', [
@@ -800,7 +803,7 @@ test(
         await say(undefined, 'Yes', undefined, { replyToMessageId: question });
         await closed([
           ['nod', pause, '"enabled":false'],
-          ['nod', { action: 'usage_get', args: { from } }, '(private)'],
+          ['nod', { action: 'usage_get', args: { from } }, 'created 2 January 2026'],
           ['bot', { action: 'list' }, '"openTasks":1'],
           ['bot', { action: 'update', id: scout, job: 'Birds' }, '"job":"Birds"'],
           ['task', { action: 'stop', id: task }, `"id":"${task}"`],

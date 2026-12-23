@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { BotMemory } from '../shared/bot-limits.ts';
 import type { Schedule, Task } from '../shared/contracts.ts';
+import { scheduleLabel } from '../shared/schedule-timing.ts';
 import { freeSlug, pathOf, type Tree } from './memory-tree.ts';
 
 type Note = { bot?: string };
@@ -69,9 +70,25 @@ export const closedTask = (task: Task): Task => ({
   steps: [],
 });
 
+function closedName({ kind, cron, runAt, timeZone, createdAt }: Schedule) {
+  const at = (value: string) =>
+    new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'long',
+      timeStyle: 'short',
+      hourCycle: 'h23',
+      timeZone,
+    }).format(new Date(value));
+  const label = scheduleLabel(cron ?? '');
+  const when =
+    kind === 'once' && runAt
+      ? `once on ${at(runAt)}`
+      : `${label.charAt(0).toLowerCase()}${label.slice(1)}${label === 'Custom timing' ? ` ${cron}` : ''}`;
+  return `${closedTitle} ${when}${createdAt ? `, created ${at(createdAt)}` : ''}`;
+}
+
 export const closedSchedule = <T extends Schedule>(schedule: T): T => ({
   ...schedule,
-  title: closedTitle,
+  title: closedName(schedule),
   prompt: '',
   baselineObservation: null,
   lastRun: schedule.lastRun && {

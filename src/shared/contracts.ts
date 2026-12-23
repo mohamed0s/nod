@@ -401,6 +401,7 @@ export interface Schedule {
   monthlyUsd: number | null;
   runUsd: number | null;
   botId?: string | null;
+  createdAt?: string;
 }
 export type ScheduleObservation = {
   sourceUrl: string;
