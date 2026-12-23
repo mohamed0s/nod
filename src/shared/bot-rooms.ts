@@ -1,4 +1,4 @@
-export const roomLimits = { members: 8, hops: 4, turnsPerHour: 30 } as const;
+export const roomLimits = { members: 8, hops: 4, turnsPerHour: 60 } as const;
 export const roomAvatar = '👥';
 export const nodSeat = 'nod';
 
@@ -26,7 +26,7 @@ export const namesSomeone = (text: string) => /(^|[^\p{L}\p{N}_])@[\p{L}\p{N}_]/
 
 export function addressed<T extends { name: string }>(text: string, members: T[], owner = false) {
   let rest = text.toLowerCase();
-  if (owner && ['everyone', 'all'].some((word) => mentionsOf(rest, word).length)) return members;
+  if (owner && mentionsOf(rest, 'everyone').length) return members;
   const hit = new Set<T>();
   const longest = members.toSorted((a, b) => b.name.length - a.name.length);
   for (const member of longest)

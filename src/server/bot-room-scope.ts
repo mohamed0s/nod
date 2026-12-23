@@ -64,7 +64,7 @@ export async function answersSeat(db: Database, ownerId: string, turnId: string,
   if (!room) return true;
   const named = addressed(text, await roomSeats(db, ownerId, room.id), true);
   return named.length
-    ? named.some(({ sessionId }) => sessionId === room.session_id)
+    ? named.every(({ sessionId }) => sessionId === room.session_id)
     : !namesSomeone(text);
 }
 

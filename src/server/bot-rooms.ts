@@ -36,7 +36,7 @@ const changed = z.object({ name: z.string().optional(), members: members.optiona
 const notices = {
   empty: 'No one is in this room to answer. Add a bot in its settings.',
   absent: (names: string) =>
-    `No one got this message: that bot isn't in this room. Here you can ask ${names}.`,
+    `No one got this message: it's for a bot that isn't in this room. You can ask ${names}, or @everyone.`,
   hops: `The bots asked each other ${roomLimits.hops} times in a row, so this room paused. Write here to continue.`,
   hourly: `The bots took ${roomLimits.turnsPerHour} turns in the past hour, the most a room allows. Write here later to continue.`,
 };
@@ -396,7 +396,7 @@ export function createBotRooms(options: {
            FROM bot_room_queue q JOIN turns root ON root.id=q.root_id AND root.owner_id=q.owner_id AND root.thread_id=$2
            WHERE q.owner_id=$1 AND NOT EXISTS (SELECT 1 FROM turns b WHERE b.owner_id=q.owner_id AND b.bot_room_id=q.room_id
              AND b.status IN ('queued','running') AND (starts_with(b.source_id,'room:'||q.root_id||':')
-               OR (b.session_id=q.session_id AND (q.hop OR b.source='event'))))
+               OR (b.session_id=q.session_id AND (q.hop OR b.source IN ('event','resume')))))
            ORDER BY q.root_id,q.id`,
           [ownerId, threadId],
         );

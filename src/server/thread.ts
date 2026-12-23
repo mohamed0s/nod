@@ -1092,15 +1092,16 @@ export async function submitUserMessage(
       throw httpError('This conversation has been reset. Reload it before continuing.');
     const botId = options.botId ?? null;
     const session = botId ?? thread.id;
+    const inRoom = botId !== null && (await openRoom(client, ownerId, botId));
     if (
       botId &&
+      !inRoom &&
       !(
         await client.query(
           'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR SHARE',
           [botId, ownerId],
         )
-      ).rowCount &&
-      !(await openRoom(client, ownerId, botId))
+      ).rowCount
     )
       throw httpError('This bot was removed.', 404);
     if (options.clientMessageId) {
@@ -1218,7 +1219,7 @@ export async function submitUserMessage(
       ? taskTarget ||
         choiceQuestion ||
         confirmed?.waiting ||
-        (options.skipConfirmation
+        (options.skipConfirmation || inRoom
           ? undefined
           : (
               await client.query(
@@ -1421,7 +1422,8 @@ export async function cancelTurns(
   const scoped = (alias: string) =>
     `($3::uuid IS NULL OR ${alias}session_id=$3 OR EXISTS(SELECT 1 FROM tasks child
        WHERE child.owner_id=$2 AND child.coordinator_id=$3 AND child.state='open' AND child.session_id=${alias}session_id))
-     AND ($6 OR $3::uuid IS NOT NULL OR ${alias}bot_id IS NOT DISTINCT FROM $5::uuid OR ${alias}bot_room_id=$5::uuid OR
+     AND ($6 OR $3::uuid IS NOT NULL OR ${alias}bot_room_id=$5::uuid
+       OR (${alias}bot_id IS NOT DISTINCT FROM $5::uuid AND ($5::uuid IS NOT NULL OR ${alias}bot_room_id IS NULL)) OR
        ($5::uuid IS NULL AND EXISTS(SELECT 1 FROM tasks delegated WHERE delegated.owner_id=$2 AND delegated.session_id=${alias}session_id AND (delegated.report_main OR delegated.coordinator_id IS NOT NULL))))
      AND (NOT $4 OR ${alias}session_id NOT IN ($1,COALESCE($5::uuid,$1)))`;
   const candidates = await client.query<{ id: string; live: boolean }>(
