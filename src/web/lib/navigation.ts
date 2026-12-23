@@ -1,23 +1,12 @@
-import {
-  Blocks,
-  Briefcase,
-  CalendarClock,
-  Gauge,
-  LayoutDashboard,
-  MessageCircle,
-  Send,
-  Vault,
-} from '../components/icons';
-
 export const sidebarItems = [
-  { path: '/', label: 'Chat', key: '1', icon: MessageCircle },
-  { path: '/tasks', label: 'Scheduled', key: '2', icon: CalendarClock },
-  { path: '/apps', label: 'Apps', key: '3', icon: Blocks },
-  { path: '/channels', label: 'Channels', key: '4', icon: Send },
-  { path: '/usage', label: 'Usage', key: '5', icon: Gauge },
-  { path: '/vault', label: 'Vault', key: '6', icon: Vault },
-  { path: '/jobs', label: 'Jobs', key: '7', icon: Briefcase },
-  { path: '/pages', label: 'Pages', key: '8', icon: LayoutDashboard },
+  { path: '/', label: 'Chat', key: '1' },
+  { path: '/artifacts', label: 'Artifacts', key: '7' },
+  { path: '/tasks', label: 'Scheduled', key: '2' },
+  { path: '/apps', label: 'Apps', key: '3' },
+  { path: '/channels', label: 'Channels', key: '4' },
+  { path: '/usage', label: 'Usage', key: '5' },
+  { path: '/vault', label: 'Vault', key: '6' },
+  { path: '/jobs', label: 'Jobs', key: '8' },
 ] as const;
 
 type NavigationGuard = (path: string, proceed: () => void) => boolean;
@@ -144,28 +133,28 @@ export function subscribeNavigation(listener: () => void) {
   };
 }
 
-export function navigate(path: string) {
-  if (window.location.pathname + window.location.search + window.location.hash === path) return;
+export function navigate(path: string, arrived?: () => void) {
+  if (window.location.pathname + window.location.search + window.location.hash === path) {
+    arrived?.();
+    return;
+  }
   const proceed = () => {
     window.history.pushState({ nodNavigationIndex: navigationIndex() + 1 }, '', path);
     committedNavigation = true;
     window.dispatchEvent(new PopStateEvent('popstate'));
     committedNavigation = false;
+    arrived?.();
   };
   if (!navigationGuard || navigationGuard(path, proceed)) proceed();
 }
 
-export function isEditingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element &&
-    (Boolean(
-      target.closest(
-        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="searchbox"], [role="combobox"]',
-      ),
-    ) ||
-      isEditingTarget(target.shadowRoot?.activeElement ?? null))
-  );
+export const arrivedByLink = () => committedNavigation;
+
+export function confirmNavigation(proceed: () => void) {
+  if (!navigationGuard || navigationGuard('', proceed)) proceed();
 }
+
+export { isEditingTarget } from './focus';
 
 export function isPrimaryModifier(
   event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>,

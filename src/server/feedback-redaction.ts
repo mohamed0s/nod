@@ -5,7 +5,7 @@ import {
   redactionMatches,
   renderRedactionSpans,
   type RedactionSpan,
-} from './redaction-spans.ts';
+} from '../shared/redaction-spans.ts';
 import {
   createPersonalDataRedactor,
   createPersonalDataSpans,
@@ -83,7 +83,7 @@ export function createFeedbackRedactor(options: { secrets: string[]; profile: Pe
       ...new Set(
         options.secrets
           .flatMap((secret) => [secret, secret.trim()])
-          .filter(Boolean)
+          .filter((secret) => [...secret].length > 1)
           .flatMap((secret) => {
             const variants = [secret, personal(secret), JSON.stringify(secret).slice(1, -1)];
             try {

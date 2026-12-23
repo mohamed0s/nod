@@ -15,7 +15,8 @@ import {
   type IntegrationFile,
   type IntegrationConnectionBrowser,
 } from '../../ports/integrations.ts';
-import { defaultConnectionService } from '../../shared/integrations.ts';
+import { managedAddress, managedAddressError } from '../../shared/managed-callback.ts';
+import { parseComposioProxyOrigin } from './metadata.ts';
 import type { CredentialKeyStore } from '../../ports/key-store.ts';
 import type { IntegrationIdentityCheckpoint } from '../../ports/integration-identity.ts';
 import { loadIntegrationIdentity } from './identity.ts';
@@ -39,6 +40,23 @@ const browserKeySchema = z
   })
   .strict();
 
+export function blockedRequest(
+  subject: string,
+  response: { status: number; headers?: Headers | null },
+) {
+  if (response.status !== 403) return;
+  const contentType = response.headers?.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const mitigated = response.headers?.get('cf-mitigated')?.trim().toLowerCase();
+  if (contentType !== 'text/html' && mitigated !== 'challenge') return;
+  const ray = response.headers?.get('cf-ray');
+  const rayId = ray && /^[0-9a-f]{16}-[A-Z]{3}$/i.test(ray) ? ray : undefined;
+  return Object.assign(
+    new Error(
+      `The ${subject} received HTTP 403 at ${new Date().toISOString()}${rayId ? ` (Cloudflare Ray ID 0x${rayId})` : ''}.`,
+    ),
+    { status: 403 },
+  );
+}
 export function createComposioProxy(options: {
   dataRoot: string;
   ownerId: string;
@@ -48,21 +66,7 @@ export function createComposioProxy(options: {
   url?: string;
   request?: typeof fetch;
 }) {
-  const endpoint = new URL(options.url || defaultConnectionService);
-  if (
-    (endpoint.protocol !== 'https:' &&
-      !(
-        endpoint.protocol === 'http:' &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)
-      )) ||
-    endpoint.pathname !== '/' ||
-    endpoint.search ||
-    endpoint.hash ||
-    endpoint.username ||
-    endpoint.password
-  )
-    throw new Error('The integration proxy address must be an HTTPS origin or local test server.');
-  const origin = endpoint.origin;
+  const origin = parseComposioProxyOrigin(options.url);
   let identity: Awaited<ReturnType<typeof loadIntegrationIdentity>> | undefined;
   let initializing: Promise<void> | undefined;
   async function initialize() {
@@ -81,7 +85,7 @@ export function createComposioProxy(options: {
   let refusals = 0;
   let generation = 0;
   let clockOffset = 0;
-  function observe(response: Response, started: number, path: string) {
+  function observe(response: Response, started: number, paused: boolean, path: string) {
     if (response.ok) {
       if (
         started !== generation ||
@@ -93,7 +97,7 @@ export function createComposioProxy(options: {
       return;
     }
     if (response.status !== 429 && response.status !== 503) return;
-    if (started === generation || !refusals) refusals++;
+    if ((started === generation && !paused) || !refusals) refusals++;
     generation++;
     const header = response.headers.get('retry-after')?.trim() ?? '';
     const requested = /^\d+$/.test(header)
@@ -163,6 +167,7 @@ export function createComposioProxy(options: {
       });
     };
     const started = generation;
+    const paused = (pause?.until ?? 0) > Date.now();
     let response = await send();
     const serviceTime = Date.parse(response.headers.get('date') ?? '');
     if (
@@ -176,7 +181,7 @@ export function createComposioProxy(options: {
       await response.body?.cancel();
       response = await send();
     }
-    observe(response, started, url.pathname);
+    observe(response, started, paused, url.pathname);
     return response;
   };
   const client = new Composio({
@@ -291,6 +296,12 @@ export function createComposioProxy(options: {
       signal,
     });
     if (!response.ok) {
+      const blocked =
+        path === '/v2/files/upload' ? blockedRequest('file upload', response) : undefined;
+      if (blocked) {
+        await response.body?.cancel();
+        throw blocked;
+      }
       const refusal = await read(response, signal)
         .then((text) => JSON.parse(text) as unknown)
         .catch(() => {
@@ -434,7 +445,7 @@ export function createComposioProxy(options: {
       )
         throw new Error('The integration connection link is invalid.');
       return z
-        .object({ pairingConfirmed: z.boolean() })
+        .object({ pairingConfirmed: z.boolean(), failed: z.literal(true).optional() })
         .strict()
         .parse(await rpc('/v2/connect/status', { ticket }, { signal, timeout: 5_000 }));
     },
@@ -445,33 +456,9 @@ export function createComposioProxy(options: {
     ) {
       const callback = new URL(callbackUrl);
       const transactionId = stateSchema.parse(callback.searchParams.get('state'));
-      const host =
-        callback.hostname === 'localhost'
-          ? 'localhost'
-          : callback.hostname === '127.0.0.1'
-            ? 'ipv4'
-            : callback.hostname === '[::1]'
-              ? 'ipv6'
-              : undefined;
-      const port = Number(callback.port || 80);
-      const local = callback.protocol === 'http:' && host !== undefined && port >= 1;
-      const hostname = callback.hostname.replace(/\.$/, '');
-      const publicHttps =
-        callback.protocol === 'https:' &&
-        hostname !== 'localhost' &&
-        !hostname.endsWith('.localhost') &&
-        hostname.includes('.') &&
-        !/^\d+\.\d+\.\d+\.\d+$/.test(hostname) &&
-        !hostname.startsWith('[');
-      if (
-        (!local && !publicHttps) ||
-        callback.pathname !== '/api/apps/callback' ||
-        callback.username ||
-        callback.password ||
-        callback.hash ||
-        callback.href.length > 1500 ||
-        callback.searchParams.size !== 1
-      )
+      const destination = managedAddress(callback);
+      if (!destination) throw new Error(managedAddressError);
+      if (callback.pathname !== '/api/apps/callback' || callback.searchParams.size !== 1)
         throw new Error('The integration callback address is invalid.');
       if (!options.browser) throw new Error('Open Nod on this computer to connect an app.');
       const challenge = randomBytes(32).toString('base64url');
@@ -479,32 +466,19 @@ export function createComposioProxy(options: {
         transactionId,
         origin,
         async (browserKey, uiOrigin, native) => {
-          const browser = new URL(uiOrigin);
+          const browser = managedAddress(new URL(uiOrigin));
+          if (!browser) throw new Error(managedAddressError);
           const result = z
             .object({ redirectUrl: z.url(), transactionId: stateSchema })
             .strict()
             .parse(
               await rpc('/v2/connect/start', {
                 toolkit,
-                callback: local
-                  ? { type: 'loopback', host, port }
-                  : { type: 'https', url: callback.href },
+                callback: destination,
                 transactionId,
                 challenge,
                 browserKey: browserKeySchema.parse(browserKey),
-                uiOrigin:
-                  browser.protocol === 'https:'
-                    ? { type: 'https', url: browser.origin }
-                    : {
-                        type: 'loopback',
-                        host:
-                          browser.hostname === 'localhost'
-                            ? 'localhost'
-                            : browser.hostname === '[::1]'
-                              ? 'ipv6'
-                              : 'ipv4',
-                        port: Number(browser.port || 80),
-                      },
+                uiOrigin: browser,
                 ...(native ? { native } : {}),
                 ...(reconnectAccountId ? { reconnectAccountId } : {}),
               }),

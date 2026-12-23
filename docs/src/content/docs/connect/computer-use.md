@@ -43,7 +43,7 @@ Nod opens an app only when your words name it or ask for work that needs it. Ope
 | Type             | Sets or types the text of a field, or picks an option.                                                                                                                                                                                     |
 | Key              | Sends a shortcut, such as Cmd+N, to that app only.                                                                                                                                                                                         |
 
-Each step that can change content goes through the same [trust check](/trust/approvals/) as a connected app action. The check receives the app, window, control, proposed input, and current accessible window content. This includes existing recipients and message text, not only what Nod typed. Text entry is checked too: it can replace a selection or save at once. Only reading and moving focus run without this check.
+Each step that can change content goes through the same [trust check](/trust/approvals/) as a connected app action. The check receives the app, window, control, proposed input, and current accessible window content. This includes existing recipients and message text, not only what Nod typed. Text entry is checked too, because it can save at once. Setting a field's text counts as replacing the text already in it. So does typing into a field that holds text but doesn't have keyboard focus, because taking focus can select all of it, and typing right after Nod moved focus, pressed, chose or sent a shortcut in that app, because that step can select text. Otherwise typing into the focused field counts as adding text at the cursor. Nod can't see a selection it didn't make, such as one you made or one a dialog opens with, so typing can replace it without asking. Nod refuses a step checked as adding text if the field loses focus before it runs. Only reading and moving focus run without this check.
 
 Before input, Nod reads the window again. It refuses the step if the window content or control changed after the check. It checks again after waiting to bring an app forward. Keyboard input also stays bound to the focused control. In a list, table, outline, grid, tree or menu of more than 20 items, such as an inbox or a month view, the check sees only the item Nod acts on, the focused item and the selected item, so new messages arriving elsewhere don't stop the step. In a large window, such as a long Notion page, the check sees the window title and up to about 12,000 characters around the control Nod acts on (for a shortcut, every selected item of the focused list, else the focused control), and changes farther away don't stop the step. When list items or parts of the window are left out, a send or submission runs without asking only when the checked content itself shows its recipients and message and your words cover them. A step can't run when the accessibility service returns an incomplete window, when the control is no longer in the window, when even the content right around the control exceeds 24,000 characters, or when a window too large to check whole has more than one control that looks like the one Nod acts on, such as several Delete buttons.
 
@@ -58,7 +58,7 @@ Nod refuses these, without a judgment call. It recognizes apps by their ID and p
 - File managers: Finder, File Explorer, Files (Nautilus) and Dolphin. Nod works with your files only through [local files](/connect/local-files/), with its protections. An app Nod may use can still open and save files through its own Open and Save panels, which local files would refuse; [keep Nod out of that app](#keep-nod-out-of-an-app) if that matters.
 - Password managers, such as Passwords and 1Password, and crypto wallets.
 - Nod itself.
-- An app whose name another running app shares, or on Windows and Linux one with neither an app ID nor a program, because Nod can't tell which app it is.
+- An app Nod can't tell apart from another running app: on macOS a second copy with the same bundle ID, and on Windows and Linux another app with the same name, or one with neither an app ID nor a program. On macOS, an app's background processes that share its name don't count.
 - On macOS, the Apple menu, with Restart, Shut Down, Log Out and System Settings, and each app's own menu, with Services. Nod never shows them to the model.
 - System shortcuts, such as Spotlight, Force Quit, Log Out and Lock Screen, any shortcut with the Windows or Super key, Alt+Tab, Ctrl+Alt+Delete and Ctrl+Alt+T.
 - Any app you keep Nod out of.
@@ -107,6 +107,16 @@ Nod uses apps only in work you started: a message you sent, a task that started 
 - Window text and pictures go to your model provider like any other tool result, and are part of [conversation traces](/trust/conversation-traces/) when you share them. Pictures are replaced with `[image]` there. Window pictures aren't redacted: whatever is visible in the window, private content included, reaches the model. Only Vault entry in Nod's own browser keeps secrets out.
 - The check can see only what the accessibility service provides. Apps can hide content from that service. A window can also change between the last check and the operating system receiving input.
 - Apps that draw their own controls, such as some games, show little to accessibility. Nod can't use them.
+- Before each window picture, the system lists every open window. A busy or low-memory computer can take too long to list them, and agent-desktop gives a picture only 5 seconds. Nod then tries the picture once more. If that also times out, the error says so and gives a next step.
+
+## Your Chrome browser
+
+In the Nod desktop app, you can connect your existing Google Chrome browser through the Nod Chrome extension under **Settings > Computer use**.
+
+- Nod Desktop registers the native messaging host automatically; install the extension once to pair with no manual setup.
+- Personal Chrome access runs only in requests you start, never in scheduled or background runs.
+- Nod opens new tabs in its **Nod** tab group and can read and act in any open public tab (within your allowed sites when you turn off **Allow all public websites**), blocks local and private network addresses, and never reads password fields or cookies.
+- Any step that sends, submits, changes, or deletes something goes through the same [trust check and approval flow](/trust/approvals/).
 
 ## Related resources
 

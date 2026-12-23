@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Task } from '../../shared/contracts';
 import { agentLimits, type Agent } from '../../shared/agents';
 import { api, errorMessage } from '../lib/api';
-import { Button, Dialog, DialogContent, DialogTitle, Field, Input, Notice } from './ui';
+import { Button, Dialog, DialogContent, DialogTitle, Field, Input, Notice } from '../ui/ui';
 
 function AgentDialog({
   chatId,

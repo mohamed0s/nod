@@ -7,7 +7,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { navigate } from '../lib/navigation';
 import { ConnectRow, SignInActions, signInIssue } from './connect-row';
 import { ServiceLogo } from './service-logo';
-import { Button, Notice } from './ui';
+import { Button, Notice } from '../ui/ui';
 import type { Ref } from 'react';
 
 export function ConnectApps({
@@ -27,6 +27,7 @@ export function ConnectApps({
     Boolean(apps.data?.some((item) => item.slug === slug && item.status === 'connected'));
   const signIn = useAppSignIn({
     entry: 'chat',
+    connection: entry,
     name,
     onSettled: () => void apps.refresh(),
     onSetup: (url) => navigate(url),

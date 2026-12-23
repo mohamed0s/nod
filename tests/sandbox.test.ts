@@ -23,7 +23,7 @@ import {
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import Fastify from 'fastify';
 import { promisify } from 'node:util';
@@ -406,6 +406,94 @@ async function exists(path: string) {
   }
 }
 
+test('a bot session runs every command as its own user in its own folder', async () => {
+  const bot = { id: randomUUID(), uid: 100_007 };
+  const calls: Array<{ bot?: string; script: string }> = [];
+  const workspace = createCommandWorkspace({
+    workspaceRoot: '/tmp/nod-bot-root',
+    instructions: '',
+    runCommand: async (_id, args, input) => {
+      calls.push({ bot: input.bot?.id, script: args.at(-1)! });
+      return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: 0 };
+    },
+  });
+  const session = workspace.open({
+    threadId: 'thread',
+    workspacePath: '/tmp/nod-bot-root/thread',
+    signal: new AbortController().signal,
+    bot,
+  });
+  assert.equal(session.path, `/workspace/thread/bots/${bot.id}`);
+  await session.exec('echo one');
+  await session.exec('echo two');
+  assert.deepEqual(
+    calls.map((call) => call.bot),
+    [undefined, bot.id, bot.id, bot.id],
+  );
+  assert.match(calls[0]!.script, /chmod 1777 \/workspace\/thread\/team \/workspace\/thread\/bots$/);
+  assert.match(calls[1]!.script, /stat -c %u "\$p"\)" = "\$\(id -u\)" \] \|\| echo "\$p"/);
+  assert.match(calls[1]!.script, /\[ "\$\(stat -c %u [^)]+\)" = "\$\(id -u\)" \] && ln/);
+  assert.match(calls[1]!.script, new RegExp(`mkdir -p /workspace/thread/bots/${bot.id}/\\.home`));
+  const note = `team/${bot.id}.md`;
+  for (const held of [1, 2]) {
+    const steps: Array<{ bot?: string; script: string }> = [];
+    let checks = 0;
+    const taken = createCommandWorkspace({
+      workspaceRoot: '/tmp/nod-bot-root',
+      instructions: '',
+      runCommand: async (_id, args, input) => {
+        const script = args.at(-1)!;
+        steps.push({ bot: input.bot?.id, script });
+        const foreign = script.includes('echo "$p"') && ++checks <= held;
+        return {
+          stdout: Buffer.from(foreign ? `${note}\n` : ''),
+          stderr: Buffer.alloc(0),
+          exitCode: 0,
+        };
+      },
+    });
+    const run = taken
+      .open({
+        threadId: 'thread',
+        workspacePath: '/tmp/nod-bot-root/thread',
+        signal: new AbortController().signal,
+        bot,
+      })
+      .exec('echo one');
+    if (held === 2) await assert.rejects(run, /another user holds them/);
+    else await run;
+    assert.deepEqual(
+      steps.map((step) => step.bot),
+      [undefined, bot.id, undefined, bot.id, ...(held === 1 ? [bot.id] : [])],
+    );
+    assert.match(steps[2]!.script, new RegExp(`for p in ${note}; do mv -- "\\$p"`));
+  }
+  const launches: string[][] = [];
+  await runWorkspaceCommand({
+    container: 'nod-workspace-fixture',
+    threadId: 'thread',
+    bot,
+    args: ['/bin/true'],
+    spawn: (_command, dockerArgs, options) => {
+      launches.push(dockerArgs);
+      return spawn('/usr/bin/true', [], { ...options, stdio: 'pipe' });
+    },
+  }).catch(() => undefined);
+  const launch = launches[0]!;
+  assert.equal(launch[launch.indexOf('--user') + 1], '100007:1003');
+  assert.ok(launch.includes(`HOME=/workspace/thread/bots/${bot.id}/.home`));
+  assert.throws(
+    () =>
+      workspace.open({
+        threadId: 'thread',
+        workspacePath: '/tmp/nod-bot-root/thread',
+        signal: new AbortController().signal,
+        bot: { id: '../thread', uid: 100_007 },
+      }),
+    /Invalid bot identifier/,
+  );
+});
+
 test('connected CLIs run only their sealed install with a clean environment', async () => {
   const root = await mkdtemp('/tmp/nod-connected-');
   const home = join(root, 'home');
@@ -542,7 +630,10 @@ test('connected CLIs run only their sealed install with a clean environment', as
   }
 });
 
-function fakeDocker(check: (args: string[]) => Promise<{ code: number; stderr?: string }>) {
+function fakeDocker(
+  check: (args: string[]) => Promise<{ code: number; stderr?: string }>,
+  ready?: (signal?: AbortSignal) => Promise<void>,
+) {
   const launches: Array<{
     workdir: string;
     request: Promise<{ args: string[] }>;
@@ -579,6 +670,7 @@ function fakeDocker(check: (args: string[]) => Promise<{ code: number; stderr?: 
       cancelled,
       child: child as unknown as ReturnType<WorkspaceCommandLauncher> & EventEmitter,
     });
+    setImmediate(() => child.stdout.emit('data', '{"type":"ready"}\n'));
     void request.then(({ args }) => {
       if (args.at(-1)?.split('\n').at(-1) === 'ok') setImmediate(() => exit(index, 0));
       else if (args[0] === '/usr/bin/python3')
@@ -600,20 +692,52 @@ function fakeDocker(check: (args: string[]) => Promise<{ code: number; stderr?: 
     container: 'nod-workspace-fixture',
     workspaceRoot: '/synthetic',
     spawn: launch,
+    ready,
   });
   const session = workspace.open({
     threadId: 'fixture',
     workspacePath: '/synthetic/fixture',
     signal: new AbortController().signal,
   });
-  return { launches, workspace, session, exit };
+  return { launches, workspace, session, exit, launch };
 }
+
+test('workspace commands wait for the private computer and fail with its reason', async () => {
+  const { createComputerReadiness } = await import('../src/server/computer-readiness.ts');
+  const starting = createComputerReadiness();
+  const failed = createComputerReadiness();
+  const waiting = fakeDocker(async () => ({ code: 0 }), starting.ready);
+  const refused = fakeDocker(async () => ({ code: 0 }), failed.ready);
+  try {
+    const command = execute(waiting.session, 'ok');
+    const stopping = new AbortController();
+    const stopped = waiting.session.exec('ok', { signal: stopping.signal });
+    await new Promise(setImmediate);
+    assert.equal(waiting.launches.length, 0);
+    stopping.abort(new Error('Stopped by the owner.'));
+    await assert.rejects(stopped, /Stopped by the owner/);
+    starting.update({ ready: true });
+    assert.equal(await command, '');
+    assert.equal(waiting.launches.length, 1);
+    failed.update({ error: { code: 'NOD_WSL_REQUIRED', message: 'WSL 2 is not installed.' } });
+    await assert.rejects(
+      execute(refused.session, 'ok'),
+      (error: Error & { code?: string }) =>
+        error.code === 'NOD_WSL_REQUIRED' && error.message.includes('WSL 2 is not installed.'),
+    );
+    assert.equal(refused.launches.length, 0);
+  } finally {
+    await waiting.workspace.dispose();
+    await refused.workspace.dispose();
+  }
+});
 
 test('an uncertain command is stopped once and the workspace keeps working', async () => {
   const docker = fakeDocker(async () => ({ code: 0 }));
   const first = execute(docker.session, 'first');
   const second = execute(docker.session, 'second');
   try {
+    await Promise.all([docker.launches[0]!.request, docker.launches[1]!.request]);
     docker.launches[0]!.child.stderr.emit('data', 'synthetic transport error\n');
     docker.launches[0]!.child.emit('close', 1);
     await docker.launches[1]!.cancelled;
@@ -680,7 +804,235 @@ test('a command Nod stops at its output limit names the limit, and a Stop stays 
   }
 });
 
-test('the workspace stays fenced when a live process cannot be read', async () => {
+test('workspace command failures keep supervisor reasons, transport stderr and grace windows', async () => {
+  const docker = fakeDocker(async () => ({ code: 0 }));
+  try {
+    const stopTimeout = docker.session.exec('stop-timeout');
+    await docker.launches[0]!.request;
+    docker.launches[0]!.child.stdout.emit(
+      'data',
+      `${JSON.stringify({ type: 'error', reason: 'stop_timeout' })}\n`,
+    );
+    await assert.rejects(stopTimeout, {
+      uncertain: true,
+      message:
+        'The workspace command did not stop safely: its command did not stop within 6 seconds after cancellation. Its processes are confirmed stopped and its result is unknown. The workspace is available.',
+    });
+
+    const invalidRequest = docker.session.exec('invalid-request');
+    await docker.launches[2]!.request;
+    docker.launches[2]!.child.stdout.emit(
+      'data',
+      `${JSON.stringify({ type: 'error', reason: 'invalid_request', detail: 'JSONDecodeError' })}\n`,
+    );
+    await assert.rejects(invalidRequest, {
+      uncertain: false,
+      message:
+        'The workspace command did not run: its supervisor rejected the command request (invalid_request: JSONDecodeError).',
+    });
+    assert.equal(docker.launches.length, 3);
+
+    const noisyStdout = docker.session.exec('noisy-stdout');
+    await docker.launches[3]!.request;
+    docker.launches[3]!.child.stderr.emit('data', 'wsl transport warning\n');
+    docker.launches[3]!.child.stdout.emit('data', 'not-json\n');
+    await assert.rejects(noisyStdout, {
+      uncertain: true,
+      message:
+        'The workspace command did not stop safely: its supervisor sent an invalid response (wsl transport warning). Its processes are confirmed stopped and its result is unknown. The workspace is available.',
+    });
+
+    const slowDrain = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['slow'],
+      timeoutMs: 10,
+      transportGraceMs: 0,
+      drainTimeoutMs: 25,
+      spawn: docker.launch,
+    });
+    const slowIndex = docker.launches.length - 1;
+    await docker.launches[slowIndex]!.request;
+    docker.launches[slowIndex]!.child.stderr.emit('data', 'wsl bridge stalled\n');
+    await assert.rejects(slowDrain, {
+      uncertain: true,
+      message:
+        'The workspace command did not stop safely: it did not confirm it stopped within 0.025 seconds (wsl bridge stalled).',
+    });
+
+    const delayedStart = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['delayed'],
+      timeoutMs: 20,
+      transportGraceMs: 200,
+      drainTimeoutMs: 25,
+      spawn: docker.launch,
+    });
+    const delayedIndex = docker.launches.length - 1;
+    await docker.launches[delayedIndex]!.request;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    docker.exit(delayedIndex, 0, null);
+    assert.equal((await delayedStart).exitCode, 0);
+  } finally {
+    await docker.workspace.dispose();
+  }
+});
+
+test('workspace command failures before the supervisor starts never write the request', async () => {
+  const run = (frames: string[], timeoutMs?: number) => {
+    let written = '';
+    const result = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['true'],
+      timeoutMs,
+      transportGraceMs: 0,
+      spawn: () => {
+        const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+        child.stdin = new PassThrough() as never;
+        child.stdin!.on('data', (chunk: Buffer) => {
+          written += chunk.toString();
+        });
+        child.stdout = new PassThrough() as never;
+        child.stderr = new PassThrough() as never;
+        child.kill = () => true;
+        if (frames.length)
+          setImmediate(() => {
+            for (const frame of frames) child.stdout!.emit('data', `${frame}\n`);
+            child.emit('close', 1);
+          });
+        return child;
+      },
+    });
+    return { result, written: () => written };
+  };
+
+  await assert.rejects(
+    runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['true'],
+      spawn: () => {
+        throw new Error('spawn docker ENOENT');
+      },
+    }),
+    {
+      uncertain: false,
+      message:
+        'The workspace command did not run: Docker could not be started (spawn docker ENOENT).',
+    },
+  );
+
+  const silent = run([], 1);
+  await assert.rejects(silent.result, {
+    uncertain: false,
+    message: 'The workspace command did not run: its supervisor did not start in time.',
+  });
+  assert.equal(silent.written(), '');
+
+  const notReady = run([JSON.stringify({ type: 'exit', code: 0, reason: null })]);
+  await assert.rejects(notReady.result, {
+    uncertain: false,
+    message: 'The workspace command did not run: its supervisor sent an invalid response.',
+  });
+  assert.equal(notReady.written(), '');
+
+  const afterOutput = run([
+    '{"type":"ready"}',
+    JSON.stringify({ type: 'stdout', data: Buffer.from('partial').toString('base64') }),
+    JSON.stringify({ type: 'error', reason: 'invalid_request' }),
+  ]);
+  await assert.rejects(afterOutput.result, {
+    uncertain: true,
+    message:
+      'The workspace command did not stop safely: its supervisor rejected the command request (invalid_request).',
+  });
+  assert.notEqual(afterOutput.written(), '');
+});
+
+test('workspace command supervisor handles large requests and early cancellation cleanly', async () => {
+  const f = await local();
+  try {
+    const payload = 'x'.repeat(256 * 1024);
+    const result = await f.run(
+      ['/usr/bin/python3', '-c', 'import sys; print(len(sys.stdin.read()))'],
+      {
+        input: payload,
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout.toString().trim(), String(payload.length));
+
+    const stop = new AbortController();
+    const marker = join(f.directory, 'started');
+    const cancelled = f.run(
+      [
+        '/usr/bin/python3',
+        '-c',
+        `import pathlib, time; pathlib.Path(${JSON.stringify(marker)}).write_text("1"); time.sleep(10)`,
+      ],
+      {
+        signal: stop.signal,
+      },
+    );
+    stop.abort();
+    await assert.rejects(cancelled, { uncertain: false, message: 'Task cancelled.' });
+    assert.equal(await exists(marker), false);
+
+    const oversizedRequest = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['/usr/bin/python3', '-c', 'print(1)'],
+      spawn: (_command, args, options) => {
+        const child = spawn('python3', ['-u', '-c', args.at(-1)!], {
+          ...options,
+          cwd: f.directory,
+          stdio: 'pipe',
+        });
+        const write = child.stdin.write.bind(child.stdin);
+        child.stdin.write = (() => {
+          write('x'.repeat(1024 * 1024 + 1024));
+          child.stdin.end();
+          return true;
+        }) as typeof child.stdin.write;
+        return child;
+      },
+    });
+    await assert.rejects(oversizedRequest, {
+      uncertain: false,
+      message:
+        'The workspace command did not run: its supervisor rejected the command request (invalid_request: request_too_large).',
+    });
+
+    const emptyRequest = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['/usr/bin/python3', '-c', 'print(1)'],
+      spawn: (_command, args, options) => {
+        const child = spawn('python3', ['-u', '-c', args.at(-1)!], {
+          ...options,
+          cwd: f.directory,
+          stdio: 'pipe',
+        });
+        child.stdin.write = (() => {
+          child.stdin.end();
+          return true;
+        }) as typeof child.stdin.write;
+        return child;
+      },
+    });
+    await assert.rejects(emptyRequest, {
+      uncertain: false,
+      message:
+        'The workspace command did not run: its supervisor rejected the command request (invalid_request: empty_request).',
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('the workspace stays fenced while a live process cannot be read and reopens once the check passes', async () => {
   const proc = await mkdtemp(join(tmpdir(), 'nod-proc-'));
   await mkdir(join(proc, '1'));
   await writeFile(join(proc, '1', 'stat'), `1 (docker-init) S 0 1 1${' 0'.repeat(16)} 5`);
@@ -696,12 +1048,27 @@ test('the workspace stays fenced when a live process cannot be read', async () =
   });
   const first = execute(docker.session, 'first');
   const reason =
-    /did not stop safely: .*Nod could not confirm that its processes stopped: Nod could not read process 4242: \[Errno 21\] Is a directory: .*\. Restart Nod before continuing\./;
+    /did not stop safely: .*Nod could not confirm that its processes stopped: Nod could not read process 4242: \[Errno 21\] Is a directory: .*\. Nod checks again before the next command and runs nothing until the check passes\./;
   try {
+    await docker.launches[0]!.request;
     docker.launches[0]!.child.emit('close', 137);
     await assert.rejects(first, reason);
-    await assert.rejects(execute(docker.session, 'ok'), reason);
-    assert.equal(docker.launches.length, 2);
+    assert.equal(docker.workspace.available?.(), false);
+    await Promise.all([
+      assert.rejects(execute(docker.session, 'ok'), reason),
+      assert.rejects(execute(docker.session, 'ok'), reason),
+      assert.rejects(execute(docker.session, 'ok'), reason),
+    ]);
+    assert.equal(docker.launches.length, 3);
+    assert.equal(docker.workspace.available?.(), false);
+    await rm(join(proc, '4242'), { recursive: true });
+    assert.equal(await execute(docker.session, 'ok'), '');
+    assert.equal(docker.workspace.available?.(), true);
+    const requests = await Promise.all(docker.launches.map(({ request }) => request));
+    assert.deepEqual(
+      requests.map(({ args }) => args.at(-1)?.split('\n').at(-1)),
+      ['first', '/proc', '/proc', '/proc', 'ok'],
+    );
   } finally {
     await docker.workspace.dispose();
     await Promise.allSettled([first]);
@@ -769,6 +1136,77 @@ if (process.env.NOD_TEST_WORKSPACE_IMAGE)
     },
   );
 
+if (process.env.NOD_TEST_WORKSPACE_IMAGE)
+  test(
+    'workspace command cancellation repeats SIGKILL to stop processes forking during teardown',
+    { timeout: 120_000 },
+    async (t) => {
+      const container = `nod-workspace-sigkill-${randomUUID().slice(0, 8)}`;
+      const docker = async (...args: string[]) =>
+        (await promisify(execFile)('docker', args, { timeout: 30_000 })).stdout.trim();
+      t.after(() => docker('rm', '-f', container).catch(() => {}));
+      await docker(
+        'run',
+        '-d',
+        '--init',
+        '--network',
+        'none',
+        '--name',
+        container,
+        '--entrypoint',
+        '/usr/bin/sleep',
+        process.env.NOD_TEST_WORKSPACE_IMAGE!,
+        'infinity',
+      );
+      const threadId = randomUUID();
+      await docker('exec', '--user', 'node', container, 'mkdir', `/workspace/${threadId}`);
+      const forkRace = [
+        'import os, signal, time',
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+        'for _ in range(12):',
+        '  if os.fork() == 0:',
+        '    os.setsid()',
+        '    signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+        '    end = time.monotonic() + 2.5',
+        '    while time.monotonic() < end:',
+        '      if os.fork() == 0:',
+        '        os.setsid()',
+        '        time.sleep(10)',
+        '        os._exit(0)',
+        '      time.sleep(0.015)',
+        '    os._exit(0)',
+        'time.sleep(10)',
+      ].join('\n');
+      for (let i = 0; i < 3; i++) {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), 150);
+        await assert.rejects(
+          runWorkspaceCommand({
+            container,
+            threadId,
+            args: ['python3', '-c', forkRace],
+            signal: controller.signal,
+            timeoutMs: 15_000,
+          }),
+          (error: unknown) =>
+            error instanceof WorkspaceCommandError &&
+            !error.uncertain &&
+            error.message === 'Task cancelled.',
+        );
+      }
+      assert.equal(
+        (
+          await runWorkspaceCommand({
+            container,
+            threadId,
+            args: ['echo', 'available'],
+          })
+        ).stdout.toString(),
+        'available\n',
+      );
+    },
+  );
+
 test('workspace uploads transfer binary chunks atomically and reject symlink directories', async () => {
   const f = await local();
   const outside = await mkdtemp('/tmp/nod-upload-outside-');
@@ -790,9 +1228,24 @@ test('workspace uploads transfer binary chunks atomically and reject symlink dir
     const bytes = Buffer.alloc(16 * 1024 * 1024 + 13);
     for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
     await workspace.writeArtifact('fixture', 'nested/file.bin', bytes);
+    assert.equal((await lstat(join(f.directory, 'nested'))).mode & 0o777, 0o755);
+    assert.equal((await lstat(join(f.directory, 'nested/file.bin'))).mode & 0o777, 0o644);
     assert.deepEqual(
       Buffer.from(await workspace.readArtifact('fixture', 'nested/file.bin', bytes.length)),
       bytes,
+    );
+    const { stagedUploadName } = await import('../src/server/thread.ts');
+    const emojiName = stagedUploadName(
+      '00000000-0000-0000-0000-000000000001',
+      `a${'🔥'.repeat(60)}.pdf`,
+    );
+    assert.equal(Buffer.from(emojiName, 'utf8').toString('utf8'), emojiName);
+    assert.ok(Buffer.byteLength(emojiName) <= 255);
+    assert.ok(emojiName.endsWith('.pdf'));
+    await workspace.writeArtifact('fixture', emojiName, Buffer.from('emoji-ok'));
+    assert.equal(
+      Buffer.from(await workspace.readArtifact('fixture', emojiName, 32)).toString(),
+      'emoji-ok',
     );
     await symlink(outside, join(f.directory, 'escape'));
     await assert.rejects(
@@ -808,7 +1261,15 @@ test('workspace uploads transfer binary chunks atomically and reject symlink dir
     assert.equal(launches, before);
     await assert.rejects(
       workspace.readArtifact('fixture', 'nested/file.bin', bytes.length - 1),
-      /workspace file operation failed/,
+      /larger than the allowed size/,
+    );
+    await assert.rejects(
+      workspace.readArtifact('fixture', 'nested/missing.bin', bytes.length),
+      /No file exists at \/workspace\/fixture\/nested\/missing\.bin\./,
+    );
+    await assert.rejects(
+      workspace.readArtifact('fixture', 'nested', bytes.length),
+      /not a regular file/,
     );
     await workspace.removeArtifact!('fixture', 'nested/file.bin');
     assert.equal(await exists(join(f.directory, 'nested', 'file.bin')), false);
@@ -948,6 +1409,58 @@ test('self-hosted runtime limits Docker access to unprivileged execution in its 
       ).status,
       201,
     );
+    const botThread = randomUUID();
+    const botId = randomUUID();
+    const botHome = `/workspace/${botThread}/bots/${botId}/.home`;
+    const botEnv = [
+      `HOME=${botHome}`,
+      `NPM_CONFIG_PREFIX=${botHome}/.local`,
+      `PIPX_HOME=${botHome}/.local/pipx`,
+      `PIPX_BIN_DIR=${botHome}/.local/bin`,
+      `PATH=${botHome}/.local/bin:/opt/nod-artifacts/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+    ];
+    const botCommand = {
+      ...command,
+      User: '100000:1003',
+      WorkingDir: `/workspace/${botThread}`,
+      Env: botEnv,
+    };
+    assert.equal((await call('/containers/nod-workspace-fixture/exec', botCommand)).status, 201);
+    assert.equal(
+      (
+        await call('/containers/nod-workspace-fixture/exec', {
+          ...botCommand,
+          WorkingDir: '/var/tmp',
+        })
+      ).status,
+      201,
+    );
+    for (const change of [
+      { User: '99999:1003' },
+      { User: '1000000001:1003' },
+      { User: '0100000:1003' },
+      { User: '100000:1002' },
+      { WorkingDir: `/workspace/${randomUUID()}` },
+      { WorkingDir: '/' },
+      { Env: [] },
+      { Env: [...botEnv, 'EXTRA=1'] },
+      { Env: [...botEnv.slice(0, 4), 'PATH=/tmp/evil'] },
+      { User: 'node', Env: botEnv },
+    ])
+      assert.equal(
+        (await call('/containers/nod-workspace-fixture/exec', { ...botCommand, ...change })).status,
+        403,
+      );
+    assert.equal(
+      (
+        await call('/containers/nod-browser-fixture/exec', {
+          ...botCommand,
+          WorkingDir: '',
+          Cmd: ['node', '/app/bridge.mjs'],
+        })
+      ).status,
+      403,
+    );
     assert.equal(
       (
         await call('/containers/nod-browser-fixture/exec', {
@@ -971,7 +1484,7 @@ test('self-hosted runtime limits Docker access to unprivileged execution in its 
       403,
     );
     const { connect } = await import('node:net');
-    const attach = (body: unknown) =>
+    const attach = (body: unknown, split = false) =>
       new Promise<{ head: string; stream: ReturnType<typeof connect> }>((resolve, reject) => {
         const stream = connect(address.port, '127.0.0.1');
         const payload = JSON.stringify(body);
@@ -983,14 +1496,19 @@ test('self-hosted runtime limits Docker access to unprivileged execution in its 
           stream.off('data', read);
           resolve({ head, stream });
         });
-        stream.write(
-          `POST /v1.44/exec/${executionId}/start HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
-        );
+        const headers = `POST /v1.44/exec/${executionId}/start HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n`;
+        if (split) {
+          stream.write(headers + payload.slice(0, 5));
+          setTimeout(() => stream.write(payload.slice(5)), 20);
+        } else stream.write(headers + payload);
       });
     const refused = await attach({ Detach: true, Tty: false });
     assert.match(refused.head, /^HTTP\/1\.1 403 /);
     refused.stream.destroy();
-    const attached = await attach({ Detach: false, Tty: false });
+    const rejected = await attach({ Detach: false, Tty: true }, true);
+    assert.match(rejected.head, /^HTTP\/1\.1 403 /);
+    rejected.stream.destroy();
+    const attached = await attach({ Detach: false, Tty: false }, true);
     assert.match(attached.head, /^HTTP\/1\.1 101 /);
     assert.equal(forwarded.at(-1)!.path, `/v1.44/exec/${executionId}/start`);
     proxy.closeAllConnections();
@@ -2015,9 +2533,18 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
     'io.n8n.Nod',
   ])
     assert.equal(computerAppRule(bundle).kind, 'blocked', bundle);
-  for (const bundle of ['msedge.exe', 'firefox', 'org.mozilla.firefox', 'code'])
+  for (const bundle of [
+    'msedge.exe',
+    'firefox',
+    'org.mozilla.firefox',
+    'org.mozilla.firefoxdeveloperedition',
+    'org.mozilla.nightly',
+    'org.mozilla.seamonkey',
+    'code',
+  ])
     assert.equal(computerAppRule(bundle).kind, 'view', bundle);
-  assert.equal(computerAppRule('notepad.exe').kind, 'use');
+  for (const bundle of ['notepad.exe', 'org.mozilla.thunderbird'])
+    assert.equal(computerAppRule(bundle).kind, 'use', bundle);
   assert.equal(computerAppRule('C:\\Apps\\Slack\\slack.exe', ['slack']).kind, 'blocked');
   for (const platform of ['win32', 'linux'])
     for (const keys of ['win+r', 'super+a', 'alt+tab', 'ctrl+esc', 'ctrl+alt+t', 'ctrl+alt+delete'])
@@ -2267,6 +2794,7 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
     op: 'press',
     ref: '@sdraft01:e1',
     app: 'TextEdit',
+    bundle: 'com.apple.TextEdit',
     role: 'button',
     control: { role: 'button', name: 'Send' },
     expected: press.windowBinding!.state,
@@ -2279,7 +2807,13 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
   )) as { matches: string };
   assert.match(found.matches, /textfield "Message to Ada" @sfind001:e1/);
   assert.doesNotMatch(found.matches, /@sfind001:e2/);
-  assert.deepEqual(calls.at(-1), { op: 'find', app: 'TextEdit', window: 'w-1', role: 'textfield' });
+  assert.deepEqual(calls.at(-1), {
+    op: 'find',
+    app: 'TextEdit',
+    bundle: 'com.apple.TextEdit',
+    window: 'w-1',
+    role: 'textfield',
+  });
   await assert.rejects(
     computer.prepare(turn, 'COMPUTER_TYPE', { ref: '@sfind001:e2', text: 'x' }),
     /no snapshot with that ref/,
@@ -2403,6 +2937,48 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
   });
   assert.equal(computer.needsCheck('COMPUTER_TYPE', replacing), true);
   assert.equal(replacing.replacesText, true);
+  findings[0]!.states = ['focused'];
+  await computer.execute(
+    turn,
+    'COMPUTER_TYPE',
+    await computer.prepare(turn, 'COMPUTER_TYPE', { ref: '@sfind001:e1', text: 'Testing' }),
+  );
+  const appending = await computer.prepare(turn, 'COMPUTER_TYPE', {
+    ref: '@sfind001:e1',
+    text: ' — done',
+  });
+  assert.equal(appending.replacesText, false);
+  assert.equal(
+    (await computer.prepare(turn, 'COMPUTER_SET_VALUE', { ref: '@sfind001:e1', text: 'New' }))
+      .replacesText,
+    true,
+  );
+  delete findings[0]!.states;
+  await assert.rejects(
+    computer.execute(turn, 'COMPUTER_TYPE', appending),
+    (error: Error & { notRun?: boolean }) =>
+      error.notRun === true && /keyboard focus changed/.test(error.message),
+  );
+  findings[0]!.states = ['focused'];
+  await computer.execute(
+    turn,
+    'COMPUTER_FOCUS',
+    await computer.prepare(turn, 'COMPUTER_FOCUS', { ref: '@sfind001:e1' }),
+  );
+  const afterFocus = await computer.prepare(turn, 'COMPUTER_TYPE', {
+    ref: '@sfind001:e1',
+    text: 'All new',
+  });
+  assert.equal(afterFocus.replacesText, true);
+  await computer.execute(turn, 'COMPUTER_TYPE', afterFocus);
+  const typedOn = await computer.prepare(turn, 'COMPUTER_TYPE', {
+    ref: '@sfind001:e1',
+    text: ' and more',
+  });
+  assert.equal(typedOn.replacesText, false);
+  await computer.execute(turn, 'COMPUTER_TYPE', typedOn);
+  assert.equal(calls.at(-1)?.keepFocus, true);
+  delete findings[0]!.states;
   const renamed = await computer.prepare(turn, 'COMPUTER_PRESS', { ref: '@sdraft01:e1' });
   window.children[0]!.name = 'Delete';
   await assert.rejects(computer.execute(turn, 'COMPUTER_PRESS', renamed), /control changed/);
@@ -2581,6 +3157,71 @@ test('turning computer use off cancels input waiting on a read, even if that rea
     release();
     await server.close();
   }
+});
+
+test('computer use on macOS tells an app from its same-named helper processes by bundle ID', async () => {
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith('SELECT computer_use'))
+        return { rows: [{ computer_use: true, computer_keep_out: [] }] };
+      if (sql.startsWith('WITH RECURSIVE'))
+        return { rows: [{ id: 'root', source: 'user', message_id: 'message', proactive: false }] };
+      assert.fail(`Unexpected query: ${sql}`);
+    },
+  } as unknown as Pool;
+  const mail = {
+    pid: 2211,
+    bundle: 'org.mozilla.thunderbird',
+    name: 'Thunderbird',
+    windows: [{ id: 'w-1', title: 'Inbox' }],
+  };
+  const helpers = [2213, 2214].map((pid) => ({ pid, bundle: 'Thunderbird', name: 'Thunderbird' }));
+  let apps: Array<{ pid: number; bundle: string; name: string; windows?: unknown[] }> = [
+    mail,
+    { ...mail, pid: 2220 },
+  ];
+  let sent: Record<string, unknown> = {};
+  const menu = {
+    role: 'menubar',
+    name: '',
+    children: ['Apple', 'Thunderbird', 'File'].map((name) => ({ role: 'menu', name })),
+  };
+  const computer = createComputerUse(pool, 'owner', {
+    platform: 'darwin',
+    desktop: {
+      request: async (request) => {
+        if (request.op === 'apps') return { apps };
+        if (request.op === 'windows')
+          return { windows: apps.find((item) => item.pid === request.pid)?.windows ?? [] };
+        if (request.op === 'snapshot') {
+          sent = request;
+          return { tree: menu };
+        }
+        return {};
+      },
+    },
+  });
+  const turn = { turnId: 'turn', threadId: 'thread' };
+  const open = async () =>
+    (await computer.execute(
+      turn,
+      'COMPUTER_OPEN',
+      await computer.prepare(turn, 'COMPUTER_OPEN', { bundle: mail.bundle }),
+    )) as { pid: number };
+  await assert.rejects(open(), /More than one running app matches Thunderbird/);
+  const namedLikeTheBundle = { pid: 2230, bundle: 'com.example.other', name: mail.bundle };
+  apps = [mail, namedLikeTheBundle];
+  await assert.rejects(open(), /More than one running app matches Thunderbird/);
+
+  apps = [mail, ...helpers];
+  assert.equal((await open()).pid, mail.pid);
+  const read = (await computer.execute(
+    turn,
+    'COMPUTER_SNAPSHOT',
+    await computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: mail.pid, menu: true }),
+  )) as { tree: string };
+  assert.match(read.tree, /menu "File"/);
+  assert.equal(sent.bundle, mail.bundle);
 });
 
 test('computer use on Windows keeps an opened app granted however the app list names it, and refuses apps it cannot identify', async () => {
@@ -2818,12 +3459,14 @@ test('computer use lists apps when one opened app cannot list its windows', asyn
     { pid: 61, bundle: 'com.apple.TextEdit', name: 'TextEdit' },
     { pid: 62, bundle: 'md.obsidian', name: 'Obsidian' },
   ];
+  const reads: Array<[number, unknown]> = [];
   const computer = createComputerUse(pool, 'owner', {
     platform: 'darwin',
     desktop: {
       request: async (request) => {
         if (request.op === 'apps') return { apps };
         if (request.op === 'windows') {
+          reads.push([Number(request.pid), request.read]);
           if (request.pid === 62) throw new Error('TIMEOUT: Operation exceeded its deadline');
           return { windows: [{ id: 'w-61', title: 'Draft' }] };
         }
@@ -2838,16 +3481,116 @@ test('computer use lists apps when one opened app cannot list its windows', asyn
       'COMPUTER_OPEN',
       await computer.prepare(turn, 'COMPUTER_OPEN', { bundle }),
     );
+  assert.deepEqual(reads.splice(0), [
+    [61, true],
+    [62, true],
+  ]);
   const listed = (await computer.execute(
     turn,
     'COMPUTER_APPS',
     await computer.prepare(turn, 'COMPUTER_APPS', {}),
   )) as { apps: Array<{ pid: number; windows?: unknown; windowsError?: string }> };
+  assert.deepEqual(reads.splice(0), [
+    [61, undefined],
+    [62, undefined],
+  ]);
   assert.deepEqual(listed.apps.find((app) => app.pid === 61)?.windows, [
     { id: 'w-61', title: 'Draft' },
   ]);
   assert.match(listed.apps.find((app) => app.pid === 62)?.windowsError ?? '', /TIMEOUT/);
   await assert.rejects(computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: 62 }), /TIMEOUT/);
+  await computer.prepare(turn, 'COMPUTER_SCREENSHOT', { pid: 61 });
+  assert.deepEqual(reads, [
+    [62, true],
+    [61, true],
+  ]);
+});
+
+test('computer use reads menu bar and ref snapshots without listing windows and avoids duplicate window queries', async () => {
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith('SELECT computer_use'))
+        return { rows: [{ computer_use: true, computer_keep_out: [] }] };
+      if (sql.startsWith('WITH RECURSIVE'))
+        return {
+          rows: [{ id: 'root-turn', source: 'user', message_id: 'message', proactive: false }],
+        };
+      assert.fail(`Unexpected query: ${sql}`);
+    },
+  } as unknown as Pool;
+  const apps = [
+    { pid: 32966, bundle: 'com.apple.Preview', name: 'Preview' },
+    { pid: 61, bundle: 'com.apple.TextEdit', name: 'TextEdit' },
+    { pid: 63, bundle: 'org.python.python', name: 'Python' },
+  ];
+  const windowCalls: number[] = [];
+  const computer = createComputerUse(pool, 'owner', {
+    platform: 'darwin',
+    desktop: {
+      request: async (request) => {
+        if (request.op === 'apps') return { apps };
+        if (request.op === 'windows') {
+          windowCalls.push(Number(request.pid));
+          if (request.pid === 32966)
+            throw new Error(
+              'TIMEOUT: Global application window inventory did not stabilize before deadline',
+            );
+          return { windows: [{ id: 'w-61', title: 'Draft' }] };
+        }
+        if (request.op === 'snapshot')
+          return {
+            tree: {
+              role: 'menubar',
+              name: 'Preview',
+              children: [
+                { role: 'menuitem', name: 'Apple' },
+                { role: 'menuitem', name: 'Preview' },
+                { role: 'menuitem', name: 'File', ref_id: '@sprev01:e1' },
+              ],
+            },
+          };
+        if (request.op === 'screenshot') return { image: 'cG5n' };
+        throw new Error(`Unexpected ${request.op}`);
+      },
+    },
+  });
+  const turn = { turnId: 'turn', threadId: 'thread' };
+  for (const bundle of ['com.apple.Preview', 'com.apple.TextEdit'])
+    await computer.execute(
+      turn,
+      'COMPUTER_OPEN',
+      await computer.prepare(turn, 'COMPUTER_OPEN', { bundle }),
+    );
+  windowCalls.length = 0;
+
+  const menu = (await computer.execute(
+    turn,
+    'COMPUTER_SNAPSHOT',
+    await computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: 32966, menu: true }),
+  )) as { tree: string };
+  assert.match(menu.tree, /File/);
+  assert.deepEqual(windowCalls, []);
+
+  const drill = (await computer.execute(
+    turn,
+    'COMPUTER_SNAPSHOT',
+    await computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: 32966, ref: '@sprev01:e1' }),
+  )) as { tree: string };
+  assert.match(drill.tree, /File/);
+  assert.deepEqual(windowCalls, []);
+
+  const shot = (await computer.execute(
+    turn,
+    'COMPUTER_SCREENSHOT',
+    await computer.prepare(turn, 'COMPUTER_SCREENSHOT', { pid: 61 }),
+  )) as { image: string };
+  assert.equal(shot.image, 'cG5n');
+  assert.deepEqual(windowCalls, [61]);
+
+  await assert.rejects(
+    computer.prepare(turn, 'COMPUTER_OPEN', { bundle: 'org.python.python' }),
+    /runs scripts or commands/,
+  );
 });
 
 if (process.env.NOD_TEST_WORKSPACE_IMAGE)
@@ -3001,3 +3744,949 @@ server.serve_forever()`;
       assert.equal(await captured(), Buffer.byteLength(data));
     },
   );
+
+test('sandbox file tools reject Windows host paths and direct callers to the local files tool', async () => {
+  let execCalls = 0;
+  const tools = createSandbox({
+    path: '/workspace/thread-1',
+    instructions: '',
+    available: () => true,
+    exec: async () => {
+      execCalls++;
+      return { exitCode: 0 };
+    },
+  });
+  const call = (name: string, args: Record<string, unknown>) =>
+    tools
+      .find((tool) => tool.name === name)!
+      .execute(randomUUID(), args, new AbortController().signal, undefined, {} as never);
+  for (const hostPath of [
+    'C:\\Users\\Synthetic\\Desktop\\project\\package.json',
+    'C:/Users/Synthetic/Desktop/project/package.json',
+    'D:\\work\\notes.md',
+    '\\\\fileserver\\share\\report.csv',
+    '@C:\\Users\\Synthetic\\file.txt',
+  ]) {
+    await assert.rejects(call('read', { path: hostPath }), /Use the files tool/);
+    await assert.rejects(call('write', { path: hostPath, content: 'x' }), /Use the files tool/);
+    await assert.rejects(
+      call('edit', { path: hostPath, oldText: 'a', newText: 'b' }),
+      /Use the files tool/,
+    );
+  }
+  assert.equal(execCalls, 0);
+});
+
+test('docker workspace polls through transient daemon or container restarts without weakening process fencing', async (t) => {
+  for (const failure of [
+    ...[
+      'failed to connect to the docker API at unix:///fixture.sock',
+      'Error response from daemon: Runtime unavailable.',
+      'unexpected EOF',
+      'write EPIPE',
+      'read: connection reset by peer',
+    ].map((stop) => ({ initial: 'unexpected EOF', stop, withReady: true })),
+    {
+      initial:
+        'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
+      stop: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
+      withReady: true,
+    },
+    {
+      initial: 'write EOF\n',
+      stop: 'Error response from daemon: container nod-workspace-daemon-drop is not running\n',
+      withReady: false,
+    },
+    {
+      initial: 'write EOF\n',
+      stop: 'Error response from daemon: No such container: nod-workspace-daemon-drop\n',
+      withReady: true,
+    },
+    {
+      initial: 'write EOF\n',
+      stop: 'Error response from daemon: Container deadbeef is restarting, wait until the container is running\n',
+      withReady: false,
+    },
+    ...[
+      'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
+      'Error response from daemon: No such container: nod-workspace-daemon-drop\n',
+      'Error response from daemon: an unrecognised engine failure\n',
+    ].map((stop) => ({ initial: 'write EOF\n', stop, withReady: true, stopStarts: false })),
+  ] as { initial: string; stop: string; withReady: boolean; stopStarts?: boolean }[]) {
+    let spawns = 0;
+    let readyCalls = 0;
+    const fakeSpawn: WorkspaceCommandLauncher = () => {
+      const attempt = ++spawns;
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      child.stdin = new PassThrough() as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        if (attempt === 1 || attempt > 3 || failure.stopStarts !== false)
+          child.stdout!.emit('data', '{"type":"ready"}\n');
+        if (attempt <= 3) {
+          child.stderr!.emit('data', attempt === 1 ? failure.initial : failure.stop);
+          child.emit('close', 1);
+          return;
+        }
+        const ok = Buffer.from('recovered\n').toString('base64');
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'stdout', data: ok })}\n`);
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`);
+        child.emit('close', 0);
+      });
+      return child;
+    };
+    const workspace = createDockerWorkspace({
+      container: 'nod-workspace-daemon-drop',
+      workspaceRoot: '/workspace',
+      spawn: fakeSpawn,
+      ready: failure.withReady
+        ? async () => {
+            readyCalls++;
+          }
+        : undefined,
+      recoveryTimeoutMs: 500,
+      recoveryIntervalMs: 10,
+    });
+    t.after(() => workspace.dispose());
+    const session = workspace.open({
+      threadId: 'thread-1',
+      workspacePath: '/workspace/thread-1',
+      signal: new AbortController().signal,
+    });
+    await assert.rejects(session.exec('echo hi'), /The workspace is available\./);
+    assert.equal(spawns, 4);
+    assert.equal(workspace.available?.(), true);
+    let out = '';
+    const result = await session.exec('echo recovered', {
+      onData: (chunk) => {
+        out += chunk.toString();
+      },
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(out, 'recovered\n');
+    assert.equal(readyCalls, failure.withReady ? spawns : 0);
+  }
+
+  let fencedSpawns = 0;
+  const fencedWorkspace = createDockerWorkspace({
+    container: 'nod-workspace-daemon-drop',
+    workspaceRoot: '/workspace',
+    recoveryTimeoutMs: 500,
+    recoveryIntervalMs: 10,
+    spawn: () => {
+      const attempt = ++fencedSpawns;
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      child.stdin = new PassThrough() as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        child.stdout!.emit('data', '{"type":"ready"}\n');
+        if (attempt === 1) {
+          child.stderr!.emit('data', 'write EOF\n');
+          child.emit('close', 1);
+          return;
+        }
+        if (attempt >= 3) {
+          child.stdout!.emit(
+            'data',
+            `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`,
+          );
+          child.emit('close', 0);
+          return;
+        }
+        const err = Buffer.from(
+          '1 workspace processes are still running after SIGKILL (states: D=1).\n',
+        ).toString('base64');
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'stderr', data: err })}\n`);
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'exit', code: 1, reason: null })}\n`);
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  t.after(() => fencedWorkspace.dispose());
+  const fencedSession = fencedWorkspace.open({
+    threadId: 'thread-2',
+    workspacePath: '/workspace/thread-2',
+    signal: new AbortController().signal,
+  });
+  await assert.rejects(
+    fencedSession.exec('echo hi'),
+    /still running after SIGKILL \(states: D=1\)\. Nod checks again before the next command and runs nothing until the check passes\./,
+  );
+  assert.equal(fencedSpawns, 2);
+  assert.equal(fencedWorkspace.available?.(), false);
+  assert.equal((await fencedSession.exec('echo recovered')).exitCode, 0);
+  assert.equal(fencedSpawns, 4);
+  assert.equal(fencedWorkspace.available?.(), true);
+
+  let downSpawns = 0;
+  let daemonUp = false;
+  const downWorkspace = createDockerWorkspace({
+    container: 'nod-workspace-daemon-drop',
+    workspaceRoot: '/workspace',
+    recoveryTimeoutMs: 60,
+    recoveryIntervalMs: 10,
+    spawn: () => {
+      downSpawns++;
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      child.stdin = new PassThrough() as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        if (daemonUp) {
+          child.stdout!.emit('data', '{"type":"ready"}\n');
+          child.stdout!.emit(
+            'data',
+            `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`,
+          );
+          child.emit('close', 0);
+          return;
+        }
+        child.stderr!.emit(
+          'data',
+          'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
+        );
+        child.emit('close', 1);
+      });
+      return child;
+    },
+  });
+  t.after(() => downWorkspace.dispose());
+  const downSession = downWorkspace.open({
+    threadId: 'thread-3',
+    workspacePath: '/workspace/thread-3',
+    signal: new AbortController().signal,
+  });
+  const notRun = {
+    uncertain: false,
+    message:
+      'The workspace command did not run: its command stream closed before the supervisor started (exit code 1: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?).',
+  };
+  await Promise.all([
+    assert.rejects(downSession.exec('echo 1'), notRun),
+    assert.rejects(downSession.exec('echo 2'), notRun),
+    assert.rejects(downSession.exec('echo 3'), notRun),
+  ]);
+  assert.equal(downSpawns, 3);
+  assert.equal(downWorkspace.available?.(), true);
+  daemonUp = true;
+  assert.equal((await downSession.exec('echo 4')).exitCode, 0);
+  assert.equal(downSpawns, 4);
+
+  const abortWorkspace = createDockerWorkspace({
+    container: 'nod-workspace-daemon-drop',
+    workspaceRoot: '/workspace',
+    recoveryTimeoutMs: 10_000,
+    recoveryIntervalMs: 5_000,
+    spawn: () => {
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      child.stdin = new PassThrough() as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        child.stdout!.emit('data', '{"type":"ready"}\n');
+        child.stderr!.emit('data', 'write EOF\n');
+        child.emit('close', 1);
+      });
+      return child;
+    },
+  });
+  const abortSession = abortWorkspace.open({
+    threadId: 'thread-4',
+    workspacePath: '/workspace/thread-4',
+    signal: new AbortController().signal,
+  });
+  const started = Date.now();
+  const pending = abortSession.exec('echo hi').catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await abortWorkspace.dispose();
+  await pending;
+  assert.ok(Date.now() - started < 1_000);
+});
+
+test('tool output retention prunes expired workspace outputs while preserving fresh files, legacy recovery files, and symlinks', async () => {
+  const { utimes } = await import('node:fs/promises');
+  const {
+    protectedLegacyRecoveryOutputs,
+    pruneToolOutputs,
+    startToolOutputRetention,
+    toolOutputRetentionMs,
+  } = await import('../src/server/output-retention.ts');
+  assert.equal(toolOutputRetentionMs(0), 0);
+  assert.equal(toolOutputRetentionMs(7), 7 * 86_400_000);
+  assert.equal(toolOutputRetentionMs(30), 30 * 86_400_000);
+  assert.equal(toolOutputRetentionMs(90), 90 * 86_400_000);
+  let currentRetention: 0 | 7 | 30 | 90 = 0;
+  const prunedAges: number[] = [];
+  const retention = startToolOutputRetention(
+    async (maxAgeMs) => {
+      prunedAges.push(maxAgeMs);
+      return 0;
+    },
+    async () => toolOutputRetentionMs(currentRetention),
+    60_000,
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, []);
+    currentRetention = 30;
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, [30 * 86_400_000]);
+    currentRetention = 0;
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, [30 * 86_400_000]);
+  } finally {
+    retention.stop();
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'nod-output-retention-'));
+  const sessions = await mkdtemp(join(tmpdir(), 'nod-output-sessions-'));
+  const external = await mkdtemp(join(tmpdir(), 'nod-output-external-'));
+  try {
+    const compactionHash = 'a'.repeat(64);
+    const shrunkUserHash = 'b'.repeat(64);
+    const toolHash = 'c'.repeat(64);
+    const chainedCompactionHash = 'd'.repeat(64);
+    const deepCompactionHash = 'e'.repeat(64);
+    const recoveryRefHash = 'f'.repeat(64);
+    const sessionDir = join(sessions, 'thread-1');
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(sessionDir, 'session.jsonl'),
+      [
+        JSON.stringify({ type: 'session', id: 's1', cwd: sessionDir }),
+        JSON.stringify({
+          type: 'compaction',
+          id: 'c1',
+          parentId: null,
+          summary: JSON.stringify({ workspaceFile: `.nod/outputs/${compactionHash}.txt` }),
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm1',
+          parentId: 'c1',
+          message: { role: 'user', content: [{ type: 'text', text: 'original' }] },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'e1',
+          parentId: 'm1',
+          targetId: 'm1',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ workspaceFile: `.nod/outputs/${shrunkUserHash}.json` }),
+            },
+          ],
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm2',
+          parentId: 'e1',
+          message: {
+            role: 'toolResult',
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaceFile: `.nod/outputs/${toolHash}.txt` }),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'e2',
+          parentId: 'm2',
+          targetId: 'm2',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ workspaceFile: `.nod/outputs/${toolHash}.txt` }),
+            },
+          ],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const outputs = join(root, 'thread-1', '.nod', 'outputs');
+    const recovery = join(root, 'thread-1', '.nod', 'recovery');
+    const runOutputs = join(root, 'thread-1', '.nod', 'runs', 'run-1', '.nod', 'outputs');
+    const taskOutputs = join(root, 'thread-1', 'tasks', 'task-1', '.nod', 'outputs');
+    const taskRunOutputs = join(
+      root,
+      'thread-1',
+      'tasks',
+      'task-1',
+      '.nod',
+      'runs',
+      'run-2',
+      '.nod',
+      'outputs',
+    );
+    const botOutputs = join(root, 'thread-1', 'bots', 'bot-1', '.nod', 'outputs');
+    const botTaskOutputs = join(
+      root,
+      'thread-1',
+      'bots',
+      'bot-1',
+      'tasks',
+      'task-2',
+      '.nod',
+      'outputs',
+    );
+    const externalOutputs = join(external, 'outputs');
+    await mkdir(outputs, { recursive: true });
+    await mkdir(recovery, { recursive: true });
+    await mkdir(runOutputs, { recursive: true });
+    await mkdir(taskOutputs, { recursive: true });
+    await mkdir(taskRunOutputs, { recursive: true });
+    await mkdir(botOutputs, { recursive: true });
+    await mkdir(botTaskOutputs, { recursive: true });
+    await mkdir(externalOutputs, { recursive: true });
+    await mkdir(join(root, 'thread-symlink'), { recursive: true });
+    await symlink(external, join(root, 'thread-symlink', '.nod'));
+    await mkdir(join(root, 'thread-1', '.nod', 'runs', 'run-symlink'), { recursive: true });
+    await symlink(external, join(root, 'thread-1', '.nod', 'runs', 'run-symlink', '.nod'));
+
+    const expired = join(outputs, 'expired.txt');
+    const expiredToolRef = join(outputs, `${toolHash}.txt`);
+    const legacyCompaction = join(outputs, `${compactionHash}.txt`);
+    const chainedCompaction = join(outputs, `${chainedCompactionHash}.txt`);
+    const deepCompaction = join(outputs, `${deepCompactionHash}.txt`);
+    const recoveryRef = join(outputs, `${recoveryRefHash}.txt`);
+    const legacyShrunkMeta = join(outputs, `${shrunkUserHash}.json`);
+    const legacyShrunkPart = join(outputs, `${shrunkUserHash}-0.png`);
+    const fresh = join(outputs, 'fresh.txt');
+    const recoveryFile = join(recovery, 'compaction.txt');
+    const runExpired = join(runOutputs, 'expired.txt');
+    const taskExpired = join(taskOutputs, 'expired.txt');
+    const taskRunExpired = join(taskRunOutputs, 'expired.txt');
+    const botExpired = join(botOutputs, 'expired.txt');
+    const botTaskExpired = join(botTaskOutputs, 'expired.txt');
+    const externalVictim = join(externalOutputs, 'victim.txt');
+    const outside = join(root, 'thread-1', 'keep.txt');
+    const link = join(outputs, 'linked.txt');
+    await writeFile(expired, 'old');
+    await writeFile(expiredToolRef, 'old-tool');
+    await writeFile(
+      legacyCompaction,
+      JSON.stringify({ previousSummary: `.nod/outputs/${chainedCompactionHash}.txt` }),
+    );
+    await writeFile(
+      chainedCompaction,
+      JSON.stringify({ previousSummary: `.nod/outputs/${deepCompactionHash}.txt` }),
+    );
+    await writeFile(deepCompaction, 'keep-deep-compaction');
+    await writeFile(recoveryRef, 'keep-referenced-by-recovery');
+    await writeFile(legacyShrunkMeta, 'keep-legacy-shrunk-meta');
+    await writeFile(legacyShrunkPart, 'keep-legacy-shrunk-part');
+    await writeFile(fresh, 'new');
+    await writeFile(
+      recoveryFile,
+      JSON.stringify({ previousSummary: `.nod/outputs/${recoveryRefHash}.txt` }),
+    );
+    await writeFile(runExpired, 'old-run');
+    await writeFile(taskExpired, 'old-task');
+    await writeFile(taskRunExpired, 'old-task-run');
+    await writeFile(botExpired, 'old-bot');
+    await writeFile(botTaskExpired, 'old-bot-task');
+    await writeFile(externalVictim, 'do-not-delete');
+    await writeFile(outside, 'user-file');
+    await symlink(outside, link);
+
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 86_400_000);
+    for (const file of [
+      expired,
+      expiredToolRef,
+      legacyCompaction,
+      chainedCompaction,
+      deepCompaction,
+      recoveryRef,
+      legacyShrunkMeta,
+      legacyShrunkPart,
+      recoveryFile,
+      runExpired,
+      taskExpired,
+      taskRunExpired,
+      botExpired,
+      botTaskExpired,
+      externalVictim,
+      outside,
+    ])
+      await utimes(file, tenDaysAgo, tenDaysAgo);
+
+    const keep = await protectedLegacyRecoveryOutputs(sessions);
+    assert.deepEqual([...keep].sort(), [compactionHash, shrunkUserHash]);
+
+    const removed = await pruneToolOutputs(root, 7 * 86_400_000, now, keep);
+    assert.equal(removed, 7);
+    assert.equal(existsSync(expired), false);
+    assert.equal(existsSync(expiredToolRef), false);
+    assert.equal(existsSync(runExpired), false);
+    assert.equal(existsSync(taskExpired), false);
+    assert.equal(existsSync(taskRunExpired), false);
+    assert.equal(existsSync(botExpired), false);
+    assert.equal(existsSync(botTaskExpired), false);
+    assert.equal(existsSync(legacyCompaction), true);
+    assert.equal(existsSync(chainedCompaction), true);
+    assert.equal(existsSync(deepCompaction), true);
+    assert.equal(existsSync(recoveryRef), true);
+    assert.equal(existsSync(legacyShrunkMeta), true);
+    assert.equal(existsSync(legacyShrunkPart), true);
+    assert.equal(existsSync(fresh), true);
+    assert.equal(existsSync(recoveryFile), true);
+    assert.equal(existsSync(externalVictim), true);
+    assert.equal(existsSync(outside), true);
+    assert.equal(existsSync(link), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(sessions, { recursive: true, force: true });
+    await rm(external, { recursive: true, force: true });
+  }
+});
+
+test('tool output retention ignores serialized tool results in recovery transcripts and skips huge sandbox files in host and container pruners', async () => {
+  const { pruneToolOutputs } = await import('../src/server/output-retention.ts');
+  const { pruneToolOutputsProgram } = await import('../src/providers/docker/command.ts');
+
+  const summaryRefHash = '1'.repeat(64);
+  const serializedToolHash = '2'.repeat(64);
+  const emptySummaryToolHash = '3'.repeat(64);
+  const legacyCompactionHash = '4'.repeat(64);
+  const legacySummaryRefHash = '5'.repeat(64);
+  const legacySerializedToolHash = '6'.repeat(64);
+  const hugeProtectedHash = '7'.repeat(64);
+
+  const setupWorkspace = async (root: string) => {
+    const outputs = join(root, 'thread-1', '.nod', 'outputs');
+    const recovery = join(root, 'thread-1', '.nod', 'recovery');
+    const otherOutputs = join(root, 'thread-2', '.nod', 'outputs');
+    await mkdir(outputs, { recursive: true });
+    await mkdir(recovery, { recursive: true });
+    await mkdir(otherOutputs, { recursive: true });
+
+    const summaryRef = join(outputs, `${summaryRefHash}.txt`);
+    const serializedTool = join(outputs, `${serializedToolHash}.txt`);
+    const emptySummaryTool = join(outputs, `${emptySummaryToolHash}.txt`);
+    const legacyCompaction = join(outputs, `${legacyCompactionHash}.txt`);
+    const legacySummaryRef = join(outputs, `${legacySummaryRefHash}.txt`);
+    const legacySerializedTool = join(outputs, `${legacySerializedToolHash}.txt`);
+    const hugeProtected = join(outputs, `${hugeProtectedHash}.txt`);
+    const otherExpired = join(otherOutputs, 'expired.txt');
+    const recoveryWithSummary = join(recovery, 'with-summary.txt');
+    const recoveryWithoutSummary = join(recovery, 'without-summary.txt');
+    const hugeRecovery = join(recovery, 'huge.txt');
+
+    await writeFile(summaryRef, 'keep-summary-ref');
+    await writeFile(serializedTool, 'expire-serialized-tool');
+    await writeFile(emptySummaryTool, 'expire-empty-summary-tool');
+    await writeFile(
+      legacyCompaction,
+      [
+        `Earlier context: {"workspaceFile":".nod/outputs/${legacySummaryRefHash}.txt"}`,
+        `[User]: check this\n\n[Tool result]: {"workspaceFile":".nod/outputs/${legacySerializedToolHash}.txt"}`,
+        '',
+      ].join('\n\n'),
+    );
+    await writeFile(legacySummaryRef, 'keep-legacy-summary-ref');
+    await writeFile(legacySerializedTool, 'expire-legacy-serialized-tool');
+    await writeFile(hugeProtected, '');
+    await truncate(hugeProtected, 100 * 1024 * 1024 * 1024);
+    await writeFile(otherExpired, 'expire-other-workspace');
+    await writeFile(
+      recoveryWithSummary,
+      [
+        `Earlier context: {"workspaceFile":".nod/outputs/${summaryRefHash}.txt"}`,
+        `[User]: run tool\n\n[Tool result]: {"workspaceFile":".nod/outputs/${serializedToolHash}.txt"}`,
+        '[User]: follow up',
+      ].join('\n\n'),
+    );
+    await writeFile(
+      recoveryWithoutSummary,
+      ['', `[Tool result]: {"workspaceFile":".nod/outputs/${emptySummaryToolHash}.txt"}`, ''].join(
+        '\n\n',
+      ),
+    );
+    await writeFile(hugeRecovery, '');
+    await truncate(hugeRecovery, 100 * 1024 * 1024 * 1024);
+
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 86_400_000);
+    for (const file of [
+      summaryRef,
+      serializedTool,
+      emptySummaryTool,
+      legacyCompaction,
+      legacySummaryRef,
+      legacySerializedTool,
+      hugeProtected,
+      otherExpired,
+      recoveryWithSummary,
+      recoveryWithoutSummary,
+      hugeRecovery,
+    ])
+      await utimes(file, tenDaysAgo, tenDaysAgo);
+
+    return {
+      now,
+      summaryRef,
+      serializedTool,
+      emptySummaryTool,
+      legacyCompaction,
+      legacySummaryRef,
+      legacySerializedTool,
+      hugeProtected,
+      otherExpired,
+    };
+  };
+
+  const hostRoot = await mkdtemp(join(tmpdir(), 'nod-retention-host-'));
+  const pyRoot = await mkdtemp(join(tmpdir(), 'nod-retention-py-'));
+  try {
+    const keep = new Set([legacyCompactionHash, hugeProtectedHash]);
+    const host = await setupWorkspace(hostRoot);
+    const hostRemoved = await pruneToolOutputs(hostRoot, 7 * 86_400_000, host.now, keep);
+    assert.equal(hostRemoved, 4);
+    assert.equal(existsSync(host.summaryRef), true);
+    assert.equal(existsSync(host.legacyCompaction), true);
+    assert.equal(existsSync(host.legacySummaryRef), true);
+    assert.equal(existsSync(host.hugeProtected), true);
+    assert.equal(existsSync(host.serializedTool), false);
+    assert.equal(existsSync(host.emptySummaryTool), false);
+    assert.equal(existsSync(host.legacySerializedTool), false);
+    assert.equal(existsSync(host.otherExpired), false);
+
+    const py = await setupWorkspace(pyRoot);
+    const runPythonPruner = async (target: string) => {
+      const child = spawn('python3', ['-I', '-c', pruneToolOutputsProgram], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+      child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
+      child.stdin.end(
+        JSON.stringify({
+          maxAgeMs: 7 * 86_400_000,
+          keep: [...keep],
+          bot: target,
+        }),
+      );
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', resolve);
+      });
+      assert.equal(code, 0, Buffer.concat(err).toString('utf8'));
+      return JSON.parse(Buffer.concat(out).toString('utf8')) as { removed: number };
+    };
+
+    const pyFirst = await runPythonPruner(join(pyRoot, 'thread-1'));
+    const pySecond = await runPythonPruner(join(pyRoot, 'thread-2'));
+    assert.equal(pyFirst.removed, 3);
+    assert.equal(pySecond.removed, 1);
+    assert.equal(existsSync(py.summaryRef), true);
+    assert.equal(existsSync(py.legacyCompaction), true);
+    assert.equal(existsSync(py.legacySummaryRef), true);
+    assert.equal(existsSync(py.hugeProtected), true);
+    assert.equal(existsSync(py.serializedTool), false);
+    assert.equal(existsSync(py.emptySummaryTool), false);
+    assert.equal(existsSync(py.legacySerializedTool), false);
+    assert.equal(existsSync(py.otherExpired), false);
+  } finally {
+    await rm(hostRoot, { recursive: true, force: true });
+    await rm(pyRoot, { recursive: true, force: true });
+  }
+});
+
+test(
+  'tool output retention deletes nothing while a chat cannot be read and resumes once it can',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 },
+  async (t) => {
+    const { protectedLegacyRecoveryOutputs, pruneToolOutputs, startToolOutputRetention } =
+      await import('../src/server/output-retention.ts');
+    const root = await mkdtemp(join(tmpdir(), 'nod-retention-unreadable-'));
+    const sessions = join(root, 'sessions');
+    const workspaces = join(root, 'workspaces');
+    const week = 7 * 86_400_000;
+    const expired = new Date(Date.now() - 2 * week);
+    const output = (chat: string, letter: string) =>
+      join(workspaces, chat, '.nod', 'outputs', `${letter.repeat(64)}.txt`);
+    const needed = output('chat-1', 'a');
+    const unneeded = [output('chat-1', 'b'), output('chat-2', 'c')];
+    const directory = join(sessions, 'chat-1');
+    const file = join(directory, 'session.jsonl');
+    let retention: ReturnType<typeof startToolOutputRetention> | undefined;
+    try {
+      for (const path of [needed, ...unneeded]) {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, 'Synthetic output');
+        await utimes(path, expired, expired);
+      }
+      for (const chat of ['chat-1', 'chat-2']) {
+        await mkdir(join(sessions, chat), { recursive: true });
+        await writeFile(
+          join(sessions, chat, 'session.jsonl'),
+          JSON.stringify({
+            type: 'compaction',
+            summary:
+              chat === 'chat-1'
+                ? JSON.stringify({ workspaceFile: `.nod/outputs/${'a'.repeat(64)}.txt` })
+                : 'Synthetic',
+          }),
+        );
+      }
+      await chmod(directory, 0);
+      await assert.rejects(protectedLegacyRecoveryOutputs(sessions), { code: 'EACCES' });
+      await chmod(directory, 0o700);
+      assert.equal((await protectedLegacyRecoveryOutputs(join(root, 'missing'))).size, 0);
+
+      await chmod(file, 0);
+      let passes = 0;
+      retention = startToolOutputRetention(
+        async () => {
+          passes += 1;
+          const keep = await protectedLegacyRecoveryOutputs(sessions);
+          return pruneToolOutputs(workspaces, week, Date.now(), keep);
+        },
+        () => week,
+        20,
+      );
+      await t.waitFor(() => assert.ok(passes > 2));
+      assert.deepEqual([needed, ...unneeded].map(existsSync), [true, true, true]);
+
+      await chmod(file, 0o600);
+      await t.waitFor(() => assert.deepEqual(unneeded.map(existsSync), [false, false]));
+      assert.equal(existsSync(needed), true);
+    } finally {
+      retention?.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('tool output retention ignores assistant tool calls reading saved outputs while preserving assistant text recovery references', async () => {
+  const { protectedLegacyRecoveryOutputs, pruneToolOutputs } =
+    await import('../src/server/output-retention.ts');
+  const { pruneToolOutputsProgram } = await import('../src/providers/docker/command.ts');
+
+  const toolCallReadHash = 'a'.repeat(64);
+  const toolUseReadHash = 'b'.repeat(64);
+  const editedToolCallReadHash = 'c'.repeat(64);
+  const assistantTextRefHash = 'd'.repeat(64);
+  const editedAssistantTextRefHash = 'e'.repeat(64);
+
+  const sessions = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-sessions-'));
+  const hostRoot = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-host-'));
+  const pyRoot = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-py-'));
+  try {
+    const sessionDir = join(sessions, 'thread-1');
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(sessionDir, 'session.jsonl'),
+      [
+        JSON.stringify({ type: 'session', id: 's1', cwd: sessionDir }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a1',
+          parentId: null,
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'toolCall',
+                id: 'tc1',
+                name: 'read',
+                arguments: { path: `.nod/outputs/${toolCallReadHash}.txt` },
+              },
+              {
+                type: 'tool_use',
+                id: 'tu1',
+                name: 'bash',
+                input: { command: `cat .nod/outputs/${toolUseReadHash}.txt` },
+              },
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaceFile: `.nod/outputs/${assistantTextRefHash}.txt` }),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'ce1',
+          parentId: 'a1',
+          targetId: 'a1',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'tc2',
+              name: 'read',
+              arguments: { path: `.nod/outputs/${editedToolCallReadHash}.txt` },
+            },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                workspaceFile: `.nod/outputs/${editedAssistantTextRefHash}.txt`,
+              }),
+            },
+          ],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const keep = await protectedLegacyRecoveryOutputs(sessions);
+    assert.deepEqual([...keep].sort(), [assistantTextRefHash, editedAssistantTextRefHash]);
+
+    const setup = async (root: string) => {
+      const outputs = join(root, 'thread-1', '.nod', 'outputs');
+      await mkdir(outputs, { recursive: true });
+      const files = {
+        toolCallRead: join(outputs, `${toolCallReadHash}.txt`),
+        toolUseRead: join(outputs, `${toolUseReadHash}.txt`),
+        editedToolCallRead: join(outputs, `${editedToolCallReadHash}.txt`),
+        assistantTextRef: join(outputs, `${assistantTextRefHash}.txt`),
+        editedAssistantTextRef: join(outputs, `${editedAssistantTextRefHash}.txt`),
+      };
+      const now = Date.now();
+      const tenDaysAgo = new Date(now - 10 * 86_400_000);
+      for (const file of Object.values(files)) {
+        await writeFile(file, 'data');
+        await utimes(file, tenDaysAgo, tenDaysAgo);
+      }
+      return { now, files };
+    };
+
+    const host = await setup(hostRoot);
+    const hostRemoved = await pruneToolOutputs(hostRoot, 7 * 86_400_000, host.now, keep);
+    assert.equal(hostRemoved, 3);
+    assert.equal(existsSync(host.files.toolCallRead), false);
+    assert.equal(existsSync(host.files.toolUseRead), false);
+    assert.equal(existsSync(host.files.editedToolCallRead), false);
+    assert.equal(existsSync(host.files.assistantTextRef), true);
+    assert.equal(existsSync(host.files.editedAssistantTextRef), true);
+
+    const py = await setup(pyRoot);
+    const child = spawn('python3', ['-I', '-c', pruneToolOutputsProgram], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
+    child.stdin.end(
+      JSON.stringify({
+        maxAgeMs: 7 * 86_400_000,
+        keep: [...keep],
+        bot: join(pyRoot, 'thread-1'),
+      }),
+    );
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    assert.equal(code, 0, Buffer.concat(err).toString('utf8'));
+    const parsed = JSON.parse(Buffer.concat(out).toString('utf8')) as { removed: number };
+    assert.equal(parsed.removed, 3);
+    assert.equal(existsSync(py.files.toolCallRead), false);
+    assert.equal(existsSync(py.files.toolUseRead), false);
+    assert.equal(existsSync(py.files.editedToolCallRead), false);
+    assert.equal(existsSync(py.files.assistantTextRef), true);
+    assert.equal(existsSync(py.files.editedAssistantTextRef), true);
+  } finally {
+    await rm(sessions, { recursive: true, force: true });
+    await rm(hostRoot, { recursive: true, force: true });
+    await rm(pyRoot, { recursive: true, force: true });
+  }
+});
+
+test('tool output retention re-reads retention setting after workspace becomes ready and skips deletion when disabled', async () => {
+  const { startToolOutputRetention, toolOutputRetentionMs } =
+    await import('../src/server/output-retention.ts');
+  let currentRetention: 0 | 7 | 30 | 90 = 7;
+  let markReady!: () => void;
+  let readyPromise = new Promise<void>((resolve) => {
+    markReady = resolve;
+  });
+  let readyCalls = 0;
+  let spawns = 0;
+  const payloads: Array<{ maxAgeMs: number }> = [];
+  const workspace = createDockerWorkspace({
+    container: 'nod-workspace-retention-ready',
+    workspaceRoot: '/workspace',
+    ready: async () => {
+      readyCalls += 1;
+      await readyPromise;
+    },
+    spawn: () => {
+      spawns += 1;
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      let buffered = '';
+      const stdin = new PassThrough();
+      stdin.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        const newline = buffered.indexOf('\n');
+        if (newline === -1) return;
+        const request = JSON.parse(buffered.slice(0, newline)) as { input?: string };
+        if (request.input) payloads.push(JSON.parse(request.input) as { maxAgeMs: number });
+        const out = Buffer.from(JSON.stringify({ removed: 0, bots: [] })).toString('base64');
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'stdout', data: out })}\n`);
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`);
+        child.emit('close', 0);
+      });
+      child.stdin = stdin as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        child.stdout!.emit('data', '{"type":"ready"}\n');
+      });
+      return child;
+    },
+  });
+
+  const readRetentionMs = () => toolOutputRetentionMs(currentRetention);
+  const retention = startToolOutputRetention(
+    () => workspace.pruneToolOutputs!(readRetentionMs),
+    readRetentionMs,
+    60_000,
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(readyCalls, 1);
+    assert.equal(spawns, 0);
+
+    currentRetention = 0;
+    markReady();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(spawns, 0);
+    assert.equal(payloads.length, 0);
+
+    currentRetention = 7;
+    readyPromise = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(readyCalls, 2);
+    assert.equal(spawns, 0);
+
+    currentRetention = 30;
+    markReady();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(spawns, 1);
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0]!.maxAgeMs, 30 * 86_400_000);
+  } finally {
+    retention.stop();
+    await workspace.dispose();
+  }
+});

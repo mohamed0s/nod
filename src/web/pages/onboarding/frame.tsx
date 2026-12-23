@@ -1,14 +1,14 @@
 import type { ReactNode, Ref } from 'react';
-import { Bug } from '../../components/icons';
+import { Bug } from '../../ui/icons';
 import { onboardingSteps, type OnboardingStep } from '../../../shared/onboarding';
-import { NodGlyph } from '../../components/motion';
-import { Button } from '../../components/ui';
+import { Button } from '../../ui/ui';
 
 const stepNames: Record<OnboardingStep, string> = {
   welcome: 'Welcome to Nod',
   about: 'About you',
   email: 'Connect your email',
   brain: 'Connect an AI provider',
+  notifications: 'Notifications',
   privacy: 'Help improve Nod',
   join: 'Stay up to date',
 };
@@ -36,7 +36,7 @@ export function OnboardingFrame({
       {!welcome && (
         <header className="ob-header">
           <div className="ob-brand">
-            <NodGlyph mode="still" />
+            <img src="/favicon.png" alt="" width={32} height={32} />
             <span>Nod</span>
           </div>
           <div

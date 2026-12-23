@@ -17,6 +17,7 @@ import { packager } from '@electron/packager';
 import { copyBundleSource as copy, copyEngineDependencies } from './engine-dependencies.mjs';
 import { assetHash, runtimeRelease as readRuntimeRelease } from '../runtime/assets.mjs';
 import { runtimeInputs } from './runtime-inputs.mjs';
+import { copyPostgres } from './postgres-binaries.mjs';
 import { buildDesktopUI } from './build-ui.mjs';
 import { checkRelease } from '../../.github/scripts/prepare-desktop-release.mjs';
 import {
@@ -66,9 +67,22 @@ const configuration = JSON.parse(await readFile(join(desktop, 'package.json'), '
 const version = process.env.NOD_DESKTOP_VERSION || configuration.version;
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version))
   throw new Error('The desktop version is invalid.');
-if (signed && process.env.NOD_RELEASE_PLAN) await checkRelease(root, version);
+let releaseHighlights;
+if (signed && process.env.NOD_RELEASE_PLAN)
+  releaseHighlights = (await checkRelease(root, version)).highlights;
 else if (signed && version !== configuration.version)
   throw new Error('Prepare the desktop package version before its signed release.');
+else {
+  try {
+    const manifest = JSON.parse(await readFile(join(desktop, 'release.json'), 'utf8'));
+    if (
+      manifest.version === version &&
+      typeof manifest.highlights === 'string' &&
+      manifest.highlights.trim()
+    )
+      releaseHighlights = manifest.highlights.trim();
+  } catch {}
+}
 configuration.version = version;
 const repository = process.env.GITHUB_REPOSITORY || 'n8n-io/nod';
 if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository))
@@ -126,6 +140,7 @@ await mkdir(appSource, { recursive: true });
 await mkdir(output, { recursive: true });
 await copyEngineSource({ root, target: engine });
 await copyEngineDependencies({ root, target: engine, arch: process.arch });
+await copyPostgres({ target: engine });
 for (const path of ['main', 'preload']) await copy(join(desktop, path), join(appSource, path));
 await buildDesktopUI(join(appSource, 'ui'));
 if (full)
@@ -158,21 +173,7 @@ if (stageOnly) {
   process.exit(0);
 }
 
-const iconset = join(stage, 'nod.iconset');
-await mkdir(iconset, { recursive: true });
-for (const size of [16, 32, 64, 128, 256, 512, 1024]) {
-  const filename = size === 1024 ? 'icon_512x512@2x.png' : `icon_${size}x${size}.png`;
-  await run('/usr/bin/sips', [
-    '-z',
-    String(size),
-    String(size),
-    join(desktop, 'assets', 'nod-macos.png'),
-    '--out',
-    join(iconset, filename),
-  ]);
-}
-const icon = join(stage, 'nod.icns');
-await run('/usr/bin/iconutil', ['--convert', 'icns', '--output', icon, iconset]);
+const icon = join(desktop, 'assets', 'nod.icns');
 const paths = await packager({
   dir: appSource,
   out: output,
@@ -353,6 +354,7 @@ await writeFile(
       platform: `darwin-${process.arch}`,
       minimumSystemVersion,
       source: await sourceRevision(),
+      ...(releaseHighlights ? { highlights: releaseHighlights } : {}),
       ...(updateSourceUrl ? { updateSourceUrl } : {}),
       signing: signing ? signingMetadata(signing) : { mode: 'ad-hoc' },
       notarized: signing?.mode === 'developer-id',

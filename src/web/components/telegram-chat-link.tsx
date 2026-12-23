@@ -3,7 +3,8 @@ import { telegramState } from '../hooks/use-channel-settings';
 import { api, requestAccountVersion } from '../lib/api';
 import { telegramBotUrl, type ChannelSettings } from '../lib/secondary-pages';
 import { ServiceLogo } from './service-logo';
-import { Button } from './ui';
+import { Button } from '../ui/ui';
+import './telegram-chat-link.css';
 
 function createTelegramLinks(version: number) {
   let url: string | null = null;
@@ -66,19 +67,23 @@ export function useTelegramChatUrl(text: string) {
 
 export function TelegramChatLink({ href }: { href: string }) {
   return (
-    <Button asChild variant="outline" className="telegram-chat-link">
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        referrerPolicy="no-referrer"
-        aria-label="Open Telegram"
-        data-setup="telegram"
-      >
-        <ServiceLogo slug="telegram" logoUrl="/logos/telegram.svg" size={24} />
-        <span className="telegram-chat-name">Telegram</span>
-        <span className="telegram-chat-open">Open</span>
-      </a>
+    <Button
+      variant="outline"
+      className="telegram-chat-link"
+      render={
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          referrerPolicy="no-referrer"
+          aria-label="Open Telegram"
+          data-setup="telegram"
+        />
+      }
+    >
+      <ServiceLogo slug="telegram" logoUrl="/logos/telegram.svg" size={24} />
+      <span className="telegram-chat-name">Telegram</span>
+      <span className="telegram-chat-open">Open</span>
     </Button>
   );
 }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, CreditCard, Globe } from './icons';
+import { ChevronLeft, CreditCard, Globe } from '../ui/icons';
 import type { VaultEntry } from '../../shared/contracts';
-import { Button } from './ui';
+import { Button } from '../ui/ui';
 import { apiResponse } from '../lib/api';
+import './vault-details.css';
 
 export function VaultEntryIcon({ entry, size = 20 }: { entry: VaultEntry; size?: number }) {
   const [loaded, setLoaded] = useState(false);
@@ -68,7 +69,7 @@ export function VaultSurface({
 }: {
   label: string;
   autoFocus?: boolean;
-  onClose(): void;
+  onClose(): boolean | void;
   children: React.ReactNode;
 }) {
   const section = useRef<HTMLElement>(null);
@@ -86,8 +87,9 @@ export function VaultSurface({
           event.key === 'Escape' &&
           !event.defaultPrevented &&
           event.currentTarget.contains(event.target as Node)
-        )
-          onClose();
+        ) {
+          if (onClose() !== false) event.preventDefault();
+        }
       }}
     >
       {children}

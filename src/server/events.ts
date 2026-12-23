@@ -7,6 +7,7 @@ type DeltaEvent = {
   channel: string;
   threadId: string;
   turnId: string;
+  botId?: string | null;
   text: string;
   streamId?: string;
   done?: boolean;
@@ -15,8 +16,15 @@ type DeltaEvent = {
 type ActivityEvent = { type: 'activity'; ownerId: string; items: Activity[] };
 type OwnerEvent = { type: 'jobs' | 'pages'; ownerId: string };
 type TraceEvent = { type: 'trace'; ownerId: string; turnId: string };
+type ChromeEvent = { type: 'chrome'; ownerId: string };
 export type ServerEvent =
-  { type: 'refresh' } | { type: 'working' } | DeltaEvent | ActivityEvent | OwnerEvent | TraceEvent;
+  | { type: 'refresh' }
+  | { type: 'working' }
+  | DeltaEvent
+  | ActivityEvent
+  | OwnerEvent
+  | TraceEvent
+  | ChromeEvent;
 
 export const events = new EventEmitter<{ event: [ServerEvent] }>();
 events.setMaxListeners(50);

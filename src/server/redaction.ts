@@ -2,134 +2,13 @@ import {
   addRedactionSpan,
   redactionMatches,
   renderRedactionSpans,
-  type RedactionSpan,
-} from './redaction-spans.ts';
+} from '../shared/redaction-spans.ts';
+import { secretField, secretTextSpans } from '../shared/secret-text.ts';
 export { environmentSecrets } from '../shared/environment-secrets.mjs';
+export { redactSecretText, secretField, secretTextSpans } from '../shared/secret-text.ts';
 
 const payloadDefault = 16_384;
 const hidden = '[redacted]';
-const secretNames =
-  'password|passwd|pwd|passphrase|secret|clientsecret|authorization|proxyauthorization|cookie|setcookie|apikey|xapikey|xauthtoken|xcsrftoken|csrftoken|sessiontoken|accesskey|privatekey|signingkey|masterkey|vaultkey|token|accesstoken|refreshtoken|idtoken|bottoken|credential|credentials|otp|otpcode|verificationcode|totp|totpsecret|cvv|cvc|pan|cardnumber';
-const secretKey = new RegExp(`^(?:${secretNames})$`, 'i');
-const secretSuffix = new RegExp(
-  `(?:${secretNames
-    .split('|')
-    .map((name) => `${name.length < 5 ? '(?:^|_)' : ''}${name.split('').join('_*')}`)
-    .join('|')})$`,
-  'i',
-);
-const fieldCharacters = String.raw`[\p{L}\p{N}_.$-]`;
-const fieldIdentifier = new RegExp(`^${fieldCharacters}+$`, 'u');
-const assignmentPrefix = new RegExp(
-  String.raw`((["']?)(?<!${fieldCharacters})(${fieldCharacters}+)\2\s*[:=]\s*)`,
-  'gu',
-);
-const assignmentValue = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s,;}&]+/y;
-
-const privateKeyStart = '-----BEGIN [^-]*PRIVATE KEY-----';
-const bearerToken = /\bBearer\s+[A-Za-z0-9+/_.=:~-]+/gi;
-const basicToken = /\bBasic\s+([A-Za-z0-9+/_.=:-]+)/gi;
-const privateHeader =
-  /\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)\s*:\s*[^\r\n]+/gi;
-const privateRoute = /((?:https?:\/\/[^\s/"'<>]+)?\/(?:vault|credentials|approvals)\/)[^\s"'<>]+/gi;
-const privateQuery =
-  /([?&#](?:access_token|refresh_token|id_token|token|code|state|key|api_key|secret|password|signature|sig|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)=)[^\s&"'<>]*/gi;
-const privateUserInfo = /(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi;
-const base64Data = /\bdata:[^,\s]+;base64,[A-Za-z0-9+/=]+/g;
-
-const tokenShapes = String.raw`\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b|${privateKeyStart}`;
-export const secretToken = new RegExp(tokenShapes);
-
-export function secretField(key: string) {
-  if (secretKey.test(key.replace(/[^a-z0-9]/gi, ''))) return true;
-  return (
-    fieldIdentifier.test(key) &&
-    secretSuffix.test(
-      key
-        .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1_$2')
-        .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
-        .replace(/[^a-z0-9]/gi, '_'),
-    )
-  );
-}
-
-function secretAssignmentSpans(input: string) {
-  const spans: RedactionSpan[] = [];
-  const prefix = new RegExp(assignmentPrefix);
-  const value = new RegExp(assignmentValue);
-  for (let match = prefix.exec(input); match; match = prefix.exec(input)) {
-    if (!secretField(match[3])) continue;
-    value.lastIndex = prefix.lastIndex;
-    const found = value.exec(input);
-    if (!found) continue;
-    addRedactionSpan(spans, found.index, value.lastIndex, hidden);
-    prefix.lastIndex = value.lastIndex;
-  }
-  return spans;
-}
-
-function validBasic(token: string) {
-  const decoded = Buffer.from(token, 'base64');
-  const encoded = decoded.toString('base64');
-  return decoded.includes(58) && (token === encoded || token === encoded.replace(/=+$/u, ''));
-}
-
-export function secretTextSpans(input: string) {
-  const spans: RedactionSpan[] = [];
-  const whole = (pattern: RegExp, replacement = hidden) =>
-    redactionMatches(
-      input,
-      pattern,
-      (match) => addRedactionSpan(spans, match.index, match.index + match[0].length, replacement),
-      true,
-    );
-  const suffix = (pattern: RegExp, trailing = 0) =>
-    redactionMatches(
-      input,
-      pattern,
-      (match) =>
-        addRedactionSpan(
-          spans,
-          match.index + match[1].length,
-          match.index + match[0].length - trailing,
-          hidden,
-        ),
-      true,
-    );
-  let keyEnd = 0;
-  redactionMatches(input, new RegExp(privateKeyStart, 'g'), (match) => {
-    if (match.index < keyEnd) return;
-    const bodyStart = match.index + match[0].length;
-    const endMarker = match[0].replace('-----BEGIN ', '-----END ');
-    const end = input.indexOf(endMarker, bodyStart);
-    const nested = input.indexOf('-----BEGIN ', bodyStart);
-    keyEnd = end >= 0 && (nested < 0 || nested > end) ? end + endMarker.length : input.length;
-    addRedactionSpan(spans, match.index, keyEnd, hidden);
-  });
-  whole(bearerToken);
-  redactionMatches(
-    input,
-    basicToken,
-    (match) => {
-      if (validBasic(match[1]))
-        addRedactionSpan(spans, match.index, match.index + match[0].length, hidden);
-    },
-    true,
-  );
-  whole(privateHeader);
-  whole(new RegExp(tokenShapes, 'g'));
-  suffix(privateRoute);
-  suffix(privateQuery);
-  suffix(privateUserInfo, 1);
-  for (const span of secretAssignmentSpans(input))
-    addRedactionSpan(spans, span.start, span.end, span.replacement);
-  whole(base64Data, '[binary omitted]');
-  return spans;
-}
-
-export function redactSecretText(value: string): string {
-  return renderRedactionSpans(value, secretTextSpans(value));
-}
 
 function secretText(secrets: string[], minimumSecretLength = 8) {
   const values = [

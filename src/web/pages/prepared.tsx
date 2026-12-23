@@ -1,5 +1,5 @@
 import type { ProactiveIssue } from '../../shared/proactivity';
-import { Button, Loading, Notice } from '../components/ui';
+import { Button, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { navigate } from '../lib/navigation';
 import { safeMessageLink } from '../lib/message-links';
@@ -16,7 +16,7 @@ export function PreparedWork({ id }: { id: string }) {
       </Button>
       {error ? (
         <>
-          <Notice>This prepared work is unavailable.</Notice>
+          <Notice>Could not load this prepared work. {error}</Notice>
           <Button variant="outline" onClick={() => void refresh()}>
             Try again
           </Button>

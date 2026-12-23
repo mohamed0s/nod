@@ -1,3 +1,54 @@
+.composer-editor {
+  min-height: 40px;
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 0 4px 8px;
+  outline: none;
+  color: var(--color-text);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  cursor: text;
+}
+
+.composer-editor p {
+  margin-bottom: 8px;
+}
+
+.composer-editor :is(p, h1, h2, h3) {
+  text-wrap-style: stable;
+}
+
+.composer-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--color-text-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.composer-editor ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.composer-editor li[data-type='taskItem'] {
+  display: flex;
+  gap: 8px;
+}
+
+.composer-editor li[data-type='taskItem'] > label {
+  flex: none;
+}
+
+.composer-editor li[data-type='taskItem'] > div {
+  flex: 1;
+}
+
+.composer-editor .selectedCell {
+  background: var(--accent-soft);
+}
+
 .composer-attachments {
   gap: 6px;
   padding: 0 4px 12px;
@@ -14,8 +65,8 @@
   overflow: hidden;
   border: 1px solid transparent;
   border-radius: var(--control-radius);
-  background: var(--surface-subtle);
-  color: var(--foreground);
+  background: var(--color-bg-subtle);
+  color: var(--color-text);
 }
 
 .composer-file:hover,
@@ -43,7 +94,7 @@
 
 .composer-file-open > svg {
   flex: none;
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
 }
 
 .composer-file-name {
@@ -59,7 +110,7 @@
 .composer-file-status {
   flex: none;
   margin-left: 2px;
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
@@ -79,7 +130,7 @@
   border: 0;
   border-radius: var(--control-radius);
   background: none;
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
 }
 
 .composer-file-remove {
@@ -92,8 +143,8 @@
 }
 
 .composer-file-remove:hover {
-  background: var(--surface-inset);
-  color: var(--foreground);
+  background: var(--color-bg-strong);
+  color: var(--color-text);
 }
 
 .composer-file-retry {
@@ -123,11 +174,11 @@
   left: 0;
   height: 2px;
   overflow: hidden;
-  background: var(--surface-inset);
+  background: var(--color-bg-strong);
   pointer-events: none;
 }
 
-.composer-file-progress > span {
+.composer-file-progress-bar {
   display: block;
   width: 35%;
   height: 100%;
@@ -135,7 +186,7 @@
   animation: composer-file-upload 1.4s ease-in-out infinite;
 }
 
-.composer-file-progress.is-queued > span {
+.composer-file-progress.is-queued > .composer-file-progress-bar {
   width: 100%;
   opacity: 0.25;
   animation: none;
@@ -157,9 +208,46 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-file-progress > span {
+  .composer-file-progress-bar {
     width: 100%;
     opacity: 0.5;
     animation: none;
   }
+}
+.composer-reply {
+  padding: 8px 8px 8px;
+  gap: 8px;
+}
+.record-button {
+  color: var(--color-text-tertiary);
+}
+.stop-slot {
+  display: inline-flex;
+  width: var(--chat-action-size);
+  min-width: var(--chat-action-size);
+  height: var(--chat-action-size);
+}
+.record-button {
+  position: relative;
+  touch-action: none;
+}
+.record-button.is-recording {
+  color: var(--accent);
+}
+.record-button.has-error {
+  color: var(--destructive);
+}
+.record-button-progress {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+.record-button-progress-track {
+  stroke: var(--color-border-secondary);
 }

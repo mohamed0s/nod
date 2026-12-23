@@ -37,20 +37,34 @@ export function createContextOutput(workspace: WorkspaceSession, ownerHeader?: s
     content: Array<TextContent | ImageContent>,
     previewCharacters: number,
     signal?: AbortSignal,
+    folder: 'outputs' | 'recovery' = 'outputs',
   ) => {
     signal?.throwIfAborted();
     const text = content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
     const key = createHash('sha256').update(JSON.stringify(content)).digest('hex');
-    let file = files.get(key);
+    const cacheKey = `${folder}:${key}`;
+    const tail = Math.floor(previewCharacters / 2);
+    const preview =
+      text.length > previewCharacters ? text.slice(0, previewCharacters - tail) : text;
+    const ending = tail && text.length > previewCharacters ? { tail: text.slice(-tail) } : {};
+    if (!files.has(cacheKey) && workspace.available?.() === false)
+      return JSON.stringify({
+        characters: text.length,
+        preview,
+        ...ending,
+        message:
+          'Nod’s workspace is unavailable right now, so only this preview of the full content is kept.',
+      });
+    let file = files.get(cacheKey);
     if (!file) {
-      const directory = `${workspace.path}/.nod/outputs`;
+      const directory = `${workspace.path}/.nod/${folder}`;
       const { exitCode } = await workspace.exec(
         `mkdir -p -- '${directory.replaceAll("'", "'\\''")}'`,
         { signal },
       );
       if (exitCode)
         throw new Error(`Could not create the context output folder (exit ${exitCode}).`);
-      const stem = `.nod/outputs/${key}`;
+      const stem = `.nod/${folder}/${key}`;
       file = `${stem}.txt`;
       if (content.some((part) => part.type === 'image')) {
         const saved = [];
@@ -79,31 +93,33 @@ export function createContextOutput(workspace: WorkspaceSession, ownerHeader?: s
         );
       } else
         await writeWorkspaceFile(workspace, `${workspace.path}/${file}`, Buffer.from(text), signal);
-      files.set(key, file);
+      files.set(cacheKey, file);
     }
-    const tail = Math.floor(previewCharacters / 2);
     return JSON.stringify({
       workspaceFile: file,
       characters: text.length,
-      preview: text.length > previewCharacters ? text.slice(0, previewCharacters - tail) : text,
-      ...(tail && text.length > previewCharacters ? { tail: text.slice(-tail) } : {}),
+      preview,
+      ...ending,
     });
   };
   return {
     save,
-    async bound(
-      message: Parameters<typeof estimateTokens>[0],
-      limit: number,
+    async shrink(
+      message: Extract<Parameters<typeof estimateTokens>[0], { content: unknown }>,
+      size: number,
       signal?: AbortSignal,
     ) {
-      if (message.role === 'system' || !('content' in message) || estimateTokens(message) <= limit)
-        return message;
       const content =
         typeof message.content === 'string'
           ? [{ type: 'text' as const, text: message.content }]
           : message.content.filter((part) => part.type === 'text' || part.type === 'image');
       if (!content.length) return message;
-      const pointer = await save(content, 1000, signal);
+      const pointer = await save(
+        content,
+        1000,
+        signal,
+        message.role === 'toolResult' ? 'outputs' : 'recovery',
+      );
       const text =
         message.role === 'toolResult' && !message.isError
           ? toolOutputReference(message.toolName, content, pointer)
@@ -120,7 +136,7 @@ export function createContextOutput(workspace: WorkspaceSession, ownerHeader?: s
               content: [...message.content.filter((part) => part.type !== 'text'), ...replacement],
             }
           : { ...message, content: replacement };
-      return estimateTokens(next) < estimateTokens(message) ? next : message;
+      return estimateTokens(next) < size ? next : message;
     },
   };
 }

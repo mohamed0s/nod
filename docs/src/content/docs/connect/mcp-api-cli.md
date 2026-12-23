@@ -19,7 +19,7 @@ If you ask Nod in chat, it sends a link to a private setup page in Nod, and you 
 
 If sign-in is cancelled or fails, select **Try again** in the connection dialog. Select **Start again** if you closed the sign-in window. Finish in the newest window, then dismiss the confirmed connection with **Done**.
 
-Nod can use every tool these servers offer, so it can read and change pages, issues, projects and files. Each change goes through the same [trust check](/trust/approvals/) as any app action. If Nod can't refresh a sign-in because it expired or was revoked, **Apps** shows **Sign-in required** with **Reconnect** from then on.
+Nod can use every tool these servers offer, so it can read and change pages, issues, projects and files. Each change goes through the same [trust check](/trust/approvals/) as any app action. Nod renews sign-ins on its own when the service allows it. When Nod is offline, or the service is down or busy, the connection stays and Nod tries again the next time it's used. **Apps** shows **Sign-in required** with **Reconnect** when a sign-in can't be renewed or the service refuses it, for example because it was revoked.
 
 ## n8n
 
@@ -38,6 +38,20 @@ Nod loads n8n's tools only when a task needs them and follows n8n's own guide fo
 Search **Apps** by service name. If it isn’t listed, select **Ask Nod** on the **Connect another tool** card for help setting it up.
 
 To connect an MCP server yourself, open **Apps** and select **Connect MCP**. Enter a name of up to 80 characters, such as `Work email (n8n)`, and the server URL, then choose browser sign-in, an access token or an API key. Select **Continue** to finish authentication in the private setup dialog. For any MCP server, including the custom apps, the dialog shows the service's reason if sign-in can't start. When the server ends sign-in with an error, the dialog shows that error, with secrets removed. Only a sign-in you decline counts as cancelled. **Connection details** shows any extra setup instructions. Tokens stay outside the chat.
+
+### Register a client for browser sign-in
+
+Leave **Client ID** empty to let Nod register with the service. If the service refuses registration, keep the setup dialog open.
+
+1. In the service, register a public OAuth client that supports PKCE, or ask your administrator to do it.
+2. Copy the exact callback URL from Nod into the service's list of allowed redirects. Keep the same host, port and path.
+3. Enter the public **Client ID** in Nod and select **Continue**. Keep the client secret out of this field and out of chat.
+
+A service that requires a client secret cannot use this method. If it blocks the callback host, ask the administrator which hosts it permits.
+
+Nod uses the discovery address in the server's sign-in challenge when available. On a [self-hosted HTTPS domain](/deploy/self-host/#connect-apps-on-the-server), a service that accepts a client metadata document can read it at `/oauth/client-metadata.json`. The service must be able to reach that address. If it cannot, use a registered client ID.
+
+### Manage a custom server
 
 To rename a server you added with **Connect MCP**, open **Apps**, open **Manage accounts** on the server’s card, and select **Rename**. The new name applies to every account on that card. You can search for it in Apps or ask for it by name in chat.
 

@@ -6,7 +6,7 @@ import {
   LockKeyhole,
   MessageSquareText,
   type IconComponent,
-} from './icons';
+} from '../ui/icons';
 import {
   Button,
   Dialog,
@@ -15,9 +15,10 @@ import {
   DialogDescription,
   DialogTitle,
   DialogTrigger,
-} from './ui';
+} from '../ui/ui';
+import './data-sharing.css';
 
-const detailsUrl = 'https://nod.n8n.io/docs/trust/privacy/';
+export const dataSharingDetailsUrl = 'https://nod.n8n.io/docs/trust/privacy/';
 
 function Item({
   icon: Icon,
@@ -57,10 +58,8 @@ export function DataSharing({
 }) {
   return (
     <Dialog>
-      <DialogTrigger asChild>
-        <button type="button" className={className}>
-          How Nod uses your data
-        </button>
+      <DialogTrigger render={<button type="button" className={className} />}>
+        How Nod uses your data
       </DialogTrigger>
       <DialogContent className="data-sharing">
         <DialogTitle>How Nod uses your data</DialogTitle>
@@ -103,10 +102,11 @@ export function DataSharing({
           </Item>
         </ul>
         <p>
-          When Composio Zero Data Retention is on, it limits covered execution logs. Composio's own
-          sign-in apps need a Composio Enterprise plan for this coverage. Composio still processes
-          calls and keeps metadata. Tool search queries, files and trigger events have separate
-          rules.
+          n8n&apos;s default connection service uses Composio Enterprise with Zero Data Retention
+          enabled, so covered calls—including calls through Composio&apos;s own sign-in apps—stay
+          out of execution logs. Custom connection services follow their operator&apos;s plan and
+          settings. Composio still processes calls and keeps metadata; tool search queries, files
+          and trigger events have separate rules.
         </p>
         <p>
           n8n&apos;s default services store usage data and traces in the EU. Custom trace services
@@ -121,16 +121,15 @@ export function DataSharing({
         </p>
         <p>
           Turning a switch off stops new sends for that setting. A send already in progress can
-          finish. Ask n8n to delete data sent to its services. For a custom trace service, contact
-          its operator.
+          finish. To ask n8n to delete usage data or conversation traces, include your Analytics ID
+          from Settings → Privacy &amp; data (and your email, if used) when you write to
+          privacy@n8n.io. For a custom trace service, contact its operator.
         </p>
         <div className="data-sharing-actions">
-          <a href={detailsUrl} target="_blank" rel="noreferrer">
+          <a href={dataSharingDetailsUrl} target="_blank" rel="noreferrer">
             Full details <ArrowUpRight size={14} aria-hidden="true" />
           </a>
-          <DialogClose asChild>
-            <Button>Got it</Button>
-          </DialogClose>
+          <DialogClose render={<Button />}>Got it</DialogClose>
         </div>
       </DialogContent>
     </Dialog>

@@ -52,7 +52,7 @@ export interface IntegrationAuthorization {
 export interface IntegrationSession {
   id: string;
   authorize(service: IntegrationService, callbackUrl: string): Promise<IntegrationAuthorization>;
-  search(query: string, signal?: AbortSignal): Promise<IntegrationSearch>;
+  search(query: string, signal?: AbortSignal, schemaLimit?: number): Promise<IntegrationSearch>;
   offers?(action: string, signal?: AbortSignal): Promise<boolean>;
   execute(
     action: string,
@@ -254,7 +254,9 @@ export class IntegrationConnectionError extends Error {
           ? 429
           : reason === 'timeout'
             ? 504
-            : 502;
+            : status === 503
+              ? 503
+              : 502;
   }
 }
 export interface IntegrationBackoff {
@@ -262,19 +264,44 @@ export interface IntegrationBackoff {
   status: number;
   code?: IntegrationConnectionError['code'];
 }
-export interface VerificationEmailQuery {
-  recipient: string;
-  senderDomain: string;
-  after: number;
-  before: number;
+export class ScheduledAppReadError extends Error {
+  readonly refused: boolean;
+  readonly outage: boolean;
+  constructor(message: string, refused = true, outage = false) {
+    super(message);
+    this.refused = refused;
+    this.outage = outage;
+  }
 }
-export interface VerificationEmail {
-  id: string;
-  receivedAt: number;
-  sender: string;
-  recipients: string[];
-  authenticatedDomain: string;
-  text: string;
+export function integrationResultSucceeded(action: string, value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true;
+  if (action === 'CONNECTED_HTTP' && 'status' in value)
+    return typeof value.status === 'number' && value.status >= 200 && value.status < 300;
+  if (action === 'CONNECTED_CLI' && 'exitCode' in value) return value.exitCode === 0;
+  if (action === 'SEARCH_TOOLS' && 'status' in value && value.status === 'rejected') return false;
+  return !('isError' in value && value.isError === true);
+}
+export const scheduledReadRetryDelayMinMs = 15_000;
+export const scheduledReadRetryDelayMaxMs = 45_000;
+export function randomScheduledReadRetryDelayMs(random: () => number = Math.random): number {
+  return (
+    scheduledReadRetryDelayMinMs +
+    random() * (scheduledReadRetryDelayMaxMs - scheduledReadRetryDelayMinMs)
+  );
+}
+export async function awaitScheduledReadRetry(delayMs: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, delayMs);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
 }
 export interface SentEmail {
   from: string;
@@ -324,13 +351,14 @@ export interface IntegrationProvider {
     ownerId: string,
     url: string,
     signal?: AbortSignal,
-  ): Promise<{ pairingConfirmed: boolean }>;
+  ): Promise<{ pairingConfirmed: boolean; failed?: true }>;
   createSession(
     ownerId: string,
     accounts: Partial<Record<IntegrationService, string | string[]>>,
     signal?: AbortSignal,
   ): Promise<IntegrationSession>;
   deleteSession(id: string): Promise<void>;
+  supportsReconnect?(service: IntegrationService): boolean;
   reconnectAccount?(
     ownerId: string,
     service: IntegrationService,
@@ -349,11 +377,6 @@ export interface IntegrationProvider {
     authConfigId?: string;
   }>;
   deleteAccount(id: string, ownerId?: string): Promise<void>;
-  verificationEmails?(
-    accountId: string,
-    query: VerificationEmailQuery,
-    signal: AbortSignal,
-  ): Promise<VerificationEmail[] | undefined>;
   sentEmails?(accountId: string, signal: AbortSignal): Promise<SentEmail[]>;
   inboxSnippets?(accountId: string, signal: AbortSignal): Promise<InboxSnippet[]>;
   inboxThreads?(accountId: string, signal: AbortSignal): Promise<InboxThread[]>;

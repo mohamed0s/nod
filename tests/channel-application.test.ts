@@ -10,13 +10,13 @@ import pg from 'pg';
 import { createChannelSettings } from '../src/server/channel-settings.ts';
 import { createChannelSessionStore } from '../src/server/channel-session.ts';
 import { createChatSdkSetupVerifier } from '../src/providers/chat-sdk/settings.ts';
-import { createWhatsAppLinkedTransport } from '../src/providers/chat-sdk/whatsapp.ts';
+import { createWhatsAppLinkedTransport, nodMessageId } from '../src/providers/chat-sdk/whatsapp.ts';
 import type { ApplicationAdapters } from '../src/server/composition.ts';
 import type { MessagingTransport } from '../src/ports/messaging.ts';
 import type { SpeechProvider } from '../src/ports/speech.ts';
 import type { MessagingAttachment } from '../src/ports/messaging.ts';
 import { createLedger } from '../src/server/ledger.ts';
-import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
+import { componentProcess, fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { createPostHogAnalytics } from '../src/providers/posthog/analytics.ts';
 import { posthogConfig } from '../src/shared/analytics.ts';
 import { accessCookie } from '../src/server/access.ts';
@@ -32,6 +32,7 @@ import {
   type createPreferencesStore,
 } from '../src/server/preferences.ts';
 import { speechVoices } from '../src/shared/speech.ts';
+import { previewSkill, skillMessage } from '../src/server/added-skills.ts';
 import { runProcess, serviceEnvironment } from '../src/providers/process.ts';
 
 test('speech settings explicitly refresh account voices and keep other voices usable during a provider outage', async (t) => {
@@ -568,7 +569,7 @@ test(
       await rm(data, { recursive: true, force: true });
     });
     await admin.query('CREATE SCHEMA ' + schema);
-    const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+    const result = await runProcess(process.execPath, componentProcess, {
       timeoutMs: 25_000,
       env: {
         ...serviceEnvironment(),
@@ -660,7 +661,6 @@ test(
           }
           assert.ok(card, 'The queued request did not produce its complete approval after startup.');
           assert.equal(card.status, 'pending');
-          assert.ok(card.text.includes(prompt));
           assert.ok(card.text.includes('Synthetic startup review'));
           assert.equal(calls, 1);
           assert.equal((await query('SELECT count(*)::int AS count FROM schedules')).rows[0].count, 0);
@@ -677,10 +677,128 @@ test(
 );
 
 test(
+  'a schedule run due while channels start goes to the paired channel the owner last used, and a web run is marked for a notice',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 55_000 },
+  async (t) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+    const schema = 'test_channel_route_' + suffix;
+    const bossSchema = 'test_channel_route_boss_' + suffix;
+    const data = await mkdtemp(join(tmpdir(), 'nod-channel-route-'));
+    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    t.after(async () => {
+      await admin.query(
+        `DROP SCHEMA IF EXISTS ${bossSchema} CASCADE; DROP SCHEMA IF EXISTS ${schema} CASCADE`,
+      );
+      await admin.end();
+      await rm(data, { recursive: true, force: true });
+    });
+    await admin.query('CREATE SCHEMA ' + schema);
+    const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+      timeoutMs: 50_000,
+      env: {
+        ...serviceEnvironment(),
+        DOTENV_CONFIG_PATH: '/dev/null',
+        TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
+        NOD_TEST_STARTUP_SCHEMA: schema,
+        NOD_TEST_STARTUP_BOSS: bossSchema,
+        NOD_TEST_STARTUP_ROOT: data,
+      },
+      input: String.raw`
+        import assert from 'node:assert/strict';
+        import { randomUUID } from 'node:crypto';
+        import { setTimeout as delay } from 'node:timers/promises';
+        const repo = process.cwd();
+        const url = new URL(process.env.TEST_DATABASE_URL);
+        url.searchParams.set('options', '-c search_path=' + process.env.NOD_TEST_STARTUP_SCHEMA);
+        process.env.DATABASE_URL = url.href;
+        process.env.PGBOSS_SCHEMA = process.env.NOD_TEST_STARTUP_BOSS;
+        process.env.NOD_DATA_ROOT = process.env.NOD_TEST_STARTUP_ROOT;
+        globalThis.fetch = async () => { throw new Error('This check must not call an outside service.'); };
+        const { createApplication } = await import(repo + '/src/server/composition.ts');
+        const { pool, initializeDatabase } = await import(repo + '/src/server/db.ts');
+        const { ownerId } = await import(repo + '/src/server/config.ts');
+        const thread = await import(repo + '/src/server/thread.ts');
+        const { createSchedules } = await import(repo + '/src/server/schedules.ts');
+        const { fakeComputer, fakeWorkspace } = await import(repo + '/tests/runtime-fixtures.ts');
+        const { createIntegrationFixture } = await import(repo + '/scripts/e2e-fixtures.ts');
+        const { createChatSdkTransport } = await import(repo + '/src/providers/chat-sdk/index.ts');
+        const { createChatSdkSetupVerifier } = await import(repo + '/src/providers/chat-sdk/settings.ts');
+        await initializeDatabase();
+        await thread.initializeThreads();
+        await createSchedules({ pool, ownerId, scheduler: { createQueue: async () => {} }, enqueueTurn: async () => { throw new Error('unused'); }, refresh() {} }).initialize({ workers: false });
+        await pool.query('CREATE TABLE channel_inbox (source_id text PRIMARY KEY, provider text NOT NULL, account_id text NOT NULL, sender_id text NOT NULL, thread_id text NOT NULL, text text NOT NULL, received_at timestamptz NOT NULL, turn_id uuid REFERENCES turns(id), state text NOT NULL DEFAULT \'pending\', created_at timestamptz NOT NULL DEFAULT now(), message_id uuid, owner_id text NOT NULL, channel text)');
+        await pool.query("INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,state,owner_id,channel) VALUES('channel:telegram:987:1','telegram','987','123456','synthetic-chat','Synthetic request',now(),'submitted',$1,'telegram:synthetic-paired')", [ownerId]);
+        await pool.query("INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,enabled,kind,run_at,next_run_at,authority) VALUES($1,$2,'Synthetic startup brief','Send the synthetic brief.','0 8 * * *','UTC',true,'once',now(),now(),$3)", [randomUUID(), ownerId, JSON.stringify({ messages: [{ text: 'Send me the synthetic brief.' }] })]);
+        let release;
+        let entered;
+        const held = new Promise(resolve => { release = resolve; });
+        const initializing = new Promise(resolve => { entered = resolve; });
+        const query = pool.query.bind(pool);
+        pool.query = async (...args) => {
+          if (typeof args[0] === 'string' && args[0].startsWith('CREATE TABLE IF NOT EXISTS channel_settings(')) {
+            await query('INSERT INTO account_settings(owner_id,onboarding_completed,usage_data,traces) VALUES($1,true,false,false) ON CONFLICT(owner_id) DO UPDATE SET onboarding_completed=true', [ownerId]);
+            entered();
+            await held;
+          }
+          return query(...args);
+        };
+        const curator = { id: 'fixture', configured: true, curate: async () => ({ run: false }) };
+        const transport = createChatSdkTransport(pool, { TELEGRAM_ENABLED: 'true', TELEGRAM_BOT_TOKEN: '987:fixture-not-live', TELEGRAM_ALLOWED_USER_ID: '123456', TELEGRAM_WEBHOOK_SECRET_TOKEN: 'fixture-webhook-secret-32-characters' });
+        let application;
+        const opening = createApplication({
+          agent: { open: async (options) => ({ resumed: false, abort() {}, dispose() {}, prompt: async () => { options.onEvent({ type: 'final', text: 'NO_REPLY' }); } }), dispose() {} },
+          computer: fakeComputer(), workspace: fakeWorkspace(),
+          integrations: createIntegrationFixture('http://localhost:4320').provider,
+          memoryCurator: { id: 'fixture', configured: false, curate: async () => undefined },
+          onboardingCurator: curator, trustCurator: curator, trustModel: 'llm',
+          speech: { id: 'fixture', configured: false, synthesize: async () => { throw new Error('Synthetic speech is unused.'); } },
+          keyStore: { id: 'fixture', configured: true, getKey: async () => Buffer.alloc(32, 7) },
+          model: { provider: 'fixture', name: 'fixture', configured: true },
+          messagingSetup: { verifier: createChatSdkSetupVerifier(), create: () => transport },
+        }, { heartbeat: false });
+        const scheduled = () => query("SELECT channel FROM turns WHERE source='schedule'");
+        try {
+          await initializing;
+          await delay(4000);
+          assert.deepEqual((await scheduled()).rows, [], 'A schedule run chose its channel before channels were ready.');
+          release();
+          application = await opening;
+          let rows = [];
+          for (let attempt = 0; attempt < 1250 && !rows.length; attempt++) {
+            rows = (await scheduled()).rows;
+            if (!rows.length) await delay(20);
+          }
+          assert.deepEqual(rows, [{ channel: 'telegram:synthetic-paired' }]);
+          await query("UPDATE channel_inbox SET sender_id='999999'");
+          const webId = randomUUID();
+          await query("INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,enabled) VALUES($1,$2,'Synthetic web brief','Send the synthetic brief.','0 8 * * *','UTC',false)", [webId, ownerId]);
+          const { accessCookie, accessKey } = await import(repo + '/src/server/access.ts');
+          const { dataRoot, port } = await import(repo + '/src/server/config.ts');
+          const started = await application.app.inject({
+            method: 'POST',
+            url: '/api/schedules/' + webId + '/run',
+            headers: { host: 'localhost:' + port, origin: 'http://localhost:' + port, cookie: accessCookie(port) + '=' + (await accessKey(dataRoot)) },
+            payload: { requestId: randomUUID(), expectedRevision: 0 },
+          });
+          assert.equal(started.statusCode, 200, started.body);
+          assert.deepEqual((await query('SELECT t.channel,r.delivery_noticed FROM schedule_runs r JOIN turns t ON t.id=r.turn_id WHERE r.schedule_id=$1', [webId])).rows, [{ channel: 'web', delivery_noticed: false }]);
+        } finally {
+          release();
+          application ??= await opening;
+          await application.app.close();
+          await pool.end();
+        }
+      `,
+    });
+    assert.equal(result.exitCode, 0, result.stdout + result.stderr);
+  },
+);
+
+test(
   'saved voice changes reach the next explicit and automatic audio delivery',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
   async () => {
-    const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+    const result = await runProcess(process.execPath, componentProcess, {
       timeoutMs: 25_000,
       env: { ...serviceEnvironment(), TEST_DATABASE_URL: process.env.TEST_DATABASE_URL },
       input: String.raw`
@@ -731,7 +849,9 @@ test(
         try {
           application = await createApplication({
             agent: { open: async (options) => ({ resumed: false, abort() {}, dispose() {}, prompt: async (text) => {
-              const request = JSON.parse(text.split('Request data (JSON):\n')[1].split('\n')[0]).currentInstruction;
+              const line = text.split('Request data (JSON):\n')[1]?.split('\n')[0];
+              if (!line) { options.onEvent({ type: 'final', text: 'NO_REPLY' }); return; }
+              const request = JSON.parse(line).currentInstruction;
               if (request === 'held') { entered(); await gate; }
               const name = request === 'automatic' ? 'send_message' : 'create_audio';
               const tool = options.tools.find(tool => tool.name === name);
@@ -1016,7 +1136,7 @@ test(
           /action review model is unavailable/i,
         );
         assert.equal(checks.length, 1);
-        assert.ok(checks.every((request) => request.model === 'gpt-6.1-sol'));
+        assert.ok(checks.every((request) => request.model === 'gpt-6.2-sol'));
         assert.deepEqual(
           checks.map((request) => request.reasoning?.effort),
           ['medium'],
@@ -1238,7 +1358,7 @@ test(
     const approvalMessages = new Map<string, string>();
     const acknowledgements: string[] = [];
     const whatsapp = new EventEmitter();
-    const whatsappReplies: { jid: string; text: string }[] = [];
+    const whatsappReplies: { jid: string; text: string; id: string }[] = [];
     const allowedNumber = '12025550101';
     let incomingFile: MessagingAttachment | undefined;
     let voiceCalls = 0;
@@ -1361,7 +1481,8 @@ test(
                     content: { text?: string },
                     { messageId }: { messageId: string },
                   ) => {
-                    if (content.text) whatsappReplies.push({ jid, text: content.text });
+                    if (content.text)
+                      whatsappReplies.push({ jid, text: content.text, id: messageId });
                     return { key: { id: messageId } };
                   },
                 }) as unknown as ReturnType<Factory>,
@@ -1777,11 +1898,19 @@ test(
           ])
         ).rows[0];
         const proposals = [];
-        for (const draft of ['first', 'second']) {
+        for (const draft of ['first', 'second', 'expired', 'skill']) {
           const turnId = randomUUID();
           const messageId = randomUUID();
           const approvalId = randomUUID();
-          const question = `Apply the ${draft} synthetic change?`;
+          const question =
+            draft === 'skill'
+              ? skillMessage(
+                  previewSkill(
+                    '---\nname: local-docs\ndescription: Use when checking local docs.\n---\n- Open http://localhost:4321/docs/ and check /browser.',
+                    'Pasted in chat',
+                  ),
+                )
+              : `Apply the ${draft} synthetic change?`;
           await pool.query(
             `WITH proposal_turn AS (
                INSERT INTO turns(id,owner_id,thread_id,parent_turn_id,source,prompt,status,waiting_reason,background,channel,channel_source_id)
@@ -1793,7 +1922,7 @@ test(
                RETURNING id,owner_id,thread_id,turn_id
              )
              INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,source_message_id,confirmation_message_id)
-             SELECT $7,owner_id,thread_id,turn_id,'NOD_notification_preferences_update',$8,$9,id FROM confirmation`,
+             SELECT $7,owner_id,thread_id,turn_id,$10,$8,$9,id FROM confirmation`,
             [
               turnId,
               `Review the ${draft} change`,
@@ -1804,13 +1933,14 @@ test(
               approvalId,
               { notificationRule: draft },
               request.message_id,
+              draft === 'skill' ? 'NOD_skill_add' : 'NOD_notification_preferences_update',
             ],
           );
           proposals.push({ approvalId, messageId, question });
         }
         await application.channels!.drain();
 
-        const [first, second] = proposals;
+        const [first, second, expired, skill] = proposals;
         const firstProviderId = approvalMessages.get(first.question);
         const secondProviderId = approvalMessages.get(second.question);
         assert.ok(firstProviderId);
@@ -1858,7 +1988,32 @@ test(
             exact_resume: true,
           },
         ]);
-        assert.deepEqual(acknowledgements, ['recorded', 'unavailable', 'recorded', 'unavailable']);
+        assert.deepEqual(acknowledgements, ['recorded', 'answered', 'recorded', 'answered']);
+
+        const expiredProviderId = approvalMessages.get(expired.question)!;
+        await pool.query(
+          "UPDATE turns SET status='cancelled' FROM approvals a WHERE a.id=$1 AND turns.id=a.turn_id",
+          [expired.approvalId],
+        );
+        await tap(expiredProviderId, true);
+        await tap(expiredProviderId, false);
+        assert.deepEqual(acknowledgements.slice(4), ['expired', 'expired']);
+        assert.deepEqual(
+          (
+            await pool.query(
+              `SELECT a.status,EXISTS (SELECT 1 FROM turns r WHERE r.parent_turn_id=a.turn_id AND r.source='resume') AS resumed
+               FROM approvals a WHERE a.id=$1`,
+              [expired.approvalId],
+            )
+          ).rows,
+          [{ status: 'pending', resumed: false }],
+        );
+        await tap(approvalMessages.get(skill.question)!, true);
+        assert.notEqual(
+          (await pool.query('SELECT status FROM approvals WHERE id=$1', [skill.approvalId])).rows[0]
+            .status,
+          'pending',
+        );
       });
       const disabled = await application.app.inject({
         method: 'DELETE',
@@ -1868,7 +2023,7 @@ test(
       assert.equal(disabled.statusCode, 200);
       assert.deepEqual(applied.at(-1), { TELEGRAM_ENABLED: 'false' });
       assert.equal((await send(3, 'New task')).statusCode, 404);
-      await t.test('WhatsApp links another phone by its code and replies to it', async () => {
+      await t.test('WhatsApp handles a pairing code and first request in one batch', async () => {
         const linked = await application.app.inject({
           method: 'PUT',
           url: '/api/channel-settings/whatsapp',
@@ -1894,20 +2049,23 @@ test(
         assert.equal(phone.statusCode, 200, phone.body);
         const code = new URL(phone.json().pairingUrl).searchParams.get('text')!;
         const lid = '77777777@lid';
-        const upsert = (id: string, text: string) =>
-          whatsapp.emit('messages.upsert', {
-            type: 'notify',
-            messages: [
-              {
-                key: { id, remoteJid: lid, fromMe: false, addressingMode: 'lid' },
-                messageTimestamp: Math.floor(Date.now() / 1000),
-                message: { conversation: text },
-              },
-            ],
-          });
+        const envelope = (id: string, text: string) => ({
+          key: { id, remoteJid: lid, fromMe: false, addressingMode: 'lid' },
+          messageTimestamp: Math.floor(Date.now() / 1000),
+          message: { conversation: text },
+        });
+        const text = 'A request from WhatsApp';
+        const wrongCode = (code[0] === 'A' ? 'B' : 'A') + code.slice(1);
         const appliedBefore = applied.length;
-        upsert('before-code', 'A request before linking');
-        upsert('code', code);
+        whatsapp.emit('messages.upsert', {
+          type: 'notify',
+          messages: [
+            envelope('wrong-code', wrongCode),
+            envelope('before-code', 'A request before linking'),
+            envelope('code', code),
+            envelope('private-request', text),
+          ],
+        });
         await channels.drain();
         await waitFor(
           async () =>
@@ -1917,16 +2075,15 @@ test(
               ?.pairedUser !== undefined,
         );
         assert.equal(applied.length, appliedBefore);
-        const text = 'A request from WhatsApp';
-        upsert('private-request', text);
-        await channels.drain();
         const history = await application.app.inject({ url: '/api/messages', headers });
         assert.equal(history.statusCode, 200);
         const messages: { role: string; text: string; id: string }[] = history.json().messages;
         const message = messages.find((item) => item.role === 'user' && item.text === text);
         assert.ok(message);
         assert.equal(
-          messages.some((item) => item.text.includes('before linking') || item.text.includes(code)),
+          messages.some((item) =>
+            [wrongCode, code, 'before linking'].some((value) => item.text.includes(value)),
+          ),
           false,
         );
         const reply = 'A reply from Nod';
@@ -1936,11 +2093,39 @@ test(
           [randomUUID(), reply, message.id],
         );
         await channels.drain();
+        const replied = whatsappReplies.filter((item) => item.text === reply);
         assert.deepEqual(
-          whatsappReplies.filter((item) => item.text === reply),
-          [{ jid: lid, text: reply }],
+          replied.map((item) => item.jid),
+          [lid],
         );
         assert.ok(whatsappReplies.every((item) => item.jid === lid));
+        const sentBeforeRelink = nodMessageId();
+        await pool.query(
+          `UPDATE channel_outbox SET provider_message_ids=provider_message_ids||$2::text
+           WHERE $1=ANY(provider_message_ids)`,
+          [replied[0].id, sentBeforeRelink],
+        );
+        const quoting = (id: string, stanzaId: string) => ({
+          ...envelope(id, ''),
+          message: { extendedTextMessage: { text: id, contextInfo: { stanzaId } } },
+        });
+        whatsapp.emit('messages.upsert', {
+          type: 'notify',
+          messages: [
+            quoting('quotes-other-nod', nodMessageId()),
+            quoting('quotes-earlier-reply', sentBeforeRelink),
+            quoting('quotes-reply', replied[0].id),
+          ],
+        });
+        await channels.drain();
+        const quotes = async () =>
+          (
+            await pool.query(
+              "SELECT text FROM channel_inbox WHERE text LIKE 'quotes-%' ORDER BY created_at",
+            )
+          ).rows.map((row) => row.text);
+        await waitFor(async () => (await quotes()).includes('quotes-reply'));
+        assert.deepEqual(await quotes(), ['quotes-earlier-reply', 'quotes-reply']);
       });
     } finally {
       try {

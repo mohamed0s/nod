@@ -2,7 +2,7 @@ import type { Composio } from '@composio/core';
 import { z } from 'zod';
 import type { JobMailMessage, JobMailReader } from '../../ports/job-mail.ts';
 import { gmail } from './sent-email.ts';
-import { mailbox, messageSchema, messageText, withoutComments } from './verification-email.ts';
+import { mailbox, messageSchema, messageText, withoutComments } from './gmail-message.ts';
 
 type Client = Pick<Composio['tools'], 'proxyExecute'>;
 type Message = z.infer<typeof messageSchema>;

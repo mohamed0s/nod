@@ -1,4 +1,5 @@
-import { createContext, Fragment, useContext, useState, type ReactNode } from 'react';
+import { Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
+import { appPagePath, appPages } from '../../shared/app-links';
 import {
   compareColumn,
   draftSendLabel,
@@ -7,22 +8,14 @@ import {
   mapTileSize,
   type Presentation,
 } from '../../shared/presentation';
-import { AlertCircle, Check, ChevronDown, ExternalLink, LockKeyhole, Send } from './icons';
+import { copyContent } from '../lib/clipboard';
+import { CardPickContext, type CardPick } from './card-pick-context';
+import { AlertCircle, Check, ChevronDown, Copy, ExternalLink, PenLine, Send } from '../ui/icons';
+import './presentation-places.css';
+import './presentation-cards.css';
+import './action-card.css';
 
-export interface CardPick {
-  chosen: number[];
-  written: string;
-  multiple?: boolean;
-  disabled: boolean;
-  sent: boolean;
-  closed?: boolean;
-  label?: string;
-  choose(index: number): void;
-  write(text: string): void;
-  send(fallback?: string): void;
-}
-
-export const CardPickContext = createContext<CardPick | null>(null);
+export { CardPickContext, type CardPick };
 
 const hostLabel = (link: string) => new URL(link).hostname.replace(/^www\./, '');
 
@@ -33,7 +26,7 @@ export function pickLinks(visual: Presentation) {
 }
 
 export function CardPickSend({
-  placeholder = 'Something else',
+  placeholder = 'Type your own answer',
   action,
   links,
   children,
@@ -59,16 +52,6 @@ export function CardPickSend({
         <ExternalLink size={14} aria-hidden="true" />
       </a>
     ));
-  if (pick?.closed)
-    return (
-      <div className="card-band card-pick-send" data-closed>
-        <p className="card-pick-closed">
-          <LockKeyhole size={13} aria-hidden="true" />
-          Read only · this choice has closed
-        </p>
-        {extra}
-      </div>
-    );
   const open = pick && !pick.sent;
   if (!open && !extra) return null;
   const written = pick?.written.trim() ?? '';
@@ -76,10 +59,21 @@ export function CardPickSend({
   const send = () => {
     if (!idle) pick.send(written || pick.chosen.length ? undefined : action?.label);
   };
+  const skip = () => {
+    if (open && !pick.disabled) pick.skip();
+  };
+  const selectedCount = pick?.chosen.length ?? 0;
   return (
     <div className="card-band card-pick-send">
       {open && (
-        <>
+        <div className="card-pick-input">
+          <span
+            className="choice-card-badge"
+            data-on={written ? true : undefined}
+            aria-hidden="true"
+          >
+            <PenLine size={14} />
+          </span>
           <input
             className="card-pick-write"
             value={pick.written}
@@ -94,28 +88,45 @@ export function CardPickSend({
               send();
             }}
           />
-          <button
-            type="button"
-            className="choice-card-done"
-            aria-disabled={idle || undefined}
-            onClick={send}
-          >
-            {written || pick.multiple ? (
-              'Send'
-            ) : action ? (
-              <>
-                {action.icon}
-                {action.label}
-              </>
-            ) : pick.label ? (
-              `Choose ${pick.label}`
-            ) : (
-              'Choose one'
-            )}
-          </button>
-        </>
+        </div>
       )}
-      {extra}
+      <div className="card-pick-footer">
+        {extra}
+        {open && pick.multiple && (
+          <p className="card-pick-hint" aria-live="polite">
+            {selectedCount ? `${selectedCount} selected` : 'Pick one or more'}
+          </p>
+        )}
+        {open && (
+          <div className="card-pick-actions">
+            <button
+              type="button"
+              className="choice-card-skip"
+              aria-disabled={pick.disabled || undefined}
+              onClick={skip}
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              className="choice-card-done"
+              aria-disabled={idle || undefined}
+              onClick={send}
+            >
+              {action && !written && !pick.multiple && !pick.chosen.length ? (
+                <>
+                  {action.icon}
+                  {action.label}
+                </>
+              ) : pick.multiple && selectedCount > 0 ? (
+                `Send (${selectedCount})`
+              ) : (
+                'Send'
+              )}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -192,22 +203,41 @@ function Choosable({
   );
 }
 
+function monogramLabel(text?: string) {
+  const words = (text ?? '')
+    .trim()
+    .split(/[\s/&_-]+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word));
+  if (!words.length) return '';
+  if (words.length === 1) return Array.from(words[0]!)[0]?.toUpperCase() ?? '';
+  const first = Array.from(words[0]!)[0] ?? '';
+  const second = Array.from(words[1]!)[0] ?? '';
+  return `${first}${second}`.toUpperCase();
+}
+
 function Picture({
   item,
   className,
   keepSpace,
   logo,
+  fallbackText,
 }: {
   item: { image?: Item['image'] };
   className: string;
   keepSpace?: boolean;
   logo?: boolean;
+  fallbackText?: string;
 }) {
   const [failed, setFailed] = useState(false);
-  if (!item.image || typeof item.image !== 'object' || failed)
-    return keepSpace ? (
-      <span className={className} data-logo={logo || undefined} aria-hidden="true" />
-    ) : null;
+  if (!item.image || typeof item.image !== 'object' || failed) {
+    if (!keepSpace) return null;
+    const label = logo ? '' : monogramLabel(fallbackText);
+    return (
+      <span className={className} data-logo={logo || undefined} data-empty="" aria-hidden="true">
+        {label || null}
+      </span>
+    );
+  }
   return (
     <img
       className={className}
@@ -236,8 +266,7 @@ function Tiles({ visual }: { visual: Visual<'items'> }) {
       )}
       <ul
         className="card-tiles"
-        data-settled={pick?.sent || undefined}
-        data-closed={pick?.closed || undefined}
+        data-settled={(pick?.sent && pick.chosen.length > 0) || undefined}
         data-count={visual.items.length % 3 === 0 || visual.items.length === 5 ? 3 : 2}
         data-pictured={gallery || undefined}
       >
@@ -245,12 +274,21 @@ function Tiles({ visual }: { visual: Visual<'items'> }) {
           const link = itemLink(item);
           const body = (
             <>
-              <Picture item={item} className="card-tile-image" keepSpace={gallery} />
+              <Picture
+                item={item}
+                className="card-tile-image"
+                keepSpace={gallery}
+                fallbackText={item.title}
+              />
               <span className="card-tile-top">
                 {(visual.ranked || located) && <span className="card-rank">{index + 1}</span>}
                 {item.badge && <span className="card-badge">{item.badge}</span>}
                 {pick && (
-                  <span className="card-radio" data-on={pick.chosen.includes(index) || undefined}>
+                  <span
+                    className="card-radio"
+                    data-multiple={pick.multiple || undefined}
+                    data-on={pick.chosen.includes(index) || undefined}
+                  >
                     {pick.chosen.includes(index) && <Check size={12} aria-hidden="true" />}
                   </span>
                 )}
@@ -300,35 +338,30 @@ function Tiles({ visual }: { visual: Visual<'items'> }) {
   );
 }
 
-export function Items({ visual }: { visual: Visual<'items'> }) {
+export function Items({
+  visual,
+  preferList = false,
+}: {
+  visual: Visual<'items'>;
+  preferList?: boolean;
+}) {
+  const pick = useContext(CardPickContext);
   const count = visual.items.length;
-  const simple = visual.items.every(
-    (item) =>
-      item.value &&
-      !item.status &&
-      !item.route &&
-      !item.location &&
-      !item.warning &&
-      (item.detail?.length ?? 0) <= 160 &&
-      !item.facts?.length &&
-      !item.journeys,
-  );
   const gallery =
     visual.items.filter(pictured).length >= Math.max(2, count - 1) &&
     visual.items.every(
       (item) => !item.status && !item.route && !item.facts?.length && !item.journeys,
     );
-  if (
-    visual.layout !== 'list' &&
-    count > 1 &&
-    (visual.layout === 'tiles'
-      ? count <= 6 &&
-        visual.items.every(
-          (item) =>
-            !item.status && !item.route && !item.warning && !item.facts?.length && !item.journeys,
-        )
-      : (count <= 4 && simple) || (count <= 6 && gallery))
-  )
+  const explicitTiles =
+    visual.layout === 'tiles' &&
+    !preferList &&
+    !pick &&
+    count <= 6 &&
+    visual.items.every(
+      (item) =>
+        !item.status && !item.route && !item.warning && !item.facts?.length && !item.journeys,
+    );
+  if (visual.layout !== 'list' && count > 1 && (explicitTiles || (count <= 6 && gallery)))
     return <Tiles visual={visual} />;
   return <List visual={visual} />;
 }
@@ -343,6 +376,7 @@ function List({ visual }: { visual: Visual<'items'> }) {
   const gutter = pick ? 'choice' : dots ? 'dot' : pinned || visual.ranked ? 'index' : undefined;
   const usualDate = mostCommon(visual.items.map((item) => item.route?.from.note));
   const hasImages = visual.items.some(pictured);
+  const hasLogos = visual.items.some((item) => item.route && pictured(item));
   return (
     <div className="card-band">
       {visual.label && <p className="card-label">{visual.label}</p>}
@@ -353,8 +387,7 @@ function List({ visual }: { visual: Visual<'items'> }) {
         className="card-items"
         data-gutter={gutter}
         data-pictured={hasImages || undefined}
-        data-settled={pick?.sent || undefined}
-        data-closed={pick?.closed || undefined}
+        data-settled={(pick?.sent && pick.chosen.length > 0) || undefined}
       >
         {visual.items.map((item, index) => {
           const expandable = Boolean(item.detail || item.facts || item.journeys);
@@ -363,7 +396,11 @@ function List({ visual }: { visual: Visual<'items'> }) {
           const row = (
             <>
               {gutter === 'choice' && (
-                <span className="card-radio" data-on={chosen || undefined}>
+                <span
+                  className="card-radio"
+                  data-multiple={pick?.multiple || undefined}
+                  data-on={chosen || undefined}
+                >
                   {chosen && <Check size={12} aria-hidden="true" />}
                 </span>
               )}
@@ -371,12 +408,9 @@ function List({ visual }: { visual: Visual<'items'> }) {
                 <span className="card-dot" data-tone={item.status?.tone ?? 'none'} />
               )}
               {gutter === 'index' && <span className="card-index">{index + 1}</span>}
-              <Picture
-                item={item}
-                className="card-thumb"
-                keepSpace={hasImages}
-                logo={Boolean(item.route)}
-              />
+              {item.route && (
+                <Picture item={item} className="card-thumb" keepSpace={hasLogos} logo />
+              )}
               <span className="card-main">
                 {item.route ? (
                   <RouteLine item={item} usualDate={usualDate} />
@@ -411,6 +445,7 @@ function List({ visual }: { visual: Visual<'items'> }) {
                   {item.valueSub && <small>{item.valueSub}</small>}
                 </span>
               )}
+              {!item.route && <Picture item={item} className="card-thumb" />}
               {pick ? null : expandable ? (
                 <ChevronDown size={14} className="card-chevron" aria-hidden="true" />
               ) : (
@@ -433,7 +468,7 @@ function List({ visual }: { visual: Visual<'items'> }) {
             <li
               key={index}
               data-open={open === index || undefined}
-              data-tall={item.route || item.tags ? true : undefined}
+              data-tall={item.route || item.tags || item.warning ? true : undefined}
               data-chosen={chosen || undefined}
               data-selected={(located && selected === index) || undefined}
               onPointerEnter={located ? () => setSelected(index) : undefined}
@@ -728,15 +763,76 @@ function Journey({ journey }: { journey: NonNullable<Item['journeys']>[number] }
   );
 }
 
-function Facts({ items }: { items: Array<{ label: string; value: string; strong?: boolean }> }) {
+function useCopyState() {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (state === 'idle') return;
+    const timer = setTimeout(() => setState('idle'), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const copy = (value: string) => {
+    void copyContent(value)
+      .then(() => setState('copied'))
+      .catch(() => setState('failed'));
+  };
+  return { state, copy };
+}
+
+function CopyValueButton({ value, label }: { value: string; label: string }) {
+  const { state, copy } = useCopyState();
+  const statusText =
+    state === 'copied'
+      ? `Copied ${label}`
+      : state === 'failed'
+        ? `Could not copy ${label}`
+        : `Copy ${label}`;
+  return (
+    <button
+      type="button"
+      className="card-copy"
+      data-copy-state={state === 'idle' ? undefined : state}
+      aria-label={statusText}
+      title={
+        state === 'copied' ? 'Copied' : state === 'failed' ? 'Could not copy' : `Copy ${label}`
+      }
+      onClick={() => copy(value)}
+    >
+      {state === 'copied' ? (
+        <Check size={13} aria-hidden="true" />
+      ) : (
+        <Copy size={13} aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
+function Facts({
+  items,
+}: {
+  items: Array<{ label: string; value: string; strong?: boolean; copy?: boolean }>;
+}) {
   return (
     <dl className="card-facts">
-      {items.map((item, index) => (
-        <div key={index} data-strong={item.strong || undefined}>
-          <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
-        </div>
-      ))}
+      {items.map((item, index) => {
+        const stacked =
+          !item.copy &&
+          (item.value.length > 56 ||
+            item.label.length + item.value.length > 72 ||
+            item.value.includes('\n'));
+        return (
+          <div
+            key={index}
+            data-strong={item.strong || undefined}
+            data-stacked={stacked || undefined}
+          >
+            <dt>{item.label}</dt>
+            <dd className={item.copy ? 'card-fact-copy' : undefined}>
+              {item.copy ? <code>{item.value}</code> : item.value}
+              {item.copy && <CopyValueButton value={item.value} label={item.label} />}
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -755,9 +851,85 @@ function Stats({ items }: { items: NonNullable<Visual<'facts'>['stats']> }) {
   );
 }
 
+function FactReference({ reference }: { reference: NonNullable<Visual<'facts'>['reference']> }) {
+  const { state, copy } = useCopyState();
+  const ariaLabel =
+    state === 'copied'
+      ? `Copied ${reference.label}`
+      : state === 'failed'
+        ? `Could not copy ${reference.label}`
+        : `Copy ${reference.label}`;
+  return (
+    <div className="card-band card-reference">
+      <div className="card-reference-meta">
+        <span className="card-reference-label">{reference.label}</span>
+        <code className="card-reference-value">{reference.value}</code>
+      </div>
+      <button
+        type="button"
+        className="card-reference-copy"
+        data-copy-state={state === 'idle' ? undefined : state}
+        aria-label={ariaLabel}
+        onClick={() => copy(reference.value)}
+      >
+        {state === 'copied' ? (
+          <>
+            <Check size={13} aria-hidden="true" />
+            Copied
+          </>
+        ) : state === 'failed' ? (
+          <>
+            <Copy size={13} aria-hidden="true" />
+            Could not copy
+          </>
+        ) : (
+          <>
+            <Copy size={13} aria-hidden="true" />
+            Copy
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
+export function FactAction({ action }: { action?: Visual<'facts'>['action'] }) {
+  if (!action) return null;
+  const appPath = appPagePath(action.url);
+  if (appPath) {
+    const pageName = Object.hasOwn(appPages, appPath)
+      ? appPages[appPath as keyof typeof appPages]
+      : 'Nod';
+    return (
+      <div className="card-band card-action-bar">
+        <a className="button button-outline button-sm card-action-link" href={appPath}>
+          <span className="card-action-label">{action.label ?? `Open ${pageName}`}</span>
+        </a>
+      </div>
+    );
+  }
+  const host = hostLabel(action.url);
+  return (
+    <div className="card-band card-action-bar">
+      <a
+        className="button button-outline button-sm card-action-link"
+        href={action.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        referrerPolicy="no-referrer"
+      >
+        <span className="card-action-label">{action.label ?? `Open on ${host}`}</span>
+        <ExternalLink size={13} aria-hidden="true" />
+      </a>
+      <span className="card-action-host">{host}</span>
+    </div>
+  );
+}
+
 export function FactList({ visual }: { visual: Visual<'facts'> }) {
   return (
     <>
+      {visual.reference && <FactReference reference={visual.reference} />}
       {visual.stats && (
         <div className="card-band">
           <Stats items={visual.stats} />
@@ -784,8 +956,7 @@ export function Compare({ visual }: { visual: Visual<'compare'> }) {
           <table
             className="card-compare"
             data-columns={visual.columns.length}
-            data-settled={pick?.sent || undefined}
-            data-closed={pick?.closed || undefined}
+            data-settled={(pick?.sent && pick.chosen.length > 0) || undefined}
           >
             <thead>
               <tr>
@@ -798,6 +969,7 @@ export function Compare({ visual }: { visual: Visual<'compare'> }) {
                         item={column}
                         className="card-contender-image"
                         keepSpace={columns.some((other) => other.image)}
+                        fallbackText={column.label}
                       />
                       <span className="card-contender-text">
                         <span className="card-title">
@@ -818,7 +990,11 @@ export function Compare({ visual }: { visual: Visual<'compare'> }) {
                       </span>
                       {winner === index && <span className="card-pick">Pick</span>}
                       {pick && (
-                        <span className="card-radio" data-on={chosen || undefined}>
+                        <span
+                          className="card-radio"
+                          data-multiple={pick.multiple || undefined}
+                          data-on={chosen || undefined}
+                        >
                           {chosen && <Check size={12} aria-hidden="true" />}
                         </span>
                       )}

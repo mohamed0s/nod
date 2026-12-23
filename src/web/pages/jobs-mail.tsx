@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { JobMailCount, JobMailView } from '../../shared/job-mail';
-import { Field, Loading, Notice } from '../components/ui';
+import { Field, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';

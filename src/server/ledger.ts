@@ -7,25 +7,27 @@ import type { Nodes } from 'mdast';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
-import type { Agent, AgentSessionOptions } from '../ports/agent.ts';
+import { PreparationLimitError, type Agent, type AgentSessionOptions } from '../ports/agent.ts';
 import type { ExecutionScope } from '../shared/execution.ts';
-import type { ModelSelection, WorkKind, WorkUsage, WorkUsageResponse } from '../shared/models.ts';
+import {
+  addWorkUsage,
+  emptyWorkUsage,
+  type ModelSelection,
+  type WorkKind,
+  type WorkUsage,
+  type WorkUsageResponse,
+} from '../shared/models.ts';
 import type { ProviderUsageEvent, UsageTelemetry } from '../ports/provider-usage.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { DecisionModel } from '../ports/decisions.ts';
 import type { SpeechProvider } from '../ports/speech.ts';
-import type {
-  TrustAction,
-  TrustEntry,
-  TrustOutside,
-  TrustStep,
-  TrustView,
-} from '../shared/trust.ts';
+import type { TrustAction, TrustEntry, TrustStep, TrustView } from '../shared/trust.ts';
 import { trustStepPage as stepPage } from '../shared/trust.ts';
 import { becauseOf, type TrustBasis } from './trust-basis.ts';
 import { workKindSql, workOriginSql } from './turn-chain.ts';
 import { recordedAction, toolTitle } from './action-presentation.ts';
 import { workspaceCommandsSql, workspaceCommand } from './workspace-commands.ts';
+import { createTimeZoneFunction, ownerTimeZoneSql as zone } from './preferences.ts';
 import { formattingLocale, localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { UsageReport } from './usage-report.ts';
 import { afterCommit, transaction } from './transaction.ts';
@@ -64,7 +66,6 @@ export const limitsInput = z
   .strict()
   .refine((value) => Object.keys(value).length > 0, 'Choose a limit to change.');
 
-const zone = `COALESCE((SELECT time_zone FROM preferences WHERE owner_id=$1),'UTC')`;
 const monthStart = `(date_trunc('month', now() AT TIME ZONE ${zone}) AT TIME ZONE ${zone})`;
 const spentThisMonth = `COALESCE((SELECT sum(cost_usd::text::numeric) FROM model_usage WHERE owner_id=$1 AND created_at>=${monthStart}),0)::float8`;
 const pageSize = 30;
@@ -175,7 +176,12 @@ function presentStep(row: Record<string, any>): TrustStep {
       (Number(usage.cacheReadTokens) || 0) +
       (Number(usage.cacheWriteTokens) || 0);
     const output = Number(usage.outputTokens) || 0;
-    const plan = row.cost === null && Number(usage.estimateUsd) > 0 ? 'ChatGPT plan' : '';
+    const plan =
+      row.cost === null && Number(usage.estimateUsd) > 0
+        ? usage.provider === 'anthropic'
+          ? 'Claude plan'
+          : 'ChatGPT plan'
+        : '';
     return {
       at,
       kind: 'model',
@@ -226,10 +232,10 @@ function presentStep(row: Record<string, any>): TrustStep {
   };
 }
 
-function modelUsed(
+function modelEvents(
   usage: ProviderUsageEvent,
   execution?: (ExecutionScope & Pick<AgentSessionOptions, 'restricted'>) | null,
-): Parameters<CaptureAnalytics>[0] {
+): Parameters<CaptureAnalytics>[0][] {
   const tokens = (value: number | undefined) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const charged = cost(usage.costUsd);
@@ -240,49 +246,80 @@ function modelUsed(
     (charged > 0 || usage.pricing === 'reported');
   const planPriced = estimated !== null && estimated > 0;
   const spent = apiPriced ? charged : planPriced ? estimated : null;
+  const costUsd = spent !== null ? Math.round(spent * 1e6) / 1e6 : undefined;
   const memoryOperation =
     usage.category === 'memory'
       ? analyticsMemoryOperation.safeParse(usage.operation).data
       : undefined;
-  return {
-    event: 'model_used',
-    properties: {
-      ...analyticsModel(usage.provider, usage.model),
-      purpose: usage.category,
-      ...(memoryOperation ? { memory_operation: memoryOperation } : {}),
-      request_kind:
-        usage.category !== 'agent'
-          ? usage.category
-          : usage.operation === 'compaction' || usage.operation === 'cache_warm'
-            ? usage.operation
-            : usage.operation !== 'request'
-              ? 'auxiliary'
-              : execution?.parentRunId
-                ? 'helper'
-                : execution?.restricted
-                  ? 'observer'
-                  : execution
-                    ? execution.sessionId === execution.threadId
-                      ? 'chat'
-                      : 'task'
-                    : 'unclassified',
-      ...(Number.isSafeInteger(usage.attempt) && usage.attempt! > 0 && usage.attempt! <= 4
-        ? { attempt: usage.attempt }
-        : {}),
-      outcome: usage.status,
-      input_tokens:
-        tokens(usage.inputTokens) + tokens(usage.cacheReadTokens) + tokens(usage.cacheWriteTokens),
-      output_tokens: tokens(usage.outputTokens),
-      ...(usage.cacheReadTokens !== undefined
-        ? { cached_input_tokens: tokens(usage.cacheReadTokens) }
-        : {}),
-      ...(spent !== null ? { cost_usd: Math.round(spent * 1e6) / 1e6 } : {}),
-      pricing: apiPriced ? 'api' : planPriced ? 'plan_estimate' : 'unavailable',
-      ...(usage.durationMs > 0 && Number.isFinite(usage.durationMs)
-        ? { duration_ms: Math.round(usage.durationMs) }
-        : {}),
+  const { provider, model } = analyticsModel(usage.provider, usage.model);
+  const request = {
+    purpose: usage.category,
+    ...(memoryOperation ? { memory_operation: memoryOperation } : {}),
+    request_kind:
+      usage.category !== 'agent'
+        ? usage.category
+        : usage.operation === 'compaction' || usage.operation === 'cache_warm'
+          ? usage.operation
+          : usage.operation !== 'request'
+            ? 'auxiliary'
+            : execution?.parentRunId
+              ? 'helper'
+              : execution?.restricted
+                ? 'observer'
+                : execution
+                  ? execution.sessionId === execution.threadId
+                    ? 'chat'
+                    : 'task'
+                  : 'unclassified',
+    ...(Number.isSafeInteger(usage.attempt) && usage.attempt! > 0 && usage.attempt! <= 4
+      ? { attempt: usage.attempt }
+      : {}),
+    outcome: usage.status,
+    pricing: apiPriced ? 'api' : planPriced ? 'plan_estimate' : 'unavailable',
+  } as const;
+  const input = tokens(usage.inputTokens);
+  const cacheRead = tokens(usage.cacheReadTokens);
+  const cacheWrite = tokens(usage.cacheWriteTokens);
+  const output = tokens(usage.outputTokens);
+  const durationMs =
+    usage.durationMs > 0 && Number.isFinite(usage.durationMs)
+      ? Math.round(usage.durationMs)
+      : undefined;
+  return [
+    {
+      event: 'model_used',
+      properties: {
+        provider,
+        ...(model ? { model } : {}),
+        ...request,
+        input_tokens: input + cacheRead + cacheWrite,
+        output_tokens: output,
+        ...(usage.cacheReadTokens !== undefined ? { cached_input_tokens: cacheRead } : {}),
+        ...(costUsd !== undefined ? { cost_usd: costUsd } : {}),
+        ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+      },
     },
-  };
+    {
+      event: '$ai_generation',
+      properties: {
+        $ai_provider: provider,
+        ...(model ? { $ai_model: model } : {}),
+        $ai_span_name: request.request_kind,
+        ...request,
+        $ai_input_tokens: input,
+        $ai_output_tokens: output,
+        ...(usage.cacheReadTokens !== undefined ? { $ai_cache_read_input_tokens: cacheRead } : {}),
+        ...(usage.cacheWriteTokens !== undefined
+          ? { $ai_cache_creation_input_tokens: cacheWrite }
+          : {}),
+        $ai_cache_reporting_exclusive: true,
+        ...(durationMs !== undefined ? { $ai_latency: durationMs / 1000 } : {}),
+        $ai_is_error: usage.status === 'failed',
+        $ai_total_cost_usd: costUsd ?? 0,
+        $ai_cost_passthrough: true,
+      },
+    },
+  ];
 }
 
 export function createLedger({
@@ -302,12 +339,12 @@ export function createLedger({
   const pastLimit = new AsyncLocalStorage<true>();
   const ownerReply = new AsyncLocalStorage<true>();
   const preparation = new AsyncLocalStorage<{ id: string; closed?: boolean }>();
-  let preparationDeclined: { month: number; maximumUsd: number } | undefined;
   const activeExecution = new AsyncLocalStorage<
     ExecutionScope & Pick<AgentSessionOptions, 'onEvent'>
   >();
   async function initialize() {
-    await pool.query(`CREATE TABLE IF NOT EXISTS model_usage (
+    await pool.query(`${createTimeZoneFunction}
+    CREATE TABLE IF NOT EXISTS model_usage (
       id text PRIMARY KEY, owner_id text NOT NULL, turn_id uuid REFERENCES turns(id) ON DELETE SET NULL,
       cost_usd double precision, created_at timestamptz NOT NULL DEFAULT now()
     );
@@ -317,6 +354,8 @@ export function createLedger({
     ALTER TABLE model_usage ADD COLUMN IF NOT EXISTS browser_id text;
     ALTER TABLE model_usage ADD COLUMN IF NOT EXISTS details jsonb NOT NULL DEFAULT '{}';
     CREATE INDEX IF NOT EXISTS model_usage_owner_time ON model_usage(owner_id,created_at);
+    CREATE INDEX IF NOT EXISTS model_usage_preparation_scope ON model_usage(owner_id,(details->>'preparationId'),created_at)
+      WHERE details->>'preparationId' IS NOT NULL OR details->>'preparation'='true';
     CREATE INDEX IF NOT EXISTS model_usage_turn ON model_usage(turn_id);
     CREATE INDEX IF NOT EXISTS model_usage_session_time ON model_usage(session_id,created_at);
     CREATE TABLE IF NOT EXISTS app_actions (
@@ -330,6 +369,7 @@ export function createLedger({
     ALTER TABLE app_actions ADD COLUMN IF NOT EXISTS refs text[];
     CREATE INDEX IF NOT EXISTS app_actions_owner_time ON app_actions(owner_id,created_at);
     CREATE INDEX IF NOT EXISTS app_actions_turn ON app_actions(turn_id);
+    CREATE INDEX IF NOT EXISTS app_actions_refs ON app_actions USING gin (refs);
     CREATE TABLE IF NOT EXISTS spending_limits (
       owner_id text PRIMARY KEY, monthly_usd double precision CHECK (monthly_usd > 0)
     );
@@ -341,6 +381,10 @@ export function createLedger({
       owner_id text NOT NULL, id uuid NOT NULL, month timestamptz NOT NULL,
       maximum_usd numeric NOT NULL CHECK (maximum_usd >= 0),
       PRIMARY KEY(owner_id,id,month)
+    );
+    CREATE TABLE IF NOT EXISTS preparation_declines (
+      owner_id text PRIMARY KEY, month timestamptz NOT NULL,
+      maximum_usd numeric NOT NULL CHECK (maximum_usd >= 0)
     );
     DO $$ BEGIN
       IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='preparation_reservations'::regclass
@@ -418,45 +462,49 @@ export function createLedger({
       .query(usageSql, values)
       .then(saved, (error) => logFailure('ledger_usage_failed', error, { turnId: attributedTurn }));
     pendingUsage.set(id, { values, pending, scope, saved });
-    analytics?.(modelUsed(usage, execution));
+    for (const event of modelEvents(usage, execution)) analytics?.(event);
     telemetry?.record({ ...usage, turnId: attributedTurn ?? undefined });
   }
 
   async function preparationLimit(database: Pick<PoolClient, 'query'> = pool) {
     const { rows } = await database.query(
-      `WITH budget AS (SELECT COALESCE((SELECT preparation_usd FROM spending_limits WHERE owner_id=$1),${defaultPreparationUsd})::text::numeric AS maximum, ${monthStart} AS month,
+      `WITH budget AS MATERIALIZED (SELECT COALESCE((SELECT preparation_usd FROM spending_limits WHERE owner_id=$1),${defaultPreparationUsd})::text::numeric AS maximum, ${monthStart} AS month,
         COALESCE((SELECT sum(COALESCE(cost_usd::text::numeric,(details->>'estimateUsd')::numeric,0)) FROM model_usage
           WHERE owner_id=$1 AND created_at>=${monthStart} AND details->>'preparation'='true'),0) AS spent,
         COALESCE((SELECT sum(GREATEST(0,r.maximum_usd-COALESCE((SELECT sum(COALESCE(m.cost_usd::text::numeric,(m.details->>'estimateUsd')::numeric,0))
           FROM model_usage m WHERE m.owner_id=$1 AND m.details->>'preparationId'=r.id::text AND m.created_at>=r.month),0)))
-          FROM preparation_reservations r WHERE r.owner_id=$1 AND r.month=${monthStart}),0) AS reserved)
-        SELECT maximum::float8,spent::float8,reserved::float8,
-          spent+reserved>=maximum OR (COALESCE(month=$2::timestamptz,false) AND spent+reserved+$3::numeric>maximum) AS reached
-        FROM budget`,
-      [
-        ownerId,
-        preparationDeclined ? new Date(preparationDeclined.month) : null,
-        preparationDeclined?.maximumUsd ?? 0,
-      ],
+          FROM preparation_reservations r WHERE r.owner_id=$1 AND r.month=${monthStart}),0) AS reserved),
+        declined AS (SELECT month,maximum_usd FROM preparation_declines WHERE owner_id=$1)
+        SELECT b.maximum::float8,b.spent::float8,b.reserved::float8,b.spent+b.reserved>=b.maximum AS exhausted,
+          b.spent+b.reserved>=b.maximum OR (COALESCE(b.month=d.month,false) AND b.spent+b.reserved+COALESCE(d.maximum_usd,0)>b.maximum) AS reached
+        FROM budget b LEFT JOIN declined d ON true`,
+      [ownerId],
     );
     return {
       monthlyUsd: rows[0].maximum as number,
       spentUsd: rows[0].spent as number,
       reservedUsd: rows[0].reserved as number,
       reached: rows[0].reached as boolean,
+      exhausted: rows[0].exhausted as boolean,
     };
+  }
+
+  async function clearPreparationDecline() {
+    await pool
+      .query('DELETE FROM preparation_declines WHERE owner_id=$1', [ownerId])
+      .catch((error) => logFailure('preparation_decline_clear', error));
   }
 
   async function reserve(maximum: number | null | (() => number | null)) {
     const scope = preparation.getStore();
-    if (scope?.closed) throw new Error('This automatic preparation has stopped.');
+    if (scope?.closed) throw new Error('This proactive work has stopped.');
     await flushUsage();
     if (!scope) return async () => {};
     const maximumUsd = typeof maximum === 'function' ? maximum() : maximum;
     if (maximumUsd === null || !Number.isFinite(maximumUsd) || maximumUsd < 0)
-      throw new Error('Automatic preparation stopped because this model has no cost estimate.');
+      throw new Error('Proactive work stopped because this model has no cost estimate.');
     let month: Date | undefined;
-    await transaction(async (client) => {
+    const outcome = await transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
         `preparation-budget:${ownerId}`,
       ]);
@@ -465,7 +513,7 @@ export function createLedger({
         [ownerId],
       );
       const { rows } = await client.query(
-        `WITH budget AS (SELECT COALESCE((SELECT preparation_usd FROM spending_limits WHERE owner_id=$1),${defaultPreparationUsd})::text::numeric AS maximum,
+        `WITH budget AS MATERIALIZED (SELECT COALESCE((SELECT preparation_usd FROM spending_limits WHERE owner_id=$1),${defaultPreparationUsd})::text::numeric AS maximum,
           ${monthStart} AS month,
           COALESCE((SELECT proactive_paused FROM preferences WHERE owner_id=$1),true) AS paused,
           (COALESCE((SELECT sum(COALESCE(m.cost_usd::text::numeric,(m.details->>'estimateUsd')::numeric,0)) FROM model_usage m
@@ -477,23 +525,36 @@ export function createLedger({
           SELECT maximum::float8,month,paused,committed>=maximum OR committed+$2::numeric>maximum AS exceeded FROM budget`,
         [ownerId, maximumUsd],
       );
-      if (scope.closed) throw new Error('This automatic preparation has stopped.');
+      if (scope.closed) throw new Error('This proactive work has stopped.');
       if (rows[0].paused && activeTurn.getStore()?.automatic !== false)
-        throw new Error('Automatic preparation is paused.');
+        throw new Error('Proactive work is paused.');
       month = rows[0].month;
       if (rows[0].exceeded) {
-        preparationDeclined = { month: rows[0].month.getTime(), maximumUsd };
-        throw new Error(
-          `The next model request does not fit the $${rows[0].maximum} monthly preparation allowance. Change the preparation limit in Usage to continue.`,
+        await client.query(
+          `INSERT INTO preparation_declines(owner_id,month,maximum_usd) VALUES($1,$2,$3)
+            ON CONFLICT(owner_id) DO UPDATE SET month=EXCLUDED.month,
+              maximum_usd=CASE WHEN preparation_declines.month=EXCLUDED.month
+                THEN GREATEST(preparation_declines.maximum_usd,EXCLUDED.maximum_usd)
+                ELSE EXCLUDED.maximum_usd END`,
+          [ownerId, rows[0].month, maximumUsd],
         );
+        return { exceeded: true as const, maximum: rows[0].maximum };
       }
-      preparationDeclined = undefined;
+      await client.query(
+        'DELETE FROM preparation_declines WHERE owner_id=$1 AND (month<>$2 OR maximum_usd<=$3::numeric)',
+        [ownerId, rows[0].month, maximumUsd],
+      );
       await client.query(
         `INSERT INTO preparation_reservations(owner_id,id,month,maximum_usd) VALUES($1,$2,$3,$4)
           ON CONFLICT(owner_id,id,month) DO UPDATE SET maximum_usd=preparation_reservations.maximum_usd+EXCLUDED.maximum_usd`,
         [ownerId, scope.id, rows[0].month, maximumUsd],
       );
+      return { exceeded: false as const };
     }, pool);
+    if (outcome.exceeded)
+      throw new PreparationLimitError(
+        `The next model request does not fit the $${outcome.maximum} monthly limit for proactive work. Change the Proactive work limit in Usage to continue.`,
+      );
     let settled = false;
     const settle = async (spentUsd: number | null) => {
       if (settled || spentUsd === null || !Number.isFinite(spentUsd) || spentUsd < 0) return;
@@ -508,7 +569,7 @@ export function createLedger({
     };
     if (scope.closed) {
       await settle(0);
-      throw new Error('This automatic preparation has stopped.');
+      throw new Error('This proactive work has stopped.');
     }
     return settle;
   }
@@ -743,7 +804,7 @@ export function createLedger({
       async synthesize(text, signal, onUsage, options) {
         if (preparation.getStore())
           throw new Error(
-            'Automatic preparation cannot reserve the cost of speech generation. Ask for the audio in chat.',
+            'Proactive work cannot reserve the cost of speech generation. Ask for the audio in chat.',
           );
         if (await limitReached()) throw new Error(spendingLimitReached);
         try {
@@ -852,9 +913,12 @@ export function createLedger({
     );
   }
 
-  async function sessionCosts(sessionIds: string[]): Promise<Record<string, number | null>> {
+  async function sessionCosts(
+    sessionIds: string[],
+    connection: Pick<Pool, 'query'> = pool,
+  ): Promise<Record<string, number | null>> {
     if (!sessionIds.length) return {};
-    const { rows } = await pool.query<{ sessionId: string; costUsd: number | null }>(
+    const { rows } = await connection.query<{ sessionId: string; costUsd: number | null }>(
       `SELECT u.session_id AS "sessionId",
          CASE WHEN count(m.cost_usd)=count(*) THEN sum(m.cost_usd)::float8 END AS "costUsd"
        FROM model_usage m JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
@@ -919,10 +983,11 @@ export function createLedger({
 
   async function sessionUsage(
     sessionIds: string[],
+    connection: Pick<Pool, 'query'> = pool,
   ): Promise<Record<string, WorkUsage & { unpriced: boolean }>> {
     if (!sessionIds.length) return {};
     const { columns, thresholds } = usageForecastColumns(3, false);
-    const { rows } = await pool.query<WorkUsage & { sessionId: string; unpriced: boolean }>(
+    const { rows } = await connection.query<WorkUsage & { sessionId: string; unpriced: boolean }>(
       `SELECT u.session_id AS "sessionId",${columns}
        FROM model_usage m JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
        WHERE m.owner_id=$1 AND u.session_id=ANY($2::uuid[]) GROUP BY u.session_id`,
@@ -931,9 +996,9 @@ export function createLedger({
     return Object.fromEntries(rows.map(({ sessionId, ...usage }) => [sessionId, usage]));
   }
 
-  async function workUsage() {
+  async function workUsage(connection: Pick<Pool, 'query'> = pool) {
     const { columns, thresholds } = usageForecastColumns(2);
-    const { rows } = await pool.query<
+    const { rows } = await connection.query<
       WorkUsage & {
         kind: WorkKind;
         scheduleId: string | null;
@@ -960,53 +1025,10 @@ export function createLedger({
        GROUP BY x.kind,x.schedule_id,x.task_id,x.task_model,x.schedule_model`,
       [ownerId, ...thresholds],
     );
-    const empty = (): WorkUsage => ({
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cacheWrite1h: 0,
-      agentUsd: 0,
-      otherUsd: 0,
-      models: [],
-      pricingSignatures: [],
-      tokensAbove: [],
-    });
-    const add = (target: WorkUsage, usage: WorkUsage) => {
-      for (const key of [
-        'input',
-        'output',
-        'cacheRead',
-        'cacheWrite',
-        'agentUsd',
-        'otherUsd',
-      ] as const)
-        target[key] += Number(usage[key]);
-      target.cacheWrite1h = (target.cacheWrite1h ?? 0) + (usage.cacheWrite1h ?? 0);
-      target.models = [...new Set([...target.models, ...usage.models])].sort();
-      target.pricingSignatures = [
-        ...new Set([...(target.pricingSignatures ?? []), ...(usage.pricingSignatures ?? [])]),
-      ];
-      const bands = (target.tokensAbove ??= []);
-      for (const [index, band] of (usage.tokensAbove ?? []).entries()) {
-        const previous = bands[index];
-        const [threshold, input, output, cacheRead, cacheWrite, cacheWrite1h] = band;
-        bands[index] = previous
-          ? [
-              threshold,
-              input + previous[1],
-              output + previous[2],
-              cacheRead + previous[3],
-              cacheWrite + previous[4],
-              cacheWrite1h + previous[5],
-            ]
-          : band;
-      }
-    };
     const lanes: Record<WorkKind, WorkUsage> = {
-      chat: empty(),
-      schedule: empty(),
-      background: empty(),
+      chat: emptyWorkUsage(),
+      schedule: emptyWorkUsage(),
+      background: emptyWorkUsage(),
     };
     const schedules: Record<string, WorkUsage> = {};
     const tasks: Record<string, WorkUsage> = {};
@@ -1017,16 +1039,20 @@ export function createLedger({
       if (taskModel || scheduleModel) {
         const key = JSON.stringify([kind, choice(taskModel), choice(scheduleModel)]);
         if (!own.has(key))
-          own.set(key, { ...empty(), kind, task: taskModel, schedule: scheduleModel });
-        add(own.get(key)!, usage);
-      } else add(lanes[kind], usage);
-      if (scheduleId) add((schedules[scheduleId] ??= empty()), usage);
-      if (taskId) add((tasks[taskId] ??= empty()), usage);
+          own.set(key, { ...emptyWorkUsage(), kind, task: taskModel, schedule: scheduleModel });
+        addWorkUsage(own.get(key)!, usage);
+      } else addWorkUsage(lanes[kind], usage);
+      if (scheduleId) addWorkUsage((schedules[scheduleId] ??= emptyWorkUsage()), usage);
+      if (taskId) addWorkUsage((tasks[taskId] ??= emptyWorkUsage()), usage);
     }
     return { lanes, schedules, tasks, own: [...own.values()] };
   }
 
-  async function recentTurnUsage(turnId?: string, projectAtApiRates = false) {
+  async function recentTurnUsage(
+    turnId?: string,
+    projectAtApiRates = false,
+    connection: Pick<Pool, 'query'> = pool,
+  ) {
     const { columns, thresholds } = usageForecastColumns(3);
     const sampleCost = projectAtApiRates ? costWithPlan : 'm.cost_usd';
     const zeroWithTokens = projectAtApiRates
@@ -1034,7 +1060,7 @@ export function createLedger({
       : '';
     const priced = `count(${sampleCost})=count(*) AND (sum(${sampleCost})>0 ${zeroWithTokens})
       AND count(*) FILTER (WHERE ${unpricedZero})=0`;
-    const { rows } = await pool.query<WorkUsage & { recordedUsd: number; work: boolean }>(
+    const { rows } = await connection.query<WorkUsage & { recordedUsd: number; work: boolean }>(
       `WITH priced AS (
         SELECT m.turn_id,(u.source IN ('task','schedule') OR u.task_id IS NOT NULL) AS work,
           row_number() OVER (PARTITION BY u.source IN ('task','schedule') OR u.task_id IS NOT NULL
@@ -1262,27 +1288,35 @@ export function createLedger({
   }
 
   async function read(): Promise<TrustView> {
-    const [summary, daily, background, page, current] = await Promise.all([
+    const [summary, daily, page, current, preparation] = await Promise.all([
       pool.query(
-        `SELECT
+        `WITH usage_window AS (
+           SELECT
+             COALESCE(sum(cost_usd) FILTER (WHERE created_at>now()-interval '7 days'),0)::float8 AS week,
+             COALESCE(sum((details->>'estimateUsd')::float8) FILTER (WHERE ${planUsage} AND created_at>now()-interval '7 days'),0)::float8 AS week_plan,
+             COALESCE(sum((details->>'estimateUsd')::float8) FILTER (WHERE ${planUsage} AND created_at>=${monthStart}),0)::float8 AS month_plan,
+             COALESCE(sum(cost_usd) FILTER (WHERE details->>'preparation'='true' AND created_at>=${monthStart}),0)::float8 AS month_proactive,
+             COALESCE(bool_or(${unpricedUsage()} AND created_at>=${monthStart}),false) AS unpriced,
+             COALESCE(bool_or(cost_usd IS NULL AND details ? 'estimateUsd' AND created_at>=${monthStart}),false) AS plan_usage
+           FROM model_usage
+           WHERE owner_id=$1 AND created_at>=LEAST(${monthStart},now()-interval '7 days')
+         )
+         SELECT
            (SELECT count(*) FROM turn_events e JOIN turns u ON u.id=e.turn_id
              WHERE u.owner_id=$1 AND e.type='tool_complete' AND e.created_at>now()-interval '7 days')::int AS things,
            (SELECT count(*) FROM app_actions WHERE owner_id=$1
              AND created_at>now()-interval '7 days')::int AS actions,
-           (SELECT COALESCE(sum(cost_usd),0) FROM model_usage WHERE owner_id=$1
-             AND created_at>now()-interval '7 days')::float8 AS week,
-           (SELECT COALESCE(sum((details->>'estimateUsd')::float8),0) FROM model_usage WHERE owner_id=$1
-             AND ${planUsage} AND created_at>now()-interval '7 days')::float8 AS week_plan,
-           (SELECT COALESCE(sum((details->>'estimateUsd')::float8),0) FROM model_usage WHERE owner_id=$1
-             AND ${planUsage} AND created_at>=${monthStart})::float8 AS month_plan,
-           EXISTS(SELECT 1 FROM model_usage WHERE owner_id=$1 AND ${unpricedUsage()}
-             AND created_at>=${monthStart}) AS unpriced,
-           EXISTS(SELECT 1 FROM model_usage WHERE owner_id=$1 AND cost_usd IS NULL AND details ? 'estimateUsd'
-             AND created_at>=${monthStart}) AS plan_usage,
-           ${monthStart} AS start,
+           usage_window.week,
+           usage_window.week_plan,
+           usage_window.month_plan,
+           usage_window.month_proactive,
+           usage_window.unpriced,
+           usage_window.plan_usage,
+           ${monthStart} AS start, ${zone} AS zone,
            extract(day FROM date_trunc('month', now() AT TIME ZONE ${zone}) + interval '1 month - 1 day')::int AS days,
            extract(day FROM now() AT TIME ZONE ${zone})::int AS today,
-           extract(epoch FROM now()-${monthStart})::float8/86400 AS elapsed`,
+           extract(epoch FROM now()-${monthStart})::float8/86400 AS elapsed
+         FROM usage_window`,
         [ownerId],
       ),
       pool.query(
@@ -1290,49 +1324,15 @@ export function createLedger({
          FROM model_usage WHERE owner_id=$1 AND created_at>=${monthStart} GROUP BY 1`,
         [ownerId],
       ),
-      pool.query<{
-        outside: boolean;
-        category: string | null;
-        operation: string | null;
-        cost: number;
-      }>(
-        `WITH spent AS (
-           SELECT m.cost_usd,m.turn_id,m.details,u.session_id,u.thread_id,u.source FROM model_usage m
-           LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
-           WHERE m.owner_id=$1 AND m.created_at>=${monthStart} AND m.cost_usd>0),
-         origin AS (
-           SELECT DISTINCT ON (f.session_id) f.session_id,f.source FROM turns f
-           WHERE f.owner_id=$1 AND f.session_id IN (SELECT session_id FROM spent) ORDER BY f.session_id,f.created_at,f.id)
-         SELECT s.turn_id IS NULL AS outside,CASE WHEN s.turn_id IS NULL THEN s.details->>'category' END AS category,
-           CASE WHEN s.turn_id IS NULL THEN s.details->>'operation' END AS operation,sum(s.cost_usd)::float8 AS cost
-         FROM spent s LEFT JOIN origin o ON o.session_id=s.session_id
-         WHERE s.turn_id IS NULL OR (s.session_id<>s.thread_id AND s.source<>'user' AND o.source NOT IN ('user','task'))
-         GROUP BY 1,2,3`,
-        [ownerId],
-      ),
       entries(),
       limits(),
+      preparationLimit(),
     ]);
     const row = summary.rows[0];
     const elapsed = Math.min(row.days, Math.max(row.elapsed, 0));
     const days: number[] = Array.from({ length: row.today }, () => 0);
     for (const { day, cost } of daily.rows) if (day <= days.length) days[day - 1] = cost ?? 0;
     const spent = days.reduce((sum, value) => sum + value, 0);
-    const outside = new Map<TrustOutside['kind'], number>();
-    for (const { outside: turnless, category, operation, cost } of background.rows)
-      if (turnless) {
-        const kind: TrustOutside['kind'] =
-          category === 'review' && operation === 'access'
-            ? 'email'
-            : category === 'memory'
-              ? operation === 'style'
-                ? 'style'
-                : 'memory'
-              : category === 'tasks'
-                ? 'ideas'
-                : 'other';
-        outside.set(kind, (outside.get(kind) ?? 0) + cost);
-      }
     return {
       week: {
         things: row.things,
@@ -1342,6 +1342,7 @@ export function createLedger({
       },
       month: {
         start: row.start.toISOString(),
+        timeZone: row.zone,
         days: row.days,
         elapsedDays: elapsed,
         spentUsd: spent,
@@ -1350,11 +1351,10 @@ export function createLedger({
         daily: days,
         unpriced: row.unpriced,
         planUsage: row.plan_usage,
-        backgroundUsd: background.rows.reduce((sum, item) => sum + item.cost, 0),
-        outside: [...outside].map(([kind, costUsd]) => ({ kind, costUsd })),
+        proactiveUsd: row.month_proactive,
       },
       ...current,
-      preparation: await preparationLimit(),
+      preparation,
       ...page,
     };
   }
@@ -1486,6 +1486,7 @@ export function createLedger({
     reserve,
     withPreparation,
     preparationLimit,
+    clearPreparationDecline,
     flush: flushUsage,
     agent,
     curator,

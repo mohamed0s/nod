@@ -1,8 +1,9 @@
 import { useEffect, useRef, type ComponentProps } from 'react';
-import { ExternalLink } from './icons';
-import { NodGlyph } from './motion';
+import { ExternalLink } from '../ui/icons';
+import { NodGlyph } from '../ui/motion';
 import { ServiceLogo } from './service-logo';
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from './ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/ui';
+import './app-connection-dialog.css';
 
 export type AppSignIn = {
   service: string;
@@ -24,7 +25,8 @@ export function AppConnectionDialog({
   onClose,
   onOpened,
   onRetry,
-  onCloseAutoFocus,
+  finalFocus,
+  onClosed,
   fallbackOnly = false,
 }: {
   signIn?: AppSignIn;
@@ -33,7 +35,8 @@ export function AppConnectionDialog({
   onClose(): void;
   onOpened(): void;
   onRetry?(): void;
-  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
+  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
+  onClosed?(): void;
   fallbackOnly?: boolean;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
@@ -77,16 +80,10 @@ export function AppConnectionDialog({
         signIn && !connected && (!fallbackOnly || (signIn.url && !signIn.opened && !opening)),
       )}
       onOpenChange={(open) => !open && onClose()}
+      onOpenChangeComplete={(open) => !open && onClosed?.()}
+      disablePointerDismissal
     >
-      <DialogContent
-        className="app-connect-dialog"
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          title.current?.focus();
-        }}
-        onCloseAutoFocus={onCloseAutoFocus}
-        onPointerDownOutside={(event) => event.preventDefault()}
-      >
+      <DialogContent className="app-connect-dialog" initialFocus={title} finalFocus={finalFocus}>
         {signIn && (
           <>
             <div className="app-connect-heading" role={recovery ? 'alert' : undefined}>
@@ -130,10 +127,12 @@ export function AppConnectionDialog({
               {recovery && onRetry ? (
                 <Button onClick={onRetry}>Try again</Button>
               ) : canOpen ? (
-                <Button asChild>
-                  <a href={signIn.url} target="_blank" rel="noreferrer" onClick={onOpened}>
-                    Open sign-in window <ExternalLink size={16} aria-hidden="true" />
-                  </a>
+                <Button
+                  render={
+                    <a href={signIn.url} target="_blank" rel="noreferrer" onClick={onOpened} />
+                  }
+                >
+                  Open sign-in window <ExternalLink size={16} aria-hidden="true" />
                 </Button>
               ) : !outcome && onRetry && !opening ? (
                 <Button variant="outline" onClick={onRetry}>

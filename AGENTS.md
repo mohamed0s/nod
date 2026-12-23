@@ -20,7 +20,7 @@ How Nod works is in the docs site, whose pages live in `docs/src/content/docs` (
 ## Architecture
 
 - `src/server/composition.ts` is the only place that selects providers and runtime implementations, apart from the startup feedback exception in [architecture](docs/src/content/docs/how-it-works/architecture.mdx). Capabilities are ports in `src/ports`; vendor SDKs stay in `src/providers`; product policy stays in `src/server`; `src/web` imports only web and shared code.
-- Every write from a turn goes through `withTurnLock`, so a Stop refuses it. Turns and tool calls are never retried automatically.
+- Every write from a turn goes through `withTurnLock` (fenced by a turn lease and monotonic `fence_token`), so a Stop or expired lease refuses it. Turns and tool calls are never retried automatically after any side effect, approval, or reply has started; a single bounded auto-retry is allowed only on provably read-only, pre-commit transient model/transport failures.
 - `model_usage` is the only cost ledger. Keep execution IDs internal.
 
 ## Safety invariants
@@ -41,13 +41,13 @@ How Nod works is in the docs site, whose pages live in `docs/src/content/docs` (
 
 Run only the checks needed for the files and behaviour changed. Documentation and media changes need formatting, link and visual checks, not application lint, tests or builds. Build the docs site when its pages, configuration or code change.
 
-For application changes, start with focused tests and run broader checks only when the change affects shared behaviour. For capability eval changes, run `pnpm --dir evals run check` and `pnpm --dir evals test`; the evals themselves call live models, so run them manually (see [evals](docs/src/content/docs/contribute/evals.mdx)). Report fixtures, UI checks and live checks separately.
+For application changes, start with focused tests and run broader checks only when the change affects shared behaviour. For web UI changes (`src/web/**`), run `pnpm run check:ui`. For capability eval changes, run `pnpm --dir evals run check` and `pnpm --dir evals test`; the evals themselves call live models, so run them manually (see [evals](docs/src/content/docs/contribute/evals.mdx)). Report fixtures, UI checks and live checks separately.
 
 ## Tests
 
 Keep only tests that would catch a real regression in:
 
-- the core harness (one thread and Pi session per owner, sequential turns, stop, interruption, reset, session rebase);
+- the core harness (one thread per owner, one Pi session per chat, sequential turns, stop, interruption, reset, session rebase);
 - sandbox isolation (nothing on the host, no keys in the sandbox, contained paths);
 - safety (approvals, uncertain actions, Vault and sign-in fencing, onboarding task cards);
 - owner isolation (owner scoping, local access, URL guards, redaction);

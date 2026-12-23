@@ -11,10 +11,9 @@ import {
   type JobTemplate,
   type JobTemplatesView,
 } from '../../shared/jobs';
-import { CircleCheck, Circle } from '../components/icons';
-import { PageTitle } from '../components/page-title';
-import { Tabs } from '../components/tabs';
-import { Button, Field, Input, Loading, Notice } from '../components/ui';
+import { CircleCheck, Circle } from '../ui/icons';
+import { Tabs } from '../ui/tabs';
+import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
@@ -900,9 +899,6 @@ export function Jobs() {
   );
   return (
     <div className="content-page secondary-page jobs-page" data-analytics-private>
-      <header className="page-heading secondary-heading">
-        <PageTitle path="/jobs" />
-      </header>
       {setup.data && <Checklist setup={setup.data} />}
       <Tabs
         id={tabsId}

@@ -7,7 +7,8 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react';
-import { Bug, Check, Copy, Lightbulb, MessageCircle, Paperclip, Send, X } from './icons';
+import { Toast } from '@base-ui/react/toast';
+import { Bug, Check, Copy, Lightbulb, MessageCircle, Paperclip, Send, X } from '../ui/icons';
 import {
   feedbackAttachmentAccept,
   feedbackAttachmentMimeType,
@@ -37,7 +38,9 @@ import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import { FeedbackAttachments } from './feedback-attachments';
 import { FeedbackDiagnostics, feedbackReportData } from './feedback-diagnostics';
 import { FeedbackEditor, type FeedbackEditorHandle } from './feedback-editor';
-import { Button, Dialog, DialogContent, DialogTitle } from './ui';
+import { Button, Dialog, DialogContent, DialogTitle } from '../ui/ui';
+import './feedback.css';
+import './editor-formatting.css';
 
 const categories = [
   { id: 'bug', title: 'Bug', icon: Bug },
@@ -73,6 +76,21 @@ function sameDraft(first: FeedbackDraft, second: FeedbackDraft | null) {
     first.pendingId === second.pendingId &&
     first.reportChoice === second.reportChoice
   );
+}
+
+const feedbackToasts = Toast.createToastManager();
+
+function FeedbackToasts() {
+  const { toasts } = Toast.useToastManager();
+  return toasts.map((toast) => (
+    <Toast.Root key={toast.id} toast={toast} className="feedback-toast">
+      <Check size={16} aria-hidden="true" />
+      <Toast.Description render={<span />} />
+      <Toast.Close aria-label="Dismiss notification">
+        <X size={16} aria-hidden="true" />
+      </Toast.Close>
+    </Toast.Root>
+  ));
 }
 
 export function FeedbackDialog(props: FeedbackDialogProps) {
@@ -112,7 +130,6 @@ function FeedbackDraftDialog({
   const [statusCheckVersion, setStatusCheckVersion] = useState(0);
   const [error, setError] = useState('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'copied'>('idle');
-  const [toast, setToast] = useState(false);
   const [contextAttempt, setContextAttempt] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -322,12 +339,6 @@ function FeedbackDraftDialog({
   }, [open, valid, includeReport, pendingId]);
 
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(false), 6000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-
-  useEffect(() => {
     if (copyStatus !== 'copied') return;
     const timer = setTimeout(() => setCopyStatus('idle'), 2000);
     return () => clearTimeout(timer);
@@ -438,7 +449,7 @@ function FeedbackDraftDialog({
       if (!active.current) return;
       resetDraft();
       onDraftCleared?.();
-      if (accepted) setToast(true);
+      if (accepted) feedbackToasts.add({ description: 'Thanks for your feedback!', timeout: 6000 });
       onOpenChange(false);
     } catch {
       if (!active.current) return;
@@ -752,20 +763,15 @@ function FeedbackDraftDialog({
       >
         <DialogContent
           className="feedback-dialog"
-          aria-describedby={undefined}
           data-busy={(!!busy && busy !== 'checking') || discarding}
-          onOpenAutoFocus={(event) => {
-            if (detailsInput.current) {
-              event.preventDefault();
-              detailsInput.current.focus();
-            }
+          initialFocus={() => {
+            if (!detailsInput.current) return true;
+            detailsInput.current.focus();
+            return false;
           }}
-          onCloseAutoFocus={(event) => {
+          finalFocus={() => {
             const target = returnFocus();
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus({ preventScroll: true });
-            }
+            return target?.isConnected ? target : true;
           }}
         >
           <header className="feedback-header">
@@ -1063,15 +1069,13 @@ function FeedbackDraftDialog({
           </form>
         </DialogContent>
       </Dialog>
-      {toast && (
-        <div className="feedback-toast" role="status" aria-live="polite">
-          <Check size={16} aria-hidden="true" />
-          <span>Thanks for your feedback!</span>
-          <button type="button" aria-label="Dismiss notification" onClick={() => setToast(false)}>
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+      <Toast.Provider toastManager={feedbackToasts}>
+        <Toast.Portal>
+          <Toast.Viewport>
+            <FeedbackToasts />
+          </Toast.Viewport>
+        </Toast.Portal>
+      </Toast.Provider>
     </>
   );
 }

@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Check, ExternalLink, LoaderCircle } from './icons';
+import { Check, ExternalLink, LoaderCircle } from '../ui/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ChannelSetupSummary } from '../../shared/contracts';
 import { telegramState } from '../hooks/use-channel-settings';
-import { Button, Field, Input, Notice } from './ui';
+import { Button, Field, Input, Notice } from '../ui/ui';
+import './telegram-setup.css';
 
 export function TelegramLink({
   url,
@@ -21,11 +22,13 @@ export function TelegramLink({
       </div>
       <div>
         <p>{children}</p>
-        <Button asChild variant="outline" size="sm">
-          <a data-telegram-primary href={url} target="_blank" rel="noopener noreferrer">
-            Open Telegram
-            <ExternalLink size={14} />
-          </a>
+        <Button
+          variant="outline"
+          size="sm"
+          render={<a data-telegram-primary href={url} target="_blank" rel="noopener noreferrer" />}
+        >
+          Open Telegram
+          <ExternalLink size={14} />
         </Button>
       </div>
     </div>

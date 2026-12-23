@@ -3,9 +3,10 @@ import type { Task } from '../../shared/contracts';
 import { taskLabels } from '../../shared/task-status';
 import { api, errorMessage } from '../lib/api';
 import { captureAnalytics } from '../lib/analytics';
-import { ActionMenu, ActionMenuItem } from './action-menu';
-import { Ellipsis, MessageCircle, Plus } from './icons';
-import { Button, Input, Notice } from './ui';
+import { ActionMenu, ActionMenuItem } from '../ui/action-menu';
+import { Ellipsis, MessageCircle, Plus } from '../ui/icons';
+import { Button, Input, Notice } from '../ui/ui';
+import './chat-list.css';
 
 const groups = [
   { label: 'Working', statuses: ['queued', 'working', 'waiting', 'scheduled'] },
@@ -39,7 +40,7 @@ export function ChatList({
   const renameNext = useRef<Task | undefined>(undefined);
   const items = useRef(new Map<string, HTMLButtonElement>());
   const renamed = useRef<string | undefined>(undefined);
-  const open = tasks.filter((task) => !task.archivedAt);
+  const open = tasks.filter((task) => !task.archivedAt && !task.botId);
   useEffect(() => {
     if (renaming || !renamed.current) return;
     items.current.get(renamed.current)?.focus({ preventScroll: true });
@@ -195,12 +196,12 @@ export function ChatList({
                         <Ellipsis size={16} aria-hidden="true" />
                       </Button>
                     }
-                    onCloseAutoFocus={(event) => {
+                    finalFocus={() => {
                       const next = renameNext.current;
-                      if (!next) return;
+                      if (!next) return true;
                       renameNext.current = undefined;
-                      event.preventDefault();
                       startRename(next);
+                      return false;
                     }}
                   >
                     {(closeMenu) => (

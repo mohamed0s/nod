@@ -9,8 +9,7 @@ import {
   type PageView,
 } from '../../shared/pages';
 import { SandboxedFrame, sandboxedDocument } from '../components/attachment-frame';
-import { PageTitle } from '../components/page-title';
-import { Button, Input, Loading, Notice } from '../components/ui';
+import { Button, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, apiBytes, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
@@ -351,9 +350,6 @@ export function Pages() {
   );
   return (
     <div className="content-page secondary-page pages-page" data-analytics-private>
-      <header className="page-heading secondary-heading">
-        <PageTitle path="/pages" />
-      </header>
       {list.error && !list.data ? (
         <Notice>Could not load your pages. {list.error}</Notice>
       ) : !list.data ? (

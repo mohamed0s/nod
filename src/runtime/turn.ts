@@ -7,6 +7,7 @@ import type { ExecutionScope } from '../shared/execution.ts';
 export interface ReplyDelivery {
   delivered: boolean;
   presentation: 'none' | 'original';
+  withheld?: true;
 }
 
 export interface Turn {
@@ -25,7 +26,7 @@ export interface Turn {
     reason: 'question' | 'approval' | 'credentials' | 'browser',
     message?: string,
     answerChoices?: AnswerChoices,
-    options?: { deferred?: boolean; answered?: boolean; replyToMessageId?: string },
+    options?: { presentation?: Presentation; replyToMessageId?: string },
   ): Promise<boolean>;
   checkInCost?(): { spent: string; plan: string } | undefined;
   confirm(result: unknown): Promise<unknown>;

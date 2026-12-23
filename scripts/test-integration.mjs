@@ -55,7 +55,7 @@ if (process.argv.includes('--run')) {
   const tests = run({
     files,
     concurrency: Math.max(1, Math.floor(availableParallelism() / 2)),
-    execArgv: ['--import', 'tsx'],
+    execArgv: ['--expose-gc', '--import', 'tsx', '--import', './scripts/css-imports.mjs'],
   });
   const timings = {};
   tests.on('test:summary', ({ success, counts, file, duration_ms }) => {
@@ -81,7 +81,9 @@ if (process.argv.includes('--run')) {
     });
   }
   try {
-    await command('pnpm', ['run', 'build']);
+    if (process.platform === 'win32')
+      await command(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'pnpm run build']);
+    else await command('pnpm', ['run', 'build']);
     await command('docker', [
       'build',
       '--file',
@@ -131,6 +133,7 @@ if (process.argv.includes('--run')) {
       'public',
       'desktop/main',
       'desktop/preload',
+      'desktop/runtime',
       'desktop/ui',
       'deployment/self-host',
       'tsconfig.json',

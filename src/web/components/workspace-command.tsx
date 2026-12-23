@@ -1,9 +1,10 @@
 import { useRef } from 'react';
-import { ChevronRight, LoaderCircle } from './icons';
+import { ChevronRight, LoaderCircle } from '../ui/icons';
 import type { WorkspaceCommand } from '../../shared/contracts';
 import type { TrustStep } from '../../shared/trust';
 import { usePageData } from '../hooks/use-page-data';
-import { Dialog, DialogContent, DialogDescription, DialogTitle, Loading, Notice } from './ui';
+import { Dialog, DialogContent, DialogDescription, DialogTitle, Loading, Notice } from '../ui/ui';
+import './workspace-command.css';
 
 type Command = NonNullable<TrustStep['command']>;
 
@@ -76,12 +77,11 @@ export function WorkspaceCommandDialog({ id, onClose }: { id: string; onClose():
       <DialogContent
         className="workspace-command-dialog"
         data-analytics-private
-        onCloseAutoFocus={(event) => {
-          if (opener.current instanceof HTMLElement && opener.current.isConnected) {
-            event.preventDefault();
-            opener.current.focus();
-          }
-        }}
+        finalFocus={() =>
+          opener.current instanceof HTMLElement && opener.current.isConnected
+            ? opener.current
+            : true
+        }
       >
         <DialogTitle>Workspace command</DialogTitle>
         <DialogDescription>Commands run in Nod's isolated workspace.</DialogDescription>

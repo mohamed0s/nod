@@ -38,8 +38,9 @@ function month({ view, timeZone, locale }: UsageReport) {
   const notes = [
     month.planUsd > 0 &&
       ` Your ChatGPT plan covered about ${dollars(month.planUsd)}${month.spentUsd > 0 ? ' more' : ''} at API prices.`,
-    month.unpriced && ' Some usage has no price in Nod, such as a local or free model.',
-    month.backgroundUsd > 0 && ` Background work cost ${dollars(month.backgroundUsd)}.`,
+    month.unpriced &&
+      ' Doesn’t include usage Nod can’t price. Your provider may still charge for it.',
+    month.proactiveUsd > 0 && ` Proactive work cost ${dollars(month.proactiveUsd)}.`,
   ]
     .filter(Boolean)
     .join('');
@@ -133,24 +134,26 @@ export function usagePdf(report: UsageReport, exported: Date) {
   }
   y -= 12;
   line('This month’s runs', 12, true, 22);
+  const dayFormatter = new Intl.DateTimeFormat(locale, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone,
+  });
+  const timeFormatter = new Intl.DateTimeFormat(locale, {
+    ...clockOptions(locale, report.hourCycle),
+    timeZone,
+  });
   let day = '';
   for (const entry of entries) {
     const at = new Date(entry.at);
-    const label = at.toLocaleDateString(locale, {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      timeZone,
-    });
+    const label = dayFormatter.format(at);
     if (label !== day) {
       day = label;
       y -= 6;
       line(label, 9, true, 14);
     }
-    const time = at.toLocaleTimeString(locale, {
-      ...clockOptions(locale, report.hourCycle),
-      timeZone,
-    });
+    const time = timeFormatter.format(at);
     const did = [...new Set(entry.actions.map(actionText))].join(', ');
     line(
       `${time}  ${entry.title}${did ? ` (${did})` : ''}`,

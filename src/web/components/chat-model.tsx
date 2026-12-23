@@ -1,27 +1,17 @@
 import { useEffect, type ReactNode } from 'react';
 import type { Task } from '../../shared/contracts';
-import { appPages } from '../../shared/app-links';
 import { routeModel, type ModelSelection, type WorkUsageResponse } from '../../shared/models';
 import { useModels } from '../hooks/use-models';
 import { usePageData } from '../hooks/use-page-data';
-import { modelOf, taskTarget } from './model-choices';
+import { modelOf, taskTarget } from './model-targets';
 import { ModelPicker, type ModelTarget } from './models';
 
-function ChatModelLine({
-  value,
-  detail,
-  children,
-}: {
-  value: string;
-  detail?: string;
-  children: ReactNode;
-}) {
+function ChatModelLine({ value, children }: { value: string; children: ReactNode }) {
   return (
     <div className="work-model chat-model">
       <span className="work-model-label">Model</span>
       <span className="work-model-value">
         <strong>{value}</strong>
-        {detail && ` · ${detail}`}
       </span>
       {children}
     </div>
@@ -96,17 +86,6 @@ export function NewChatModel({
       value={shown(modelOf(data, chosen ? value : data.selection)?.name, Boolean(chosen))}
     >
       <ModelPicker manageConnections={false} target={target} label="Change" appearance="quiet" />
-    </ChatModelLine>
-  );
-}
-
-export function MainChatModel() {
-  const { data } = useModels();
-  const name = data && modelOf(data, data.selection)?.name;
-  if (!name) return null;
-  return (
-    <ChatModelLine value={name} detail="your default">
-      <a href="/settings/models">Change in {appPages['/settings/models']}</a>
     </ChatModelLine>
   );
 }

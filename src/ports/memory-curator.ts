@@ -1,5 +1,6 @@
 import type { ProviderUsageEvent } from './provider-usage.ts';
 import type { AgentImage } from './agent.ts';
+import type { ModelSelection } from '../shared/models.ts';
 
 export interface MemoryCurator {
   id: string;
@@ -26,9 +27,11 @@ export interface MemoryCurator {
         | 'check';
       instructions: string;
       input: object;
+      varies?: string;
       responseSchema?: Record<string, unknown>;
       images?: AgentImage[];
       automatic?: boolean;
+      model?: ModelSelection;
     },
     signal?: AbortSignal,
     report?: (

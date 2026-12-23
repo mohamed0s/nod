@@ -3,12 +3,13 @@ import { APIError } from '@composio/client';
 import type { Composio, ToolRouterSession } from '@composio/core';
 import { z } from 'zod';
 import { composioActivity } from './activity.ts';
+import { composioReconnectableServices, composioToolkits } from './metadata.ts';
 import { integrationServices, type IntegrationServiceInfo } from '../../shared/integrations.ts';
+import { shorten } from '../../shared/text.ts';
 import { createComposioFiles } from './downloads.ts';
-import type { createComposioProxy } from './proxy.ts';
+import { blockedRequest, type createComposioProxy } from './proxy.ts';
 import { jobMailReader } from './job-mail.ts';
 import { readInboxSnippets, readInboxThreads, readSentEmails } from './sent-email.ts';
-import { readVerificationEmails } from './verification-email.ts';
 import {
   connectionCode,
   connectionReason,
@@ -23,15 +24,7 @@ import {
   type IntegrationSession,
 } from '../../ports/integrations.ts';
 
-const toolkits = [
-  'gmail',
-  'googlecalendar',
-  'googledrive',
-  'googlesheets',
-  'googledocs',
-  'slack',
-  'outlook',
-];
+const toolkits = composioToolkits;
 type ManagedSession = Awaited<ReturnType<Composio['sessions']['create']>> &
   Pick<InstanceType<typeof ToolRouterSession>, 'search' | 'execute'>;
 type AccountIdentity = { expiresAt: number; accountName?: string; accountEmail?: string };
@@ -85,7 +78,7 @@ const accountRouting = z.object({
   }),
 });
 
-function providerFailure(action: string, result: Record<string, unknown>) {
+export function providerFailure(action: string, result: Record<string, unknown>) {
   const data =
     result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : {};
   const detail = [
@@ -97,10 +90,23 @@ function providerFailure(action: string, result: Record<string, unknown>) {
   ].join('; ');
   const permissions = ['needed', 'provided'].flatMap((field) => {
     const value = data[field] ?? result[field];
-    return typeof value === 'string' && value
-      ? [`${field}: ${value.length > 1000 ? `${value.slice(0, 1000)}…` : value}`]
-      : [];
+    return typeof value === 'string' && value ? [`${field}: ${shorten(value, 1000)}`] : [];
   });
+  const dataError =
+    data.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : {};
+  const httpStatus = (value: unknown) =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599
+      ? value
+      : undefined;
+  const status =
+    httpStatus(data.status) ??
+    httpStatus(data.status_code) ??
+    httpStatus(data.code) ??
+    httpStatus(dataError.status) ??
+    httpStatus(dataError.status_code) ??
+    httpStatus(dataError.code) ??
+    httpStatus(result.status) ??
+    httpStatus(result.status_code);
   const text = [...permissions, detail || JSON.stringify(result)].join('; ');
   const log = typeof result.logId === 'string' ? ` (Composio log ${result.logId})` : '';
   const message = `Composio could not complete ${action}: ${text.slice(0, 4000)}${log}`;
@@ -108,7 +114,18 @@ function providerFailure(action: string, result: Record<string, unknown>) {
     /\b(?:missing_scope|insufficient_scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT)\b|insufficient (?:authentication )?scopes/i.test(
       detail,
     );
-  return missingScope ? new IntegrationPermissionError(message) : new Error(message);
+  if (missingScope) return new IntegrationPermissionError(message);
+  const errorLine = typeof result.error === 'string' ? result.error.trim() : '';
+  const statusMatch = /^(?:HTTP\s*|status\s+)([45]\d\d)\b/i.exec(errorLine);
+  const slackRateLimit =
+    data.ok === false &&
+    typeof data.error === 'string' &&
+    /^(?:Slack API error:\s*)?ratelimited$/i.test(data.error.trim());
+  const parsedStatus =
+    status ?? (statusMatch ? Number(statusMatch[1]) : slackRateLimit ? 429 : undefined);
+  return parsedStatus
+    ? Object.assign(new Error(message), { status: parsedStatus })
+    : new Error(message);
 }
 const schemaFields = z.record(z.string(), z.unknown());
 const toolSchemasResult = z.object({
@@ -235,6 +252,12 @@ function proxyRequestFailure(
 
 function connectionFailure(phase: IntegrationConnectionError['phase'], signal?: AbortSignal) {
   return (error: unknown): never => {
+    const cause =
+      !signal?.aborted && error instanceof Error && error.cause instanceof APIError
+        ? error.cause
+        : error;
+    const blocked = cause instanceof APIError ? blockedRequest(`app ${phase}`, cause) : undefined;
+    if (blocked) throw blocked;
     const failure = proxyRequestFailure(error, signal);
     if (failure)
       throw new IntegrationConnectionError(
@@ -245,6 +268,14 @@ function connectionFailure(phase: IntegrationConnectionError['phase'], signal?: 
       );
     throw error;
   };
+}
+
+function connectionRefusal(error: unknown, signal?: AbortSignal) {
+  const failure = proxyRequestFailure(error, signal);
+  const code = connectionCode(failure?.code);
+  return failure && code && (failure.status === 429 || failure.status === 503)
+    ? new IntegrationConnectionError(failure.reason, 'session', failure.status, code)
+    : undefined;
 }
 
 export function createComposioProvider(options: {
@@ -494,6 +525,16 @@ export function createComposioProvider(options: {
     if (!pending) {
       pending = fetchIdentity(id, service, ownerId)
         .then((result) => {
+          if (identities.size >= 256) {
+            const now = Date.now();
+            for (const [entryKey, entry] of identities) {
+              if (entry.expiresAt <= now) identities.delete(entryKey);
+            }
+            if (identities.size >= 256) {
+              const firstKey = identities.keys().next().value;
+              if (firstKey !== undefined) identities.delete(firstKey);
+            }
+          }
           identities.set(key, result);
           return result;
         })
@@ -505,12 +546,9 @@ export function createComposioProvider(options: {
   function session(value: ManagedSession, selectedToolkits: string[]): IntegrationSession {
     const enabled = new Set(selectedToolkits);
     function actionToolkit(action: string) {
-      toolSlug.parse(action);
-      const toolkit = [...enabled]
+      return [...enabled]
         .sort((left, right) => right.length - left.length)
         .find((slug) => action.startsWith(`${slug.toUpperCase()}_`));
-      if (!toolkit) throw new Error('This action is outside the connected apps.');
-      return toolkit;
     }
     return {
       id: value.sessionId,
@@ -523,26 +561,23 @@ export function createComposioProvider(options: {
           throw new Error('This app is not available for connection.');
         return options.proxy.authorize(slug, callbackUrl, { app: serviceName(slug) });
       },
-      async search(query, signal) {
+      async search(query, signal, schemaLimit = 3) {
+        let operation: AbortSignal | undefined;
         try {
           signal?.throwIfAborted();
           const result = await value.search({ query, toolkits: [...enabled] }, { signal });
           signal?.throwIfAborted();
           if (!result.success || result.error != null) throw new Error();
-          const entries = Object.entries(result.toolSchemas).map(
+          const returned = Object.entries(result.toolSchemas).map(
             ([slug, tool]) =>
               [slug, { ...tool, toolkit: schemaToolkit.parse(tool.toolkit) }] as const,
           );
-          const advertised = new Set(entries.map(([slug]) => slug));
-          for (const [slug, tool] of entries) {
+          for (const [slug, tool] of returned) {
             toolSlug.parse(slug);
-            if (
-              !enabled.has(tool.toolkit) ||
-              tool.toolSlug !== slug ||
-              actionToolkit(slug) !== tool.toolkit
-            )
-              throw new Error();
+            if (!enabled.has(tool.toolkit) || tool.toolSlug !== slug) throw new Error();
           }
+          const advertised = new Set(returned.map(([slug]) => slug));
+          const entries = returned.filter(([slug, tool]) => actionToolkit(slug) === tool.toolkit);
           const missing = entries.filter(
             ([, tool]) =>
               tool.hasFullSchema === false || !schemaFields.safeParse(tool.inputSchema).success,
@@ -566,7 +601,7 @@ export function createComposioProvider(options: {
           const exact = entries.filter(([slug]) => requested.has(slug.toLowerCase()));
           const exactMatch = exact.length === requested.size;
           const visible = exactMatch ? exact : entries;
-          const full = !exactMatch && visible.length > 6 ? visible.slice(0, 3) : visible;
+          const full = !exactMatch && visible.length > 6 ? visible.slice(0, schemaLimit) : visible;
           const fullNames = new Set(full.map(([slug]) => slug));
           const hydrate =
             enabled.size > 0 && [...enabled].every((slug) => toolkits.includes(slug))
@@ -574,7 +609,7 @@ export function createComposioProvider(options: {
               : missing;
           for (let start = 0; start < hydrate.length; start += 20) {
             const batch = hydrate.slice(start, start + 20);
-            const operation = signal
+            operation = signal
               ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
               : AbortSignal.timeout(15_000);
             const response = await client.getClient().toolRouter.session.executeMeta(
@@ -617,13 +652,23 @@ export function createComposioProvider(options: {
           };
         } catch (error) {
           signal?.throwIfAborted();
-          throw new Error(
-            `The app tool schemas could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+          const activeSignal = operation ?? signal;
+          const refusal = connectionRefusal(error, activeSignal);
+          if (refusal) throw refusal;
+          const failure = proxyRequestFailure(error, activeSignal);
+          throw Object.assign(
+            new Error(
+              `The app tool schemas could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+            failure?.status === undefined ? {} : { status: failure.status },
+            failure?.reason === 'timeout' || failure?.reason === 'unavailable'
+              ? { reason: failure.reason }
+              : {},
           );
         }
       },
       async offers(action, signal) {
-        actionToolkit(action);
+        toolSlug.parse(action);
         const response = await client
           .getClient()
           .toolRouter.session.executeMeta(
@@ -659,6 +704,7 @@ export function createComposioProvider(options: {
       },
       async execute(action, args, accountId, signal) {
         signal?.throwIfAborted();
+        toolSlug.parse(action);
         const toolkit = actionToolkit(action);
         const result = await value
           .execute(action, args, accountId ? { account: accountId } : undefined, {
@@ -670,21 +716,9 @@ export function createComposioProvider(options: {
               !signal?.aborted && wrapped instanceof Error && wrapped.cause instanceof APIError
                 ? wrapped.cause
                 : wrapped;
-            if (
-              error instanceof APIError &&
-              error.status === 403 &&
-              error.headers?.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
-                'text/html'
-            ) {
-              const ray = error.headers?.get('cf-ray');
-              const rayId = ray && /^[0-9a-f]{16}-[A-Z]{3}$/i.test(ray) ? ray : undefined;
-              throw Object.assign(
-                new Error(
-                  `The app request received HTTP 403 at ${new Date().toISOString()}${rayId ? ` (Cloudflare Ray ID 0x${rayId})` : ''}.`,
-                ),
-                { status: 403 },
-              );
-            }
+            const blocked =
+              error instanceof APIError ? blockedRequest('app request', error) : undefined;
+            if (blocked) throw blocked;
             if (error instanceof APIError && error.status === 404)
               throw Object.assign(
                 new Error(
@@ -692,6 +726,8 @@ export function createComposioProvider(options: {
                 ),
                 { status: 404 },
               );
+            const refusal = connectionRefusal(error, signal);
+            if (refusal) throw refusal;
             const kind = error instanceof Error ? error.constructor.name : '';
             const reason =
               kind === 'APIConnectionTimeoutError'
@@ -720,7 +756,7 @@ export function createComposioProvider(options: {
         return files(result, signal ?? new AbortController().signal);
       },
       async upload(action, file, signal, accountId) {
-        actionToolkit(action);
+        toolSlug.parse(action);
         if (!accountId) throw new Error('Select an account before uploading a file.');
         return options.proxy.upload(value.sessionId, action, file, accountId, signal);
       },
@@ -747,8 +783,6 @@ export function createComposioProvider(options: {
       userId(ownerId);
       return options.proxy.connectionStatus(url, signal);
     },
-    verificationEmails: (accountId, query, signal) =>
-      readVerificationEmails(client.tools, accountId, query, signal),
     sentEmails: (accountId, signal) => readSentEmails(client.tools, accountId, signal),
     inboxSnippets: (accountId, signal) => readInboxSnippets(client.tools, accountId, signal),
     inboxThreads: (accountId, signal) => readInboxThreads(client.tools, accountId, signal),
@@ -1147,6 +1181,9 @@ export function createComposioProvider(options: {
     },
     async deleteSession(id) {
       await client.sessions.delete(id, { signal: AbortSignal.timeout(5_000) });
+    },
+    supportsReconnect(service) {
+      return composioReconnectableServices.includes(service);
     },
     async reconnectAccount(ownerId, service, accountId, callbackUrl) {
       const slug = schemaToolkit.parse(service);

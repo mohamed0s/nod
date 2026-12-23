@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { JobHelperPairing, JobHelperView } from '../../shared/job-helper';
-import { Button, Loading, Notice } from '../components/ui';
+import { Button, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { copyContent } from '../lib/clipboard';

@@ -8,6 +8,7 @@
 !patches/**
 !tsconfig.json
 !vite.config.ts
+!scripts/css-imports.mjs
 !index.html
 !public/
 !public/**
@@ -25,3 +26,9 @@
 !jobs/
 !jobs/workspace/
 !jobs/workspace/**
+!desktop/licenses/speech.md
+!desktop/scripts/engine-dependencies.mjs
+!desktop/scripts/release-tools.mjs
+!desktop/scripts/runtime-build-lock.json
+!desktop/scripts/runtime-inputs.mjs
+!desktop/scripts/speech-sources.mjs

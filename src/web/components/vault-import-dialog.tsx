@@ -3,7 +3,8 @@ import type { VaultImportResult } from '../../shared/contracts';
 import { parsePasswordCsv, type ImportedLogin } from '../../shared/password-import';
 import { api, errorMessage } from '../lib/api';
 import { formatNumber } from '../lib/date-format';
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Notice } from './ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Notice } from '../ui/ui';
+import './vault-details.css';
 
 function logins(count: number) {
   return count === 1 ? '1 login' : `${formatNumber(count)} logins`;
@@ -120,15 +121,13 @@ export function VaultImportDialog({
                 void submit();
               }}
             >
-              <Button asChild variant="outline">
-                <label className="vault-import-file">
-                  {file ? file.name : 'Choose file'}
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(event) => void choose(event.target.files?.[0])}
-                  />
-                </label>
+              <Button variant="outline" render={<label className="vault-import-file" />}>
+                {file ? file.name : 'Choose file'}
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(event) => void choose(event.target.files?.[0])}
+                />
               </Button>
               {file && (
                 <p>

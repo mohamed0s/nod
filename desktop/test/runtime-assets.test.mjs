@@ -29,7 +29,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, posix, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createDesktopLifecycle } from '../main/lifecycle.mjs';
+import { createDesktopLifecycle, startupErrorDetails } from '../main/lifecycle.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { create } from 'tar';
@@ -42,6 +42,7 @@ import {
   findRuntimeAssets,
   installRuntimeArchive,
   openRuntimeAssets,
+  resumableDownload,
   runtimeCacheDirectory,
   seedRuntimeCache,
 } from '../runtime/assets.mjs';
@@ -2277,14 +2278,18 @@ test('engine source includes startup reporting and documentation without site de
     'docs/package.json',
     'docs/src/assets/fixture.png',
     'dist/web/index.html',
+    'dist/web/assets/app-T-oXh31P.js',
+    'dist/web/assets/app-T-oXh31P.js.br',
+    'dist/web/assets/GeistMono-Core-GH_48Mzl.woff2',
+    'dist/web/fonts/GeistMono-Variable.woff2',
     'LICENSE',
     'NOTICE',
     'desktop/main/engine.mjs',
     'desktop/main/feedback.mjs',
     'desktop/main/system-certificates.mjs',
-    'desktop/main/onepassword.mjs',
     'desktop/runtime/index.mjs',
     'desktop/runtime/assets.mjs',
+    'desktop/runtime/database.mjs',
     'desktop/runtime/guest-config.mjs',
   ]) {
     await mkdir(dirname(join(source, path)), { recursive: true });
@@ -2301,12 +2306,17 @@ test('engine source includes startup reporting and documentation without site de
     'Synthetic engine fixture',
   );
   for (const path of [
+    'dist/web/assets/app-T-oXh31P.js',
+    'dist/web/fonts/GeistMono-Variable.woff2',
     'desktop/main/feedback.mjs',
+    'desktop/runtime/database.mjs',
     'src/shared/environment-secrets.mjs',
     'src/shared/literal-masks.mjs',
     'src/shared/startup-feedback-facts.mjs',
   ])
     assert.equal(await readFile(join(target, path), 'utf8'), 'Synthetic engine fixture');
+  await assert.rejects(access(join(target, 'dist/web/assets/app-T-oXh31P.js.br')));
+  await assert.rejects(access(join(target, 'dist/web/assets/GeistMono-Core-GH_48Mzl.woff2')));
   await assert.rejects(access(join(target, 'docs/package.json')));
   await assert.rejects(access(join(target, 'docs/src/assets/fixture.png')));
 });
@@ -2320,7 +2330,6 @@ test('engine source imports only production dependencies outside the development
     join(repository, 'desktop/main/engine.mjs'),
     join(repository, 'desktop/main/feedback.mjs'),
     join(repository, 'desktop/main/system-certificates.mjs'),
-    join(repository, 'desktop/main/onepassword.mjs'),
   ];
   const walk = async (directory) => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -2355,10 +2364,7 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
   await mkdir(join(source, 'node_modules', '.vite'));
   await writeFile(join(source, 'node_modules', '.vite', 'build.mjs'), 'Synthetic build cache');
   await writeFile(join(source, 'node_modules', '.modules.yaml'), 'Synthetic package metadata');
-  await writeFile(
-    join(dependency, 'package.json'),
-    JSON.stringify({ name: 'synthetic-extension', type: 'module', exports: './index.mjs' }),
-  );
+  await mkdir(join(dependency, 'scripts'));
   await writeFile(join(dependency, 'assets', 'value.json'), '{"value":42}');
   await mkdir(join(dependency, 'dist', 'doc'), { recursive: true });
   await writeFile(
@@ -2370,9 +2376,10 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
     'export { default } from "./dist/doc/runtime.mjs";',
   );
   await writeFile(
-    join(dependency, 'cli.mjs'),
-    'import value from "./index.mjs"; console.log(value);',
+    join(dependency, 'scripts', 'native.mjs'),
+    'import value from "../index.mjs"; console.log(value);',
   );
+  await writeFile(join(dependency, 'cli.mjs'), 'import "./scripts/native.mjs";');
   for (const file of [
     'index.d.ts',
     'index.d.mts',
@@ -2382,7 +2389,6 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
     'test/index.test.mjs',
     'docs/index.md',
     'examples/demo.mjs',
-    'scripts/build.mjs',
     'tsconfig.json',
   ]) {
     await mkdir(dirname(join(dependency, file)), { recursive: true });
@@ -2398,6 +2404,8 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
         'synthetic-linux': '1.0.0',
         '@synthetic/intel': '1.0.0',
         'onnxruntime-node': '1.0.0',
+        esbuild: '1.0.0',
+        '@esbuild/darwin-arm64': '1.0.0',
       },
       devDependencies: { 'synthetic-tool': '1.0.0' },
     }),
@@ -2408,6 +2416,7 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
       name: 'synthetic-extension',
       type: 'module',
       exports: './index.mjs',
+      bin: './cli.mjs',
       dependencies: { 'synthetic-helper': '2.0.0' },
     }),
   );
@@ -2438,7 +2447,27 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
       await writeFile(join(directory, 'onnxruntime_binding.node'), 'synthetic native binary');
     }
   }
+  const executables = ['esbuild', '@esbuild/darwin-arm64'].map((name) =>
+    join('node_modules', name, 'bin', 'esbuild'),
+  );
+  for (const path of executables) {
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await writeFile(
+      join(source, dirname(path), '..', 'package.json'),
+      JSON.stringify({ version: '1.0.0' }),
+    );
+    await writeFile(join(source, path), 'synthetic build tool', { mode: 0o755 });
+  }
+  const libraries = join('node_modules', 'onnxruntime-node', 'bin', 'napi-v3', 'darwin', 'arm64');
+  for (const name of ['lib.1.dylib', 'lib.1.2.dylib'])
+    await writeFile(join(source, libraries, name), 'synthetic library');
   await copyEngineDependencies({ root: source, target });
+  const [tool, binary] = await Promise.all(executables.map((path) => realpath(join(target, path))));
+  assert.equal(tool, binary);
+  assert.equal(await readFile(tool, 'utf8'), 'synthetic build tool');
+  const packaged = join(target, libraries);
+  assert.equal(await readlink(join(packaged, 'lib.1.2.dylib')), 'lib.1.dylib');
+  assert.equal(await readFile(join(packaged, 'lib.1.2.dylib'), 'utf8'), 'synthetic library');
   for (const path of [
     'synthetic-linux',
     '@synthetic/intel',
@@ -2459,7 +2488,6 @@ test('packaged engine loads dynamic dependencies and binary links outside the ch
       'test',
       'docs',
       'examples',
-      'scripts',
       'tsconfig.json',
     ].map((file) => `synthetic-extension/${file}`),
   ])
@@ -2659,10 +2687,7 @@ test('runtime installation refuses insufficient storage without removing saved c
     }),
     { code: 'RUNTIME_DISK_SPACE' },
   );
-  assert.deepEqual(
-    (await readdir(options.cacheRoot)).sort(),
-    [options.release.id, 'previous-runtime'].sort(),
-  );
+  assert.deepEqual((await readdir(options.cacheRoot)).sort(), ['previous-runtime']);
   assert.equal(await findRuntimeAssets(options), undefined);
   assert.equal(await readFile(join(saved, 'saved'), 'utf8'), 'preserved');
   assert.equal(await assetHash(options.archivePath), archiveHash);
@@ -2890,6 +2915,8 @@ test('runtime download keeps a slow connection going and resumes its saved bytes
       assert.ok(saved.includes(partial));
       assert.ok(saved.every((name) => [partial, stalled.release.id].includes(name)));
       assert.equal(await findRuntimeAssets(stalled), undefined);
+      if (server !== 'resumes')
+        await writeFile(join(stalled.cacheRoot, partial), Buffer.alloc(half));
       const ranges = [];
       const resumed = await openRuntimeAssets({
         ...stalled,
@@ -3078,6 +3105,78 @@ test('a saved archive still needs every file hash to pass before the runtime is 
   assert.equal(await findRuntimeAssets(options), undefined);
   await assert.rejects(stat(join(assets.root, '.ready.json')), { code: 'ENOENT' });
   await assert.rejects(stat(join(assets.root, options.release.files[1].path)), { code: 'ENOENT' });
+});
+
+test('a resumed download saves the response while extraction waits for the disk', async (t) => {
+  const options = await fixture(t);
+  const saved = Buffer.alloc(1024 * 1024, 1);
+  const tail = Buffer.from('end');
+  const path = join(options.cacheRoot, 'incomplete');
+  await mkdir(options.cacheRoot);
+  await writeFile(path, saved);
+  const bytes = saved.length + tail.length;
+  const { stream } = await resumableDownload(
+    'https://runtime.example.invalid/fixture.tar.gz',
+    path,
+    {
+      bytes,
+      fetch: async () =>
+        new Response(tail, {
+          status: 206,
+          headers: { 'content-range': `bytes ${saved.length}-${bytes - 1}/${bytes}` },
+        }),
+    },
+  );
+  const chunks = [];
+  for await (const chunk of stream({ signal: t.signal })) {
+    if (!chunks.length) {
+      for (let i = 0; i < 100 && (await stat(path)).size < bytes; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal((await stat(path)).size, bytes);
+    }
+    chunks.push(chunk);
+  }
+  assert.deepEqual(Buffer.concat(chunks), Buffer.concat([saved, tail]));
+});
+
+test('a runtime download discards a corrupt prefix when decoding fails during a resume', async (t) => {
+  for (const prefix of [1024 * 1024, 16]) {
+    const options = await fixture(t);
+    const archive = options.release.archive;
+    archive.bytes += prefix;
+    const partial = join(
+      options.cacheRoot,
+      `${options.release.id}.${archive.sha256.slice(0, 12)}.download`,
+    );
+    await mkdir(options.cacheRoot);
+    await writeFile(partial, Buffer.alloc(prefix));
+    let cancelled = false;
+    const download = await openRuntimeAssets({
+      ...options,
+      downloadUrl: 'https://runtime.example.invalid/fixture.tar.gz',
+      stallTimeout: 1000,
+      fetch: async (url, { headers, signal }) => {
+        assert.equal(headers.range, `bytes=${prefix}-`);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              signal.addEventListener('abort', () => controller.error(signal.reason));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          {
+            status: 206,
+            headers: { 'content-range': `bytes ${prefix}-${archive.bytes - 1}/${archive.bytes}` },
+          },
+        );
+      },
+    });
+    await assert.rejects(download.done, (error) => error.cause?.code === 'Z_DATA_ERROR');
+    assert.equal(cancelled, true);
+    await assert.rejects(stat(partial), { code: 'ENOENT' });
+  }
 });
 
 test('a short saved download survives an offline lookup and resumes only on an explicit retry', async (t) => {
@@ -3457,7 +3556,8 @@ async function macRuntimePrepare(home, assets, overrides = {}) {
     stageGuestImage,
     guestDiskIsEmpty,
   } = await import('../runtime/index.mjs');
-  const { guestConfiguration, protectGuest } = await import('../runtime/guest-config.mjs');
+  const { guestConfiguration, guestSwap, protectGuest, restartFailedEngine } =
+    await import('../runtime/guest-config.mjs');
   const source = await readFile(new URL('../runtime/index.mjs', import.meta.url), 'utf8');
   return runInNewContext(
     `${source.slice(source.indexOf('async function prepare('), source.indexOf('export async function preloadRuntimeImages('))}; prepare`,
@@ -3484,6 +3584,12 @@ async function macRuntimePrepare(home, assets, overrides = {}) {
       hostCpus: () => [{}, {}],
       guestConfiguration,
       protectGuest,
+      guestSwap,
+      restartFailedEngine,
+      setInterval,
+      clearInterval,
+      AbortController,
+      AbortSignal,
       availablePort,
       retainStopExecutable,
       stageGuestImage,
@@ -3571,6 +3677,20 @@ test('Linux first starts use verified stream copies, repair old empty disks and 
     { name: 'completed setup', existing: true, empty: true, initializing: false },
     { name: 'linked owner disk', existing: true, linked: true },
     { name: 'missing local state', existing: true, owner: true, missingState: true },
+    {
+      name: 'host data ready with a previous guest',
+      existing: true,
+      owner: true,
+      missingState: true,
+      pendingMove: false,
+    },
+    {
+      name: 'lost state before migration',
+      existing: true,
+      owner: true,
+      missingState: true,
+      pendingMove: true,
+    },
     { name: 'missing Lima configuration', owner: true, missingConfig: true },
     { name: 'failed guest protection', protectionFails: true },
   ]) {
@@ -3636,7 +3756,11 @@ test('Linux first starts use verified stream copies, repair old empty disks and 
         access: (path, ...args) =>
           path === '/dev/kvm' ? Promise.resolve() : access(path, ...args),
         guestConfiguration: (options) => guestConfiguration({ ...options, platform: 'linux' }),
-        execute: async (command, args) => {
+        execute: async (command, args, { env }) => {
+          const instance = join(env.LIMA_HOME, 'nod');
+          const configPath = join(instance, 'lima.yaml');
+          const disk = join(instance, 'disk');
+          if (scenario.missingState) assert.notEqual(env.LIMA_HOME, limaHome);
           calls.push(args[0]);
           if (args[0] === 'list') return running ? 'Running' : 'Stopped';
           if (args[0] === 'stop') running = false;
@@ -3671,7 +3795,26 @@ test('Linux first starts use verified stream copies, repair old empty disks and 
         },
       });
       const attempt = () =>
-        prepare({ dataRoot, resourcesPath: root, preserveRuntimeCache: true }, () => {});
+        prepare(
+          {
+            dataRoot,
+            resourcesPath: root,
+            preserveRuntimeCache: true,
+            database: { pendingMove: scenario.pendingMove },
+          },
+          () => {},
+        );
+      if (scenario.pendingMove === false) {
+        assert.equal(await attempt(), 'ready');
+        const replacement = JSON.parse(await readFile(statePath, 'utf8')).limaHome;
+        assert.notEqual(replacement, limaHome);
+        assert.deepEqual(await readFile(join(replacement, 'nod/disk')), guest);
+        assert.equal(await attempt(), 'ready');
+        assert.equal(calls.filter((cmd) => cmd === 'create').length, 1);
+        assert.ok(!calls.includes('delete'));
+        assert.equal(await readFile(disk, 'utf8'), 'Synthetic owner data');
+        return;
+      }
       if (scenario.missingState || scenario.missingConfig) {
         await assert.rejects(
           attempt(),
@@ -3737,9 +3880,9 @@ test('Linux guests run under QEMU for the host architecture with only the read-o
     );
 });
 
-test('Mac startup repairs existing guests before Docker and refuses failed or stopped protection', async (t) => {
-  const { protectGuest } = await import('../runtime/guest-config.mjs');
-  for (const outcome of ['ready', 'failed', 'aborted']) {
+test('Mac startup repairs existing guests before Docker, turns on low-memory swap, and refuses failed or stopped protection', async (t) => {
+  const { guestSwap, protectGuest } = await import('../runtime/guest-config.mjs');
+  for (const outcome of ['ready', 'no-module', 'failed', 'aborted', 'swap-failed', 'high-memory']) {
     await t.test(outcome, async () => {
       const root = await mkdtemp(join(tmpdir(), 'nod-guest-start-'));
       t.after(() => rm(root, { recursive: true, force: true }));
@@ -3773,22 +3916,27 @@ test('Mac startup repairs existing guests before Docker and refuses failed or st
       );
       const signal = new AbortController();
       const calls = [];
+      const inputs = [];
       const prepare = await macRuntimePrepare(root, assets, {
+        ...(outcome === 'high-memory' && { totalmem: () => 16 * 1024 ** 3 }),
         execute: async (command, args, options) => {
           calls.push(args[0]);
           if (args[0] === 'shell') {
-            assert.equal(calls.at(-2), 'start');
             assert.deepEqual(Array.from(args), ['shell', 'nod', 'sudo', 'bash', '-s']);
-            assert.equal(options.input, protectGuest);
+            inputs.push(options.input);
             if (outcome === 'aborted') signal.abort(new Error('Synthetic stop'));
-            if (outcome !== 'ready')
+            if (
+              outcome === 'failed' ||
+              outcome === 'aborted' ||
+              (outcome === 'swap-failed' && options.input === guestSwap)
+            )
               throw Object.assign(new Error('Synthetic protection failure'), {
                 details: 'Synthetic parser error',
               });
           }
-          return '';
+          return outcome === 'no-module' && options.input === guestSwap ? 'zram-missing\n' : '';
         },
-        finishRuntime: async () => calls.push('database'),
+        finishRuntime: async ({ swap }) => calls.push(swap ? 'database-swap' : 'database'),
       });
       const options = {
         dataRoot,
@@ -3796,20 +3944,232 @@ test('Mac startup repairs existing guests before Docker and refuses failed or st
         preserveRuntimeCache: true,
         signal: signal.signal,
       };
-      if (outcome === 'ready') {
+      if (outcome === 'ready' || outcome === 'no-module' || outcome === 'high-memory') {
         await prepare(options, () => calls.push('starting'));
-        assert.deepEqual(calls, ['starting', 'start', 'shell', 'info', 'database']);
+        assert.deepEqual(
+          inputs,
+          outcome === 'high-memory' ? [protectGuest] : [protectGuest, guestSwap],
+        );
+        assert.deepEqual(calls, [
+          'list',
+          'starting',
+          'start',
+          ...inputs.map(() => 'shell'),
+          'info',
+          outcome === 'ready' ? 'database-swap' : 'database',
+        ]);
       } else {
         await assert.rejects(
           prepare(options, () => calls.push('starting')),
           outcome === 'aborted'
             ? /Synthetic stop/
-            : { code: 'NOD_COMPUTER_PROTECTION_FAILED', details: 'Synthetic parser error' },
+            : {
+                code:
+                  outcome === 'swap-failed'
+                    ? 'NOD_COMPUTER_SWAP_FAILED'
+                    : 'NOD_COMPUTER_PROTECTION_FAILED',
+                details: 'Synthetic parser error',
+              },
         );
-        assert.deepEqual(calls, ['starting', 'start', 'shell']);
+        assert.deepEqual(
+          inputs,
+          outcome === 'swap-failed' ? [protectGuest, guestSwap] : [protectGuest],
+        );
+        assert.equal(calls.includes('info'), false);
       }
     });
   }
+});
+
+test('the guest engine restart touches the service only when it has failed', async () => {
+  const { execute } = await import('../runtime/index.mjs');
+  const { restartFailedEngine } = await import('../runtime/guest-config.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'nod-guest-engine-'));
+  try {
+    const calls = join(root, 'calls');
+    await writeFile(
+      join(root, 'systemctl'),
+      `#!/bin/sh\necho "$*" >> "${calls}"\n[ "$1" != is-failed ] || [ -f "${root}/failed" ]\n`,
+      { mode: 0o755 },
+    );
+    const run = () =>
+      execute('/bin/bash', ['-s'], {
+        input: restartFailedEngine,
+        env: { PATH: `${root}:/usr/bin:/bin` },
+      });
+    await run();
+    assert.equal(await readFile(calls, 'utf8'), 'is-failed --quiet nod-docker\n');
+    await rm(calls);
+    await writeFile(join(root, 'failed'), '');
+    await run();
+    assert.equal(
+      await readFile(calls, 'utf8'),
+      'is-failed --quiet nod-docker\nreset-failed nod-docker\nrestart nod-docker\n',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Mac startup restarts a failed container engine while start waits, stops after five tries and keeps the guest error', async (t) => {
+  const { guestSwap, restartFailedEngine } = await import('../runtime/guest-config.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'nod-guest-engine-start-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const assets = join(root, 'assets');
+  const dataRoot = join(root, 'profile');
+  const identity = createHash('sha256').update(dataRoot).digest('hex').slice(0, 12);
+  const limaHome = join(root, '.nod-desktop', identity);
+  await mkdir(join(limaHome, 'nod'), { recursive: true });
+  await mkdir(join(assets, 'lima/bin'), { recursive: true });
+  await mkdir(join(dataRoot, 'desktop-runtime'), { recursive: true });
+  await writeFile(join(assets, 'lima/bin/limactl'), 'Synthetic Lima executable');
+  await writeFile(
+    join(assets, 'manifest.json'),
+    JSON.stringify({
+      version: 1,
+      platform: `darwin-${process.arch}`,
+      guest: { file: 'guest.img', sha256: '1'.repeat(64) },
+      dockerGuest: { file: 'docker-guest.tar.gz', sha256: '2'.repeat(64) },
+      images: [],
+    }),
+  );
+  await writeFile(
+    join(dataRoot, 'desktop-runtime/state.json'),
+    JSON.stringify({ version: 1, limaHome, port: 54329, password: '3'.repeat(64) }),
+  );
+  await writeFile(
+    join(limaHome, 'nod/lima.yaml'),
+    JSON.stringify({
+      mounts: [{ location: assets, mountPoint: '/opt/nod-assets', writable: false }],
+    }),
+  );
+  const run = async (behaviour) => {
+    const calls = [];
+    let tick;
+    let cleared = 0;
+    const prepare = await macRuntimePrepare(root, assets, {
+      setInterval: (callback) => {
+        tick = callback;
+        return 1;
+      },
+      clearInterval: (id) => {
+        if (id) cleared += 1;
+      },
+      execute: (command, args, options) =>
+        options?.input === guestSwap
+          ? ''
+          : behaviour({
+              calls,
+              args,
+              options,
+              sshReady: () => options?.expect?.[0]?.onMatch?.(),
+              tick: () => tick?.(),
+              hasInterval: () => Boolean(tick),
+              restart: options?.input === restartFailedEngine,
+            }),
+      finishRuntime: async () => calls.push('database'),
+    });
+    const outcome = await prepare(
+      { dataRoot, resourcesPath: root, preserveRuntimeCache: true },
+      () => calls.push('starting'),
+    ).then(
+      () => undefined,
+      (error) => error,
+    );
+    return { calls, cleared, outcome };
+  };
+  let restarted;
+  const restart = new Promise((resolve) => (restarted = resolve));
+  const recovered = await run(
+    async ({ calls, args, sshReady, tick, hasInterval, restart: isRestart }) => {
+      if (args[0] === 'start') {
+        calls.push('start');
+        assert.equal(hasInterval(), false);
+        sshReady();
+        assert.equal(hasInterval(), true);
+        tick();
+        await restart;
+      } else if (args[0] === 'shell') {
+        calls.push(isRestart ? 'restart' : 'protect');
+        if (isRestart) restarted();
+      } else calls.push(args[0]);
+      return '';
+    },
+  );
+  assert.equal(recovered.outcome, undefined);
+  assert.deepEqual(recovered.calls, [
+    'list',
+    'starting',
+    'start',
+    'restart',
+    'protect',
+    'info',
+    'database',
+  ]);
+  assert.ok(recovered.cleared >= 1);
+  let finishPending;
+  const pendingRestart = new Promise((resolve) => (finishPending = resolve));
+  const capped = await run(async ({ calls, args, sshReady, tick, restart: isRestart }) => {
+    if (args[0] === 'start') {
+      sshReady();
+      tick();
+      tick();
+      tick();
+      finishPending();
+      await new Promise(setImmediate);
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        tick();
+        await new Promise(setImmediate);
+      }
+    } else if (args[0] === 'shell' && isRestart) {
+      calls.push('restart');
+      if (calls.length === 1) await pendingRestart;
+    }
+    return '';
+  });
+  assert.equal(capped.calls.filter((call) => call === 'restart').length, 5);
+  let aborted = false;
+  const abortedInFlight = await run(
+    async ({ args, options, sshReady, tick, restart: isRestart }) => {
+      if (args[0] === 'shell' && isRestart)
+        return new Promise((resolve, reject) => {
+          options.signal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              reject(new Error('Nod setup was cancelled.'));
+            },
+            { once: true },
+          );
+        });
+      if (args[0] === 'start') {
+        sshReady();
+        tick();
+        await new Promise(setImmediate);
+      }
+      return '';
+    },
+  );
+  assert.equal(abortedInFlight.outcome, undefined);
+  assert.equal(aborted, true);
+  const failed = await run(async ({ args, sshReady, tick, restart: isRestart }) => {
+    if (args[0] === 'shell' && isRestart)
+      throw Object.assign(new Error('Synthetic restart failure'), {
+        details: 'Synthetic guest output',
+      });
+    if (args[0] === 'start') {
+      sshReady();
+      tick();
+      await new Promise(setImmediate);
+      throw Object.assign(new Error('Synthetic engine stall'), {
+        code: 'NOD_COMPUTER_DOCKER_UNAVAILABLE',
+        details: 'Synthetic start output',
+      });
+    }
+    return '';
+  });
+  assert.equal(failed.outcome.code, 'NOD_COMPUTER_DOCKER_UNAVAILABLE');
+  assert.match(failed.outcome.details, /Synthetic start output[\s\S]*Synthetic guest output/);
 });
 
 test('first-start recovery survives failed starts, cancellation, interrupted creation and failed cleanup without replacing owner data', async (t) => {
@@ -3862,10 +4222,13 @@ test('first-start recovery survives failed starts, cancellation, interrupted cre
       let first = true;
       let refuseRemoval = scenario.removalFails;
       const prepare = await macRuntimePrepare(root, assets, {
+        totalmem: () => (first ? 8 : 16) * 1024 ** 3,
         execute: async (command, args) => {
           calls.push(Array.from(args).slice(0, 3).join(' '));
           if (args[0] === 'create') {
             await mkdir(join(limaHome, 'nod'), { recursive: true });
+            const created = JSON.parse(await readFile(args.at(-1), 'utf8'));
+            assert.equal(created.memory, first ? '2560MiB' : '6GiB');
             if (!(first && scenario.noConfig)) await copyFile(args.at(-1), configPath);
             if (first && scenario.createFails) {
               first = false;
@@ -3926,8 +4289,18 @@ test('first-start recovery survives failed starts, cancellation, interrupted cre
   }
 });
 
-test('Mac runtime updates stop the old guest before changing its assets mount', async (t) => {
-  for (const initial of ['Running', 'Broken', 'Stopped', 'refused', 'stop-error', 'aborted']) {
+test('Mac runtime updates stop the old guest before changing its assets mount or low-memory allocation', async (t) => {
+  for (const initial of [
+    'Running',
+    'Broken',
+    'Stopped',
+    'low-memory-only',
+    'high-memory-unchanged',
+    'broken-unchanged',
+    'refused',
+    'stop-error',
+    'aborted',
+  ]) {
     await t.test(initial, async (t) => {
       const root = await mkdtemp(join(tmpdir(), 'nod-guest-update-'));
       t.after(() => rm(root, { recursive: true, force: true }));
@@ -3936,8 +4309,18 @@ test('Mac runtime updates stop the old guest before changing its assets mount', 
       const identity = createHash('sha256').update(dataRoot).digest('hex').slice(0, 12);
       const limaHome = join(root, '.nod-desktop', identity);
       const configuration = join(limaHome, 'nod/lima.yaml');
+      const sameAssets = ['low-memory-only', 'high-memory-unchanged', 'broken-unchanged'].includes(
+        initial,
+      );
       const old = {
-        mounts: [{ location: join(root, 'old'), mountPoint: '/opt/nod-assets', writable: false }],
+        memory: '4GiB',
+        mounts: [
+          {
+            location: sameAssets ? assets : join(root, 'old'),
+            mountPoint: '/opt/nod-assets',
+            writable: false,
+          },
+        ],
       };
       await mkdir(join(limaHome, 'nod'), { recursive: true });
       await mkdir(join(assets, 'lima/bin'), { recursive: true });
@@ -3964,25 +4347,29 @@ test('Mac runtime updates stop the old guest before changing its assets mount', 
       );
       await writeFile(configuration, JSON.stringify(old));
       const controller = new AbortController();
-      let state = initial;
+      let state = initial === 'broken-unchanged' ? 'Broken' : sameAssets ? 'Running' : initial;
       const commands = [];
+      const highMemory = initial === 'high-memory-unchanged' || initial === 'broken-unchanged';
       const prepare = await macRuntimePrepare(root, assets, {
+        totalmem: () => (highMemory ? 16 : 8) * 1024 ** 3,
         waitFor: async (operation) => operation(),
         execute: async (_command, args) => {
           commands.push(args[0]);
           if (args[0] === 'list') return state;
           if (args[0] === 'stop') {
+            if (state === 'Broken' && !args.includes('--force'))
+              throw new Error('Guest agent is unavailable.');
+            if (state === 'Running') assert.ok(!args.includes('--force'));
             assert.deepEqual(JSON.parse(await readFile(configuration, 'utf8')), old);
             if (initial === 'aborted') controller.abort(new Error('Synthetic update stop'));
             if (initial !== 'refused') state = 'Stopped';
             if (initial === 'stop-error') throw new Error('Synthetic stop failure');
           }
           if (args[0] === 'start') {
-            assert.equal(state, 'Stopped');
-            assert.equal(
-              JSON.parse(await readFile(configuration, 'utf8')).mounts[0].location,
-              assets,
-            );
+            if (initial !== 'high-memory-unchanged') assert.equal(state, 'Stopped');
+            const updated = JSON.parse(await readFile(configuration, 'utf8'));
+            assert.equal(updated.mounts[0].location, assets);
+            assert.equal(updated.memory, highMemory ? '4GiB' : '2560MiB');
           }
           return '';
         },
@@ -4005,7 +4392,7 @@ test('Mac runtime updates stop the old guest before changing its assets mount', 
         await prepare(options, () => {});
         assert.equal(
           commands.filter((command) => command === 'stop').length,
-          initial === 'Stopped' ? 0 : 1,
+          initial === 'Stopped' || initial === 'high-memory-unchanged' ? 0 : 1,
         );
         assert.ok(commands.includes('start'));
       }
@@ -4476,6 +4863,71 @@ test('stopping a runtime command reports cancellation and timeouts', async () =>
       return true;
     },
   );
+  const expect = {
+    output: /The essential requirement 1 of \d+ is satisfied/,
+    within: 1000,
+    message: 'Synthetic boot stalled',
+    code: 'NOD_COMPUTER_BOOT_STALLED',
+  };
+  await assert.rejects(
+    execute(
+      process.execPath,
+      ['-e', 'process.stderr.write("vm state change: running\\n"); setTimeout(() => {}, 60_000)'],
+      { timeout: 10_000, expect },
+    ),
+    (error) => {
+      assert.equal(error.message, 'Synthetic boot stalled');
+      assert.equal(error.code, 'NOD_COMPUTER_BOOT_STALLED');
+      assert.match(error.details, /vm state change: running/);
+      return true;
+    },
+  );
+  let matched = 0;
+  assert.equal(
+    await execute(
+      process.execPath,
+      [
+        '-e',
+        'process.stderr.write("The essential requirement 1 of 3"); setTimeout(() => process.stderr.write(" is satisfied\\n"), 50); setTimeout(() => console.log("ready"), 1500)',
+      ],
+      { timeout: 10_000, expect: { ...expect, onMatch: () => (matched += 1) } },
+    ),
+    'ready',
+  );
+  assert.equal(matched, 1);
+  const engine = {
+    output: /The optional requirement \d+ of \d+ is satisfied/,
+    after: 'NOD_COMPUTER_BOOT_STALLED',
+    within: 600,
+    message: 'Synthetic engine stalled',
+    code: 'NOD_COMPUTER_DOCKER_UNAVAILABLE',
+  };
+  await assert.rejects(
+    execute(
+      process.execPath,
+      [
+        '-e',
+        'process.stderr.write("The essential requirement 1 of 3 is satisfied\\n"); setTimeout(() => {}, 60_000)',
+      ],
+      { timeout: 10_000, expect: [expect, engine] },
+    ),
+    (error) => {
+      assert.equal(error.message, 'Synthetic engine stalled');
+      assert.equal(error.code, 'NOD_COMPUTER_DOCKER_UNAVAILABLE');
+      return true;
+    },
+  );
+  assert.equal(
+    await execute(
+      process.execPath,
+      [
+        '-e',
+        'setTimeout(() => process.stderr.write("The essential requirement 1 of 3 is satisfied\\n"), 700); setTimeout(() => process.stderr.write("The optional requirement 1 of 1 is satisfied\\n"), 1000); setTimeout(() => console.log("ready"), 1300)',
+      ],
+      { timeout: 10_000, expect: [expect, engine] },
+    ),
+    'ready',
+  );
   await assert.rejects(execute(join(tmpdir(), 'nod-synthetic-missing-program'), []), (error) => {
     assert.equal(error.code, undefined);
     assert.equal(startupErrorFacts(error).errno, 'ENOENT');
@@ -4510,11 +4962,19 @@ test('runtime networks parse docker output that arrives with WSL diagnostics', a
     `process.stderr.write(Buffer.from(${JSON.stringify(warning)}));\nprocess.stdout.write(${JSON.stringify(JSON.stringify([network]))});`,
   );
   const runDocker = (args, extra = {}) => execute(process.execPath, [docker, ...args], extra);
-  await ensureNetwork(runDocker, {
-    name: 'nod-control-fixture',
-    subnet: '172.30.1.0/24',
-    bridge: 'nod-control',
-  });
+  const expected = { name: 'nod-control-fixture', subnet: '172.30.1.0/24', bridge: 'nod-control' };
+  await ensureNetwork(runDocker, expected);
+  await writeFile(
+    docker,
+    `process.stderr.write(Buffer.concat([Buffer.from(${JSON.stringify(warning)}), Buffer.from("Error response from daemon: network nod-control-fixture not found")])); process.exitCode = 1;`,
+  );
+  const calls = [];
+  await ensureNetwork(async (args) => {
+    calls.push(args[1]);
+    if (calls.length === 1) return runDocker(args);
+    return JSON.stringify([network]);
+  }, expected);
+  assert.deepEqual(calls, ['inspect', 'create', 'inspect']);
 });
 
 test('runtime networks reject isolation drift before any workload can start', async () => {
@@ -4547,6 +5007,44 @@ test('runtime networks reject isolation drift before any workload can start', as
     await assert.rejects(ensureNetwork(async () => JSON.stringify([drifted]), expected));
   }
   await ensureNetwork(async () => JSON.stringify([network]), expected);
+  const inspections = [
+    ['network', 'inspect', expected.name],
+    ['network', 'inspect', '--format', '[{{json .}}]', expected.name],
+  ];
+  for (const partial of ['', '[{"Driver":', '[]']) {
+    const calls = [];
+    await ensureNetwork(async (args) => {
+      calls.push(args);
+      return args.includes('--format') ? JSON.stringify([network]) : partial;
+    }, expected);
+    assert.deepEqual(calls, inspections);
+  }
+  const calls = [];
+  await assert.rejects(
+    ensureNetwork(async (args) => {
+      calls.push(args);
+      return '[{';
+    }, expected),
+  );
+  assert.deepEqual(calls, inspections);
+  calls.length = 0;
+  await assert.rejects(
+    ensureNetwork(async (args) => {
+      calls.push(args);
+      throw new Error('Docker is unavailable.');
+    }, expected),
+    /Docker is unavailable/,
+  );
+  assert.deepEqual(calls, [['network', 'inspect', expected.name]]);
+  calls.length = 0;
+  await ensureNetwork(async (args) => {
+    calls.push(args[1]);
+    if (calls.length === 1)
+      throw new Error('Error response from daemon: network ' + expected.name + ' not found');
+    if (calls.length === 3) return '[{';
+    return JSON.stringify([network]);
+  }, expected);
+  assert.deepEqual(calls, ['inspect', 'create', 'inspect', 'inspect']);
 });
 
 test('runtime replaces owned containers even with unchanged images and retains their data volumes', async () => {
@@ -4574,13 +5072,17 @@ test('runtime replaces owned containers even with unchanged images and retains t
   await replaceContainer(
     async (command) => {
       calls.push(command);
+      if (calls.length === 1) return '[{';
       return command[1] === 'inspect' ? JSON.stringify([current]) : '';
     },
     name,
     image,
     args,
   );
-  assert.equal(calls.at(-1)[0], 'run');
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ['container', 'container', 'stop', 'rm', 'run'],
+  );
   assert.ok(calls.at(-1).includes('nod-workspace-synthetic:/workspace'));
   for (const changed of [
     { ...current, Config: { Labels: {} } },
@@ -4599,115 +5101,6 @@ test('runtime replaces owned containers even with unchanged images and retains t
       ),
     );
     assert.ok(!commands.some(([command]) => command === 'stop' || command === 'rm'));
-  }
-});
-
-test('runtime retries reuse only the same owned PostgreSQL container with unchanged storage, port and security', async () => {
-  const { replaceContainer } = await import('../runtime/index.mjs');
-  const name = 'nod-postgres-fixture';
-  const image = `sha256:${'a'.repeat(64)}`;
-  const args = [
-    '--network',
-    'nod-control-fixture',
-    '--publish',
-    '127.0.0.1:54329:5432',
-    '--volume',
-    `${name}:/var/lib/postgresql/data`,
-  ];
-  const original = {
-    Id: 'synthetic-postgres-container',
-    Image: image,
-    Config: { Labels: { 'dev.nod.desktop.experiment': 'true' }, Env: ['POSTGRES_DB=nod'] },
-    Mounts: [{ Type: 'volume', Name: name, Destination: '/var/lib/postgresql/data', RW: true }],
-    HostConfig: {
-      Privileged: false,
-      NetworkMode: 'nod-control-fixture',
-      PortBindings: { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '54329' }] },
-    },
-    NetworkSettings: { Networks: { 'nod-control-fixture': { NetworkID: 'owned-control' } } },
-    State: { Running: true },
-  };
-  const reuse = await replaceContainer(
-    async (args) => (args[1] === 'inspect' ? JSON.stringify([original]) : ''),
-    name,
-    image,
-    args,
-    { remember: true },
-  );
-  for (const change of [
-    undefined,
-    (value) => {
-      value.Id = 'replacement';
-    },
-    (value) => {
-      value.Image = `sha256:${'b'.repeat(64)}`;
-    },
-    (value) => {
-      value.State.Running = false;
-    },
-    (value) => {
-      value.HostConfig.Privileged = true;
-    },
-    (value) => {
-      value.HostConfig.PortBindings['5432/tcp'][0].HostIp = '0.0.0.0';
-    },
-    (value) => {
-      value.HostConfig.PortBindings['5432/tcp'][0].HostPort = '54330';
-    },
-    (value) => {
-      value.HostConfig.NetworkMode = 'host';
-    },
-    (value) => {
-      value.Config.Env = ['POSTGRES_DB=foreign'];
-    },
-    (value) => {
-      value.NetworkSettings.Networks['nod-control-fixture'].NetworkID = 'foreign';
-    },
-  ]) {
-    const current = structuredClone(original);
-    change?.(current);
-    const commands = [];
-    await replaceContainer(
-      async (args) => {
-        commands.push(args);
-        return args[1] === 'inspect' ? JSON.stringify([current]) : '';
-      },
-      name,
-      image,
-      args,
-      { reuse },
-    );
-    if (!change) assert.deepEqual(commands, [['container', 'inspect', name]]);
-    else
-      assert.deepEqual(
-        commands.filter((args) => ['stop', 'rm', 'run'].includes(args[0])).map((args) => args[0]),
-        ['stop', 'rm', 'run'],
-      );
-  }
-  for (const change of [
-    (value) => {
-      value.Config.Labels = {};
-    },
-    (value) => {
-      value.Mounts[0].Name = 'foreign-data';
-    },
-  ]) {
-    const current = structuredClone(original);
-    change(current);
-    const commands = [];
-    await assert.rejects(
-      replaceContainer(
-        async (args) => {
-          commands.push(args);
-          return JSON.stringify([current]);
-        },
-        name,
-        image,
-        args,
-        { reuse },
-      ),
-    );
-    assert.equal(commands.length, 1);
   }
 });
 
@@ -4740,7 +5133,8 @@ test('native runtime can stop after the streaming runtime pack is removed', asyn
   let lookups = 0;
   const source = await readFile(new URL('../runtime/index.mjs', import.meta.url), 'utf8');
   const stop = runInNewContext(
-    `${source.slice(source.indexOf('async function stopComputer('))}; stopComputer`,
+    `${source.slice(source.indexOf('function computerHome('), source.indexOf('export async function preloadRuntimeImages('))}
+    ${source.slice(source.indexOf('async function stopComputer('))}; stopComputer`,
     {
       process: { platform: 'darwin' },
       resolve,
@@ -4765,6 +5159,35 @@ test('native runtime can stop after the streaming runtime pack is removed', asyn
   await stop({ dataRoot, resourcesPath: root });
   assert.equal(await readFile(join(expected, 'status'), 'utf8'), 'Stopped');
   assert.equal(lookups, 0);
+  await writeFile(join(expected, 'status'), 'Running');
+  const unbooted = join(root, 'limactl-unbooted');
+  await writeFile(
+    unbooted,
+    '#!/bin/sh\nprintf "%s\\n" "$1 $2" >> "$LIMA_HOME/calls"\ncase "$1 $2" in\n"stop --force") [ -f "$LIMA_HOME/force-fails" ] && { echo "Synthetic force failure" >&2; exit 1; }; printf Stopped > "$LIMA_HOME/status";;\nstop*) exit 1;;\nlist*) cat "$LIMA_HOME/status";;\nesac\n',
+  );
+  await writeFile(
+    join(controlRoot, 'state.json'),
+    JSON.stringify({
+      version: 1,
+      limaHome: expected,
+      stopExecutableSha256: await retainStopExecutable(unbooted, controlRoot),
+    }),
+  );
+  await stop({ dataRoot, resourcesPath: root });
+  assert.equal(await readFile(join(expected, 'status'), 'utf8'), 'Stopped');
+  assert.deepEqual((await readFile(join(expected, 'calls'), 'utf8')).trim().split('\n'), [
+    'stop --tty=false',
+    'list --format',
+    'stop --force',
+    'list --format',
+  ]);
+  await writeFile(join(expected, 'status'), 'Running');
+  await writeFile(join(expected, 'force-fails'), '');
+  await assert.rejects(stop({ dataRoot, resourcesPath: root }), (error) => {
+    assert.equal(error.code, 'NOD_RUNTIME_STOP_FAILED');
+    assert.match(error.cause.cause.details, /Synthetic force failure/);
+    return true;
+  });
   await writeFile(join(controlRoot, 'limactl-stop'), 'changed binary');
   await assert.rejects(stop({ dataRoot, resourcesPath: root }), (error) => {
     assert.equal(error.code, 'NOD_RUNTIME_STOP_FAILED');
@@ -4783,7 +5206,7 @@ test('native runtime can stop after the streaming runtime pack is removed', asyn
   });
 });
 
-test('native runtime wrapper preserves handed-off storage through failed preparation and explicit retry until quit', async () => {
+test('a failed computer start stops a computer that may be running, and quit retries a failed stop', async () => {
   const source = await readFile(new URL('../runtime/index.mjs', import.meta.url), 'utf8');
   const wrapper = source
     .slice(
@@ -4791,11 +5214,10 @@ test('native runtime wrapper preserves handed-off storage through failed prepara
       source.indexOf('async function stopComputer('),
     )
     .replaceAll('export ', '');
-  for (const terminal of ['retry', 'quit', 'abort', 'cleanup-failed']) {
-    let attempts = 0;
+  for (const terminal of ['before-start', 'stopped', 'cleanup-failed']) {
     let stops = 0;
     let engineStops = 0;
-    let retired = false;
+    let databaseCloses = 0;
     const startupError = Object.assign(new Error('Synthetic startup failure'), {
       code: 'NOD_COMPUTER_PROTECTION_FAILED',
       details: 'Synthetic startup command details',
@@ -4805,286 +5227,64 @@ test('native runtime wrapper preserves handed-off storage through failed prepara
       code: 'NOD_RUNTIME_STOP_FAILED',
       details: 'Synthetic stop command details',
     });
-    const pending = [];
-    let handed;
-    const storageHanded = new Promise((accept) => {
-      handed = accept;
-    });
-    const storage = {
-      env: {},
-      close: () => runtime.stopRuntime({ dataRoot: resolve('synthetic-profile') }),
-    };
     const runtime = runInNewContext(`${wrapper}; ({ prepareRuntime, stopRuntime })`, {
       resolve,
       preparing: new Map(),
-      storageReady: new Map(),
       prepare: async (options, started, progress) => {
-        started();
-        attempts++;
+        progress.step = 'assets';
+        if (terminal !== 'before-start') started();
         progress.step = 'start';
-        if (terminal === 'cleanup-failed') throw startupError;
-        if (retired) throw new Error('Synthetic new attempt before storage');
-        if (attempts === 2) throw new Error('Synthetic retry before storage handshake');
-        await options.onStorageReady(storage);
-        handed();
-        if (terminal === 'abort')
-          await new Promise((_, reject) =>
-            options.signal.addEventListener('abort', () => reject(new Error('Synthetic abort')), {
-              once: true,
-            }),
-          );
-        if (attempts === 1) throw new Error('Synthetic workspace startup failure');
-        return storage;
+        throw startupError;
       },
       stopComputer: async () => {
         stops++;
         if (terminal === 'cleanup-failed' && stops === 1) throw cleanupError;
       },
     });
+    const failures = [];
     const lifecycle = createDesktopLifecycle({
+      openDatabase: async () => ({
+        url: 'postgresql://nod:synthetic@127.0.0.1:1/nod',
+        password: 'synthetic',
+        pendingMove: false,
+        moved: async () => {},
+        close: async () => {
+          databaseCloses++;
+        },
+      }),
       prepareRuntime: (options) =>
         runtime.prepareRuntime({ ...options, dataRoot: resolve('synthetic-profile') }),
       validateStart: async () => {},
-      startEngine: async ({ pending: waiting }) => pending.push(waiting === true),
+      startEngine: async () => {},
       stopEngine: async () => {
         engineStops++;
       },
       stopRuntime: () => runtime.stopRuntime({ dataRoot: resolve('synthetic-profile') }),
       onRuntimeStatus() {},
+      onRuntime: ({ error }) => failures.push(error),
     });
-    if (terminal === 'cleanup-failed') {
-      await assert.rejects(lifecycle.start(), (error) => {
-        assert.equal(error.code, startupError.code);
-        assert.match(error.message, /Synthetic startup failure.*Synthetic stop failure/);
-        assert.equal(error.step, 'start');
-        assert.equal(error.errors[0], startupError);
-        assert.equal(error.errors[1], cleanupError);
-        assert.equal(error.cause, cleanupError);
-        assert.equal(error.cause.cause, stopError);
-        assert.ok(error.details.includes(startupError.details));
-        assert.ok(error.details.includes('Synthetic stop command details'));
+    await assert.rejects(lifecycle.warmup(), (error) => {
+      assert.equal(error.step, 'start');
+      if (terminal !== 'cleanup-failed') {
+        assert.equal(error, startupError);
         return true;
-      });
-      assert.equal(stops, 1);
-      assert.deepEqual(pending, []);
-      await lifecycle.close();
-      assert.equal(stops, 2);
-      assert.equal(engineStops, 1);
-      continue;
-    }
-    if (terminal === 'abort') {
-      const starting = assert.rejects(lifecycle.start(), /Synthetic abort/);
-      await storageHanded;
-      await lifecycle.close();
-      await starting;
-      assert.equal(engineStops, 1);
-      assert.equal(stops, 1);
-      continue;
-    }
-    await assert.rejects(lifecycle.start(), /Synthetic workspace startup failure/);
-    assert.equal(stops, 0, `${terminal}: storage must remain usable after workspace failure`);
-    assert.deepEqual(pending, [true]);
-    if (terminal === 'retry') {
-      await assert.rejects(lifecycle.start());
-      assert.equal(attempts, 1);
-      await assert.rejects(
-        lifecycle.start({ retry: true }),
-        /Synthetic retry before storage handshake/,
-      );
-      assert.equal(stops, 0);
-      await lifecycle.start({ retry: true });
-      assert.equal(attempts, 3);
-      assert.deepEqual(pending, [true, true, false]);
-    }
+      }
+      assert.equal(error.code, startupError.code);
+      assert.match(error.message, /Synthetic startup failure.*Synthetic stop failure/);
+      assert.equal(error.errors[0], startupError);
+      assert.equal(error.errors[1], cleanupError);
+      assert.equal(error.cause, cleanupError);
+      assert.equal(error.cause.cause, stopError);
+      assert.ok(error.details.includes(startupError.details));
+      assert.ok(error.details.includes('Synthetic stop command details'));
+      return true;
+    });
+    assert.equal(failures.length, 1);
+    assert.equal(stops, terminal === 'before-start' ? 0 : 1);
     await lifecycle.close();
+    assert.equal(stops, { 'before-start': 0, stopped: 1, 'cleanup-failed': 2 }[terminal]);
     assert.equal(engineStops, 1);
-    assert.equal(stops, 1, `${terminal}: quit must close retained storage exactly once`);
-    retired = true;
-    await assert.rejects(
-      runtime.prepareRuntime({
-        dataRoot: resolve('synthetic-profile'),
-        onStorageReady: async () => {},
-      }),
-      /Synthetic new attempt/,
-    );
-    assert.equal(stops, 2);
-  }
-});
-
-test('Windows storage starts on a free port, and a readiness failure names its cause and replaces retained PostgreSQL on that port only on the next explicit retry', async (t) => {
-  const source = await readFile(new URL('../runtime/index.mjs', import.meta.url), 'utf8');
-  const functions = source
-    .slice(
-      source.indexOf('export async function finishRuntime('),
-      source.indexOf('async function stopComputer('),
-    )
-    .replaceAll('export ', '')
-    .replace("const { default: pg } = await import('pg');", '');
-  const { availablePort, replaceContainer } = await import('../runtime/index.mjs');
-  const taken = createServer();
-  await new Promise((listening) => taken.listen(0, '127.0.0.1', listening));
-  t.after(() => taken.close());
-  for (const [failure, expectedCode] of [
-    ['pg_isready', 'NOD_DATABASE_NOT_READY'],
-    ['connect', 'NOD_DATABASE_CONNECTION_FAILED'],
-    ['query', 'NOD_DATABASE_CONNECTION_FAILED'],
-    ['stopped', 'NOD_DATABASE_STOPPED'],
-    ['memory', 'NOD_DATABASE_OUT_OF_MEMORY'],
-    ['wsl', 'NOD_DATABASE_NOT_READY'],
-  ]) {
-    const containers = new Map();
-    const commands = [];
-    const connections = [];
-    let fault = 'workspace';
-    let created = 0;
-    let stopped = 0;
-    const runtime = runInNewContext(
-      `${functions}; ({ finishRuntime, prepareRuntime, stopRuntime })`,
-      {
-        resolve,
-        join,
-        process: { platform: 'win32' },
-        preparing: new Map(),
-        storageReady: new Map(),
-        replaceContainer,
-        availablePort,
-        ensureNetwork: async () => {},
-        protectNetworks: '',
-        waitFor: async (operation) => operation(),
-        removeStaleImages: async () => {},
-        pg: {
-          Client: class {
-            constructor({ connectionString }) {
-              connections.push(new URL(connectionString).port);
-            }
-            async connect() {
-              if (['connect', 'stopped', 'memory', 'wsl'].includes(fault))
-                throw Object.assign(
-                  new Error(`Synthetic ${fault} failure: synthetic-fixture-password`),
-                  { code: 'ECONNRESET' },
-                );
-            }
-            async query() {
-              if (fault === 'query') throw new Error('Synthetic query failure');
-            }
-            async end() {}
-          },
-        },
-        prepare: async (options, started) => {
-          started();
-          return runtime.finishRuntime({
-            ...options,
-            resourcesPath: 'synthetic-resources',
-            assets: 'synthetic-assets',
-            identity: 'fixture',
-            manifest: {
-              images: ['postgres', 'workspace', 'browser'].map((name) => ({
-                name,
-                id: `sha256:${name}`,
-              })),
-            },
-            saved: { port: taken.address().port, password: 'synthetic-fixture-password' },
-            controlRoot: 'synthetic-control',
-            path: 'synthetic-path',
-            dockerEnvironment: {},
-            runGuest: async () => {},
-            status: options.onStatus,
-            prepareImage: async (name) => {
-              if (name === fault) throw new Error(`Synthetic ${name} startup failure`);
-            },
-            runDocker: async (args, options) => {
-              commands.push(args);
-              if (options?.timeout === 10_000) {
-                assert.ok(['inspect', 'exec'].includes(args[0]));
-                if (fault === 'wsl')
-                  throw new Error('Synthetic WSL check failure: synthetic-fixture-password');
-              }
-              if (args[0] === 'container' && args[1] === 'inspect') {
-                if (!containers.has(args[2])) throw new Error('Absent synthetic container');
-                return JSON.stringify([containers.get(args[2])]);
-              }
-              if (args[0] === 'run') {
-                const name = args[args.indexOf('--name') + 1];
-                containers.set(name, {
-                  Id: `synthetic-container-${++created}`,
-                  Image: args.find((value) => value.startsWith('sha256:')),
-                  State: { Running: true },
-                  Config: { Labels: { 'dev.nod.desktop.experiment': 'true' } },
-                  Mounts: args.flatMap((value, index) => {
-                    if (value !== '--volume') return [];
-                    const [Name, Destination] = args[index + 1].split(':');
-                    return [{ Type: 'volume', Name, Destination }];
-                  }),
-                });
-              }
-              if (args[0] === 'exec' && args[2] === 'pg_isready' && fault === 'pg_isready')
-                throw new Error('Synthetic pg_isready failure');
-              if (
-                args[0] === 'inspect' &&
-                args.includes('{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}')
-              )
-                return fault === 'memory'
-                  ? 'exited 137 true'
-                  : fault === 'stopped'
-                    ? 'exited 1 false'
-                    : 'running 0 false';
-              if (args[0] === 'inspect') return 'true';
-              return '';
-            },
-          });
-        },
-        stopComputer: async () => {
-          stopped++;
-        },
-      },
-    );
-    const lifecycle = createDesktopLifecycle({
-      prepareRuntime: (options) =>
-        runtime.prepareRuntime({ ...options, dataRoot: resolve('synthetic-profile') }),
-      validateStart: async () => {},
-      startEngine: async () => {},
-      stopEngine: async () => {},
-      onRuntimeStatus() {},
-    });
-    const postgres = () => containers.get('nod-postgres-fixture').Id;
-    try {
-      await assert.rejects(lifecycle.start(), /Synthetic workspace startup failure/);
-      const original = postgres();
-      fault = 'browser';
-      await assert.rejects(lifecycle.start({ retry: true }), /Synthetic browser startup failure/);
-      assert.equal(postgres(), original);
-      fault = failure;
-      await assert.rejects(lifecycle.start({ retry: true }), (error) => {
-        assert.equal(error.code, expectedCode);
-        assert.match(error.details, new RegExp(`Synthetic ${failure} failure`));
-        assert.ok(!JSON.stringify(error).includes('synthetic-fixture-password'));
-        return true;
-      });
-      assert.equal(postgres(), original);
-      assert.equal(stopped, 0);
-      const attempted = commands.length;
-      fault = undefined;
-      await assert.rejects(lifecycle.start());
-      assert.equal(commands.length, attempted);
-      await lifecycle.start({ retry: true });
-      assert.notEqual(
-        postgres(),
-        original,
-        `${failure}: explicit retry must replace failed PostgreSQL`,
-      );
-      const launches = commands.filter(
-        (args) => args[0] === 'run' && args.includes('nod-postgres-fixture'),
-      );
-      assert.equal(launches.length, 2);
-      assert.deepEqual(launches[1], launches[0]);
-      const published = launches[0][launches[0].indexOf('--publish') + 1];
-      assert.notEqual(published, `127.0.0.1:${taken.address().port}:5432`);
-      assert.deepEqual(new Set(connections), new Set([published.split(':')[1]]));
-      assert.equal(stopped, 0);
-    } finally {
-      await lifecycle.close();
-    }
-    assert.equal(stopped, 1);
+    assert.equal(databaseCloses, 1);
   }
 });
 
@@ -5137,12 +5337,19 @@ if (args[0] === '--import') {
     writeFileSync(join(args[2], 'ext4.vhdx'), 'synthetic incomplete disk');
     const reason = state.broken === true
       ? "La machine virtuelle n’a pas pu être démarrée car une fonctionnalité requise n’est pas installée.\\r\\nCode d’erreur : Wsl/Service/RegisterDistro/CreateVm/HCS/HCS_E_SERVICE_NOT_AVAILABLE\\r\\n"
-      : 'Synthetic WSL failure.\\r\\nError code: Wsl/Service/RegisterDistro/' + state.broken + '\\r\\n';
+      : 'Synthetic WSL failure.\\r\\nError code: Wsl/' + (state.broken.includes('/') ? '' : 'Service/RegisterDistro/') + state.broken + '\\r\\n';
     process.stdout.write(Buffer.from(reason, 'utf16le'));
     code = 1;
   } else {
     state.registered = state.ready = [args[1]];
     state.imported = args[2];
+    state.importSource = args[3];
+    if (state.blockCleanup) {
+      const { unlinkSync, mkdirSync } = require('node:fs');
+      unlinkSync(args[3]);
+      mkdirSync(args[3]);
+    }
+    state.staging = JSON.parse(readFileSync(${JSON.stringify(join(profile, 'desktop-runtime', 'state.json'))}, 'utf8')).staging;
     writeFileSync(join(args[2], 'ext4.vhdx'), 'synthetic computer disk');
   }
 }
@@ -5233,6 +5440,7 @@ process.exit(code);
       assert.equal(error.wslCode, 'HCS_E_SERVICE_NOT_AVAILABLE');
       assert.match(error.message, /HCS_E_SERVICE_NOT_AVAILABLE/);
       assert.match(error.message, /une fonctionnalité requise n’est pas installée/);
+      assert.match(error.wslReason, /une fonctionnalité requise n’est pas installée/);
       assert.equal(error.message.includes('\0'), false);
       return true;
     });
@@ -5257,17 +5465,24 @@ process.exit(code);
     await writeFile(join(occupied, 'ext4.vhdx'), 'synthetic existing computer');
     await wsl({ ready: [], registered: [], broken: false });
     const space = 2 * 1024 ** 3 + expanded.length + 4;
+    const interrupted = await mkdtemp(join(elsewhere, `${distribution}-extract-`));
+    const neighbor = await mkdtemp(join(elsewhere, `${distribution}-extract-`));
+    await writeFile(join(interrupted, 'guest.tar'), expanded);
+    await writeFile(join(neighbor, 'guest.tar'), 'unrelated');
+    await writeFile(configPath, JSON.stringify({ ...(await saved()), staging: interrupted }));
     await assert.rejects(
       prepare(elsewhere, async () => ({ bavail: space, bsize: 1, dev: 1 })),
       { code: 'NOD_COMPUTER_STORAGE_FULL', step: 'assets' },
     );
+    await assert.rejects(stat(interrupted), { code: 'ENOENT' });
+    assert.equal(await readFile(join(neighbor, 'guest.tar'), 'utf8'), 'unrelated');
     assert.equal(downloads, 1);
     assert.ok(!(await wsl()).some((call) => call.startsWith('--import')));
     assert.equal(sha256(await readFile(kept)), sha256(archive));
     await wsl({ ready: [distribution], registered: [distribution], broken: false });
     await assert.rejects(
       prepare(elsewhere, async (path) => ({
-        bavail: space,
+        bavail: path === dirname(configPath) ? space - expanded.length : space + expanded.length,
         bsize: 1,
         dev: path === dirname(configPath) ? 1 : 2,
       })),
@@ -5291,7 +5506,15 @@ process.exit(code);
     assert.equal((await saved()).initializing, false);
     await assert.rejects(stat(failedComputer), { code: 'ENOENT' });
     await assert.rejects(stat(kept), { code: 'ENOENT' });
-    const computer = JSON.parse(await readFile(statePath, 'utf8')).imported;
+    const {
+      imported: computer,
+      importSource,
+      staging,
+    } = JSON.parse(await readFile(statePath, 'utf8'));
+    assert.equal(staging, dirname(importSource));
+    assert.equal((await saved()).staging, undefined);
+    assert.equal(dirname(dirname(importSource)), elsewhere);
+    await assert.rejects(stat(dirname(importSource)), { code: 'ENOENT' });
     assert.notEqual(computer, occupied);
     assert.equal(dirname(computer), elsewhere);
     assert.equal(
@@ -5310,6 +5533,36 @@ process.exit(code);
     assert.equal((await saved()).computerPath, computer);
     assert.equal(await readFile(join(computer, 'ext4.vhdx'), 'utf8'), 'synthetic computer disk');
     const original = await readFile(configPath, 'utf8');
+    await writeFile(configPath, JSON.stringify({ ...JSON.parse(original), guest: '1'.repeat(64) }));
+    await wsl({});
+    await assert.rejects(
+      prepare(undefined, async (path) => ({
+        bavail: path === computer ? 0 : 4 * space,
+        bsize: 1,
+        dev: path === computer ? 2 : 1,
+      })),
+      { step: 'assets' },
+    );
+    assert.equal(
+      (await wsl()).some((call) => call.startsWith('--distribution')),
+      false,
+    );
+    assert.equal((await saved()).computerPath, computer);
+    await writeFile(configPath, original);
+    await wsl({ ready: [], registered: [], blockCleanup: true });
+    await rm(configPath);
+    await assert.rejects(prepare(), { step: 'import' });
+    const imported = await saved();
+    assert.equal(imported.initializing, false);
+    const blocked = JSON.parse(await readFile(statePath, 'utf8')).importSource;
+    await rm(blocked, { recursive: true });
+    await wsl({ blockCleanup: false });
+    await assert.rejects(prepare(), { step: 'start', exitCode: 7 });
+    assert.equal((await saved()).computerPath, imported.computerPath);
+    assert.equal(
+      (await wsl()).some((call) => call.startsWith('--unregister')),
+      false,
+    );
     const { initializing, ...legacy } = JSON.parse(original);
     const replaced = [`--unregister ${distribution}`, `--import ${distribution}`];
     for (const scenario of [
@@ -5404,19 +5657,41 @@ process.exit(code);
     await assert.rejects(removeWindowsComputer(profile));
     assert.deepEqual(
       (await readdir(elsewhere)).sort(),
-      [distribution, relative(elsewhere, computer), 'keep.txt'].sort(),
+      [
+        distribution,
+        relative(elsewhere, computer),
+        relative(elsewhere, neighbor),
+        'keep.txt',
+      ].sort(),
     );
     await wsl({ offline: false });
     await removeWindowsComputer(profile);
-    assert.deepEqual((await readdir(elsewhere)).sort(), [distribution, 'keep.txt'].sort());
+    assert.deepEqual(
+      (await readdir(elsewhere)).sort(),
+      [distribution, relative(elsewhere, neighbor), 'keep.txt'].sort(),
+    );
+    assert.equal(await readFile(join(neighbor, 'guest.tar'), 'utf8'), 'unrelated');
     assert.deepEqual(await readdir(occupied), ['ext4.vhdx']);
     assert.equal(
       await readFile(join(occupied, 'ext4.vhdx'), 'utf8'),
       'synthetic existing computer',
     );
     await rm(configPath);
+    await wsl({ ready: [], registered: [], broken: 'ERROR_DISK_FULL' });
+    await assert.rejects(prepare(elsewhere), {
+      step: 'import',
+      wslCode: 'ERROR_DISK_FULL',
+      code: 'NOD_COMPUTER_STORAGE_FULL',
+    });
     let failedPath;
-    for (const code of ['ERROR_FILE_EXISTS', 'E_ACCESSDENIED', '0x80072747', '0x800705b4']) {
+    for (const code of [
+      'ERROR_FILE_EXISTS',
+      'E_ACCESSDENIED',
+      '0x80072747',
+      '0x800705b4',
+      'ERROR_TIMEOUT',
+      'WSAETIMEDOUT',
+    ]) {
       await wsl({ ready: [], registered: [], broken: code });
       await assert.rejects(prepare(elsewhere), (error) => {
         assert.equal(error.code, undefined);
@@ -5429,6 +5704,24 @@ process.exit(code);
       });
       if (failedPath) await assert.rejects(stat(failedPath), { code: 'ENOENT' });
       failedPath = (await saved()).computerPath;
+    }
+    for (const [broken, explained] of [
+      ['CallMsi/E_ACCESSDENIED', true],
+      ['Service/RegisterDistro/E_ACCESSDENIED', false],
+    ]) {
+      await wsl({ ready: [], registered: [], broken });
+      await assert.rejects(prepare(elsewhere), (error) => {
+        assert.equal(error.code, undefined);
+        assert.equal(error.wslCode, 'E_ACCESSDENIED');
+        assert.match(error.message, /Wsl\/.*E_ACCESSDENIED/);
+        assert.equal(
+          /^Windows denied WSL access while WSL was installing or updating itself \(E_ACCESSDENIED\)\. A device policy or missing administrator rights can cause this\. Run wsl\.exe --update in a terminal opened as administrator, or ask whoever manages this PC\. Then select Try again\. /.test(
+            error.message,
+          ),
+          explained,
+        );
+        return true;
+      });
     }
   },
 );
@@ -5539,26 +5832,31 @@ test('the Windows guest starts Docker and keeps waiting when a readiness check h
   assert.deepEqual((await windows.read()).commands, [['info'], ['dockerd'], ['info']]);
 });
 
-test('runtime hands off verified storage before browser readiness and fences failed or aborted handoffs', async (t) => {
-  const { finishRuntime } = await import('../runtime/index.mjs');
+test('the computer starts without PostgreSQL unless a data move is pending, a failed move stays pending, and a stopped container gets fresh images once', async (t) => {
+  const { computerNames, finishRuntime } = await import('../runtime/index.mjs');
   const { default: pg } = await import('pg');
   for (const outcome of [
     'ready',
-    'callback-failed',
-    'aborted-handoff',
+    'low-memory',
+    'low-memory-no-swap',
+    'single-cpu',
     'aborted',
+    'move-failed',
     'windows-ready',
     'windows-failed',
     'windows-damaged',
+    'repaired',
+    'stopped',
   ]) {
     await t.test(outcome, async (t) => {
-      const root = await mkdtemp(join(tmpdir(), 'nod-storage-ready-'));
+      const root = await mkdtemp(join(tmpdir(), 'nod-computer-ready-'));
       t.after(() => rm(root, { recursive: true, force: true }));
+      const names = computerNames(root);
+      const identity = names.workspace.slice('nod-workspace-'.length);
       const signal = new AbortController();
       const windows = outcome.startsWith('windows-') ? await windowsImageFixture(t) : undefined;
       if (windows) {
         windows.run('start');
-        assert.deepEqual((await windows.read()).images, {});
         if (outcome === 'windows-failed') await windows.wrong('browser');
         if (outcome === 'windows-damaged')
           await writeFile(
@@ -5567,34 +5865,23 @@ test('runtime hands off verified storage before browser readiness and fences fai
           );
       }
       const calls = [];
-      let storage;
-      let callbacks = 0;
-      let verified = false;
-      let release;
-      let blocked;
-      let continueSetup;
-      let handedOff;
-      const handoff = new Promise((resolve) => {
-        continueSetup = resolve;
-      });
-      const handed = new Promise((resolve) => {
-        handedOff = resolve;
-      });
-      const browser = new Promise((resolve) => {
-        release = resolve;
-      });
-      const waiting = new Promise((resolve) => {
-        blocked = resolve;
-      });
+      let moved = 0;
+      const database = {
+        url: 'postgresql://nod:synthetic-host-password@127.0.0.1:1/nod',
+        password: 'synthetic-host-password',
+        pendingMove: outcome === 'move-failed',
+        moved: async () => {
+          moved++;
+          database.pendingMove = false;
+        },
+      };
       t.mock.method(pg.Client.prototype, 'connect', async () => {
         calls.push('database-connect');
       });
-      t.mock.method(pg.Client.prototype, 'query', async (query) => {
-        assert.equal(query, 'SELECT 1');
-        verified = true;
-      });
-      t.mock.method(pg.Client.prototype, 'end', async () => {
-        calls.push('database-end');
+      t.mock.method(pg.Client.prototype, 'end', async () => {});
+      let blocked;
+      const waiting = new Promise((resolve) => {
+        blocked = resolve;
       });
       const created = new Set();
       const runDocker = async (args) => {
@@ -5617,53 +5904,62 @@ test('runtime hands off verified storage before browser readiness and fences fai
             },
           ]);
         }
-        if (args[0] === 'run') created.add(args[args.indexOf('--name') + 1]);
+        if (args[0] === 'info') return outcome === 'single-cpu' ? '1' : '4';
+        if (args[0] === 'run') {
+          if (outcome === 'single-cpu' && Number(args[args.indexOf('--cpus') + 1]) > 1)
+            throw new Error('The guest has only one CPU.');
+          created.add(args[args.indexOf('--name') + 1]);
+        }
+        if (args[0] === 'rm') for (const name of args.slice(1)) created.delete(name);
         if (args[0] === 'container' && args[1] === 'inspect') {
-          if (!created.has(args[2])) throw new Error('Absent fixture container');
+          if (!created.has(args[2])) throw new Error('Error: No such container: ' + args[2]);
           return JSON.stringify([
             {
               Id: args[2],
-              Image: 'sha256:postgres',
               State: { Running: true },
               Config: { Labels: { 'dev.nod.desktop.experiment': 'true' } },
-              Mounts: [
-                {
-                  Type: 'volume',
-                  Name: 'nod-postgres-fixture',
-                  Destination: '/var/lib/postgresql/data',
-                },
-              ],
+              Mounts: [],
             },
           ]);
         }
-        if (args[0] === 'inspect') return 'true';
-        if (args[0] === 'exec' && args[1] === 'nod-browser-fixture') {
+        if (args[0] === 'exec' && args.includes('pg_dump'))
+          throw new Error('Synthetic dump failure synthetic-host-password synthetic-old-password');
+        if (args[0] === 'image' && args[1] === 'ls')
+          return ['postgres', 'workspace', 'browser', 'old-base']
+            .map((name) => `sha256:${name}`)
+            .join('\n');
+        if (args[0] === 'inspect')
+          return (outcome === 'stopped' && args[3] === names.workspace) ||
+            (outcome === 'repaired' && args[3] === names.browser && runs(names.browser) === 1)
+            ? 'false'
+            : 'true';
+        if (args[0] === 'exec' && args[1] === names.browser && outcome === 'aborted') {
           blocked();
-          if (outcome === 'callback-failed') release();
-          await Promise.race([
-            browser,
-            new Promise((_, reject) =>
-              signal.signal.addEventListener('abort', () => reject(signal.signal.reason), {
-                once: true,
-              }),
-            ),
-          ]);
+          await new Promise((_, reject) =>
+            signal.signal.addEventListener('abort', () => reject(signal.signal.reason), {
+              once: true,
+            }),
+          );
         }
         return '';
       };
-      let settled = false;
-      const operation = finishRuntime({
+      const runs = (name) =>
+        calls.filter(
+          (command) => Array.isArray(command) && command[0] === 'run' && command.includes(name),
+        ).length;
+      let onMoved = 0;
+      const result = finishRuntime({
         dataRoot: root,
         resourcesPath: root,
         assets: root,
-        identity: 'fixture',
+        identity,
         manifest: {
           images: ['postgres', 'workspace', 'browser'].map((name) => ({
             name,
             id: `sha256:${name}`,
           })),
         },
-        saved: { port: 54329, password: 'synthetic-fixture-password' },
+        saved: { port: 54329, password: 'synthetic-old-password' },
         controlRoot: root,
         docker: join(root, 'docker-fixture'),
         path: process.env.PATH,
@@ -5675,151 +5971,161 @@ test('runtime hands off verified storage before browser readiness and fences fai
         runGuest: async () => {},
         signal: signal.signal,
         status() {},
+        swap: outcome === 'low-memory',
+        memoryBytes:
+          outcome.startsWith('low-memory') || outcome === 'move-failed'
+            ? 8 * 1024 ** 3
+            : 16 * 1024 ** 3,
         prepareImage: async (name) => {
           calls.push(['prepare-image', name]);
-          if (name !== 'postgres') await handed;
           windows?.run('image', name);
         },
-        async onStorageReady(runtime) {
-          callbacks++;
-          if (windows)
-            assert.deepEqual(Object.keys((await windows.read()).images), ['synthetic:postgres']);
-          assert.equal(verified, true);
-          assert.ok(calls.includes('database-end'));
-          assert.equal(
-            calls.some(
-              (command) =>
-                Array.isArray(command) &&
-                command[0] === 'run' &&
-                command.includes('nod-workspace-fixture'),
-            ),
-            false,
-          );
-          assert.equal(runtime.env, runtime.environment);
-          assert.equal(new URL(runtime.env.DATABASE_URL).port, '54329');
-          assert.equal(runtime.env.WORKSPACE_CONTAINER, 'nod-workspace-fixture');
-          if (process.platform !== 'win32')
-            assert.ok((await stat(join(root, 'bin/docker'))).isFile());
-          storage = runtime;
-          handedOff();
-          if (outcome === 'callback-failed') throw new Error('Synthetic engine startup failed');
-          await handoff;
+        database,
+        onMoved: async () => {
+          onMoved++;
         },
       }).then(
-        (runtime) => {
-          settled = true;
-          return runtime;
-        },
-        (error) => {
-          settled = true;
-          throw error;
-        },
-      );
-      const result = operation.then(
         (runtime) => ({ runtime }),
         (error) => ({ error }),
       );
-      try {
-        if (outcome === 'callback-failed') {
-          const failed = await result;
-          assert.match(failed.error?.message ?? '', /Synthetic engine startup failed/);
-          assert.equal(
-            calls.some(
-              (command) =>
-                Array.isArray(command) &&
-                command[0] === 'run' &&
-                command.includes('nod-browser-fixture'),
-            ),
-            false,
-          );
-        } else {
-          await Promise.race([
-            handed,
-            waiting.then(() => {
-              throw new Error('Browser started before storage handoff');
-            }),
-            result.then((value) => {
-              throw value.error ?? new Error('Runtime completed before storage handoff');
-            }),
-          ]);
-          assert.deepEqual(
-            calls.filter((command) => Array.isArray(command) && command[0] === 'prepare-image'),
-            [
-              ['prepare-image', 'postgres'],
-              ['prepare-image', 'workspace'],
-              ['prepare-image', 'browser'],
-            ],
-          );
-          if (outcome === 'aborted-handoff') {
-            signal.abort(new Error('Synthetic setup cancelled during handoff'));
-            continueSetup();
-            assert.equal((await result).error, signal.signal.reason);
-            assert.equal(
-              calls.some(
-                (command) =>
-                  Array.isArray(command) &&
-                  command[0] === 'run' &&
-                  command.includes('nod-workspace-fixture'),
-              ),
-              false,
-            );
-            return;
-          }
-          continueSetup();
-          if (outcome === 'windows-failed' || outcome === 'windows-damaged') {
-            assert.ok((await result).error);
-            assert.ok(storage);
-            assert.equal(callbacks, 1);
-            if (outcome === 'windows-damaged')
-              assert.equal(
-                (await windows.read()).commands.some(
-                  (command) => command[0] === 'load' && command.at(-1).endsWith('/browser.tar.zst'),
-                ),
-                false,
-              );
-            assert.equal(
-              calls.some(
-                (command) =>
-                  Array.isArray(command) &&
-                  command[0] === 'run' &&
-                  command.includes('nod-browser-fixture'),
-              ),
-              false,
-            );
-            return;
-          }
-          await Promise.race([
-            waiting,
-            result.then((value) => {
-              throw value.error ?? new Error('Runtime completed before browser gate');
-            }),
-          ]);
-          assert.equal(callbacks, 1);
-          assert.ok(storage);
-          assert.equal(settled, false);
-          if (outcome === 'aborted') signal.abort(new Error('Synthetic setup cancelled'));
-          else release();
-          const finished = await result;
-          if (outcome === 'aborted') {
-            assert.equal(finished.error?.name, 'AbortError');
-            assert.equal(finished.error?.cause, signal.signal.reason);
-          } else assert.equal(finished.runtime, storage);
-        }
-        assert.equal(callbacks, 1);
-        assert.equal(
-          calls.some(
-            (command) =>
-              Array.isArray(command) &&
-              ['volume', 'network'].includes(command[0]) &&
-              command[1] === 'rm',
-          ),
-          false,
-        );
-      } finally {
-        continueSetup();
-        release();
-        await result;
+      if (outcome === 'aborted') {
+        await waiting;
+        signal.abort(new Error('Synthetic setup cancelled'));
       }
+      const { runtime, error } = await result;
+      assert.equal(onMoved, 0);
+      assert.equal(moved, 0);
+      assert.equal(calls.includes('database-connect'), outcome === 'move-failed');
+      assert.ok(
+        !calls.some(
+          (command) =>
+            Array.isArray(command) &&
+            ['volume', 'network'].includes(command[0]) &&
+            command[1] === 'rm',
+        ),
+      );
+      const memoryOf = (name) => {
+        const run = calls.find(
+          (command) => Array.isArray(command) && command[0] === 'run' && command.includes(name),
+        );
+        return run?.[run.indexOf('--memory') + 1];
+      };
+      const tmpfsOf = (name) => {
+        const run = calls.find(
+          (command) => Array.isArray(command) && command[0] === 'run' && command.includes(name),
+        );
+        return run?.flatMap((arg, index) => (arg === '--tmpfs' ? [run[index + 1]] : []));
+      };
+      const swapOf = (name) => {
+        const run = calls.find(
+          (command) => Array.isArray(command) && command[0] === 'run' && command.includes(name),
+        );
+        return run?.includes('--memory-swap') ? run[run.indexOf('--memory-swap') + 1] : undefined;
+      };
+      if (outcome === 'move-failed') {
+        assert.equal(error.code, 'NOD_DATABASE_MOVE_FAILED');
+        assert.match(error.details, /Synthetic dump failure/);
+        assert.doesNotMatch(
+          startupErrorDetails(error),
+          /synthetic-host-password|synthetic-old-password/,
+        );
+        assert.equal(database.pendingMove, true);
+        assert.equal(runs(names.postgres), 1);
+        assert.equal(memoryOf(names.postgres), '256m');
+        assert.equal(runs(names.workspace), 0);
+        assert.deepEqual(
+          calls.filter((command) => command[0] === 'prepare-image'),
+          [['prepare-image', 'postgres']],
+        );
+        return;
+      }
+      assert.equal(runs(names.postgres), 0);
+      assert.equal(
+        calls.some((command) => Array.isArray(command) && command.includes('pg_isready')),
+        false,
+      );
+      assert.equal(
+        calls.some((command) => command[0] === 'prepare-image' && command[1] === 'postgres'),
+        false,
+      );
+      const removal = calls.findIndex(
+        (command) => Array.isArray(command) && command.join(' ') === `rm --force ${names.postgres}`,
+      );
+      assert.ok(removal >= 0);
+      assert.ok(
+        removal <
+          calls.findIndex(
+            (command) =>
+              Array.isArray(command) && command[0] === 'run' && command.includes(names.workspace),
+          ),
+      );
+      if (windows)
+        assert.deepEqual(
+          Object.keys((await windows.read()).images).sort(),
+          outcome === 'windows-damaged'
+            ? ['synthetic:workspace']
+            : ['synthetic:browser', 'synthetic:workspace'],
+        );
+      if (outcome === 'windows-failed' || outcome === 'windows-damaged') {
+        assert.ok(error);
+        assert.equal(runs(names.browser), 0);
+        return;
+      }
+      if (outcome === 'aborted') {
+        assert.equal(error?.name, 'AbortError');
+        assert.equal(error?.cause, signal.signal.reason);
+        return;
+      }
+      const prepared = (name) =>
+        calls.filter((command) => command[0] === 'prepare-image' && command[1] === name).length;
+      if (outcome === 'stopped') {
+        assert.equal(error?.code, 'NOD_CONTAINER_STOPPED');
+        assert.match(error.message, /workspace/);
+        assert.equal(runs(names.workspace), 2);
+        assert.equal(prepared('workspace'), 2);
+        return;
+      }
+      if (outcome === 'repaired') {
+        const repair = calls.findIndex(
+          (command) =>
+            Array.isArray(command) &&
+            command.join(' ') === `rm --force ${names.workspace} ${names.browser}`,
+        );
+        const rerun = calls.findIndex(
+          (command, index) =>
+            index > repair && command[0] === 'run' && command.includes(names.workspace),
+        );
+        assert.ok(repair >= 0 && rerun > repair);
+        assert.deepEqual(
+          calls
+            .slice(repair, rerun)
+            .filter((command) => command[0] === 'image' && command[1] === 'rm'),
+          [['image', 'rm', '--force', 'sha256:workspace', 'sha256:browser', 'sha256:old-base']],
+        );
+        assert.equal(prepared('workspace'), 2);
+        assert.equal(prepared('browser'), 2);
+        assert.equal(runs(names.browser), 2);
+      } else assert.equal(runs(names.workspace), 1);
+      assert.equal(error, undefined);
+      assert.deepEqual(
+        [memoryOf(names.workspace), memoryOf(names.browser), swapOf(names.browser)],
+        {
+          'low-memory': ['1g', '1536m', '3g'],
+          'low-memory-no-swap': ['1g', '1g', undefined],
+        }[outcome] ?? ['2g', '2g', undefined],
+      );
+      assert.deepEqual(tmpfsOf(names.browser), [
+        outcome.startsWith('low-memory') ? '/tmp:size=256m' : '/tmp:size=1g',
+        '/home/node:uid=1000,gid=1000,mode=700,size=256m',
+      ]);
+      assert.deepEqual(Object.keys(runtime).sort(), ['close', 'environment']);
+      assert.deepEqual(Object.keys(runtime.environment).sort(), [
+        'DOCKER_CONFIG',
+        'DOCKER_CONTEXT',
+        'DOCKER_HOST',
+        'PATH',
+      ]);
+      if (process.platform !== 'win32') assert.ok((await stat(join(root, 'bin/docker'))).isFile());
     });
   }
 });
@@ -6071,7 +6377,7 @@ test('runtime fingerprints cover the locked packages and every source the images
   await assert.rejects(run());
 });
 
-test('remote runtime preparation rejects forged content IDs and changed installed descriptors without touching the current cache', async (t) => {
+test('remote runtime preparation rejects forged content IDs and changed installed descriptors, and downloads a damaged installed runtime again', async (t) => {
   const { prepareRuntimeUpdate } = await import('../runtime/assets.mjs');
   const f = await fixture(t);
   const installed = await installRuntimeArchive(f);
@@ -6112,13 +6418,68 @@ test('remote runtime preparation rejects forged content IDs and changed installe
   assert.deepEqual(await readFile(join(installed, 'lima/bin/limactl')), before);
   assert.deepEqual(await readFile(join(installed, '.ready.json')), marker);
   assert.deepEqual(await readdir(f.cacheRoot), [f.release.id]);
+  const archive = await readFile(f.archivePath);
+  let downloads = 0;
+  let repairs = 0;
+  const repairing = {
+    ...options,
+    fetch: async () => {
+      downloads++;
+      return new Response(Buffer.from(archive));
+    },
+    onRepair: () => repairs++,
+  };
+  const limactl = f.release.files.find((entry) => entry.path === 'lima/bin/limactl');
+  await chmod(join(installed, 'lima/bin/limactl'), limactl.mode ^ 0o100);
+  await assert.rejects(
+    prepareRuntimeUpdate(f.release, {
+      ...repairing,
+      inspectDisk: async () => ({ bavail: 0n, bsize: 4096n }),
+    }),
+    { code: 'RUNTIME_DISK_SPACE' },
+  );
+  assert.deepEqual(await readFile(join(installed, '.ready.json')), marker);
+  assert.deepEqual(await readFile(join(installed, 'lima/bin/limactl')), before);
+  await chmod(join(installed, 'lima/bin/limactl'), limactl.mode);
+  assert.equal(await findRuntimeAssets(f), installed);
+  for (const damage of [
+    () => writeFile(join(installed, 'lima/bin/limactl'), 'Changed synthetic executable'),
+    () => chmod(join(installed, 'lima/bin/limactl'), limactl.mode ^ 0o100),
+  ]) {
+    await damage();
+    assert.equal(await findRuntimeAssets(f), undefined);
+    assert.equal(
+      await prepareRuntimeUpdate(
+        { ...f.release, url: 'https://updates.example.invalid/replaced' },
+        repairing,
+      ),
+      installed,
+    );
+    assert.equal(await findRuntimeAssets(f), installed);
+    assert.deepEqual(await readFile(join(installed, 'lima/bin/limactl')), before);
+  }
+  assert.equal(downloads, 2);
+  assert.equal(repairs, 2);
+  assert.equal(await prepareRuntimeUpdate(f.release, repairing), installed);
+  assert.equal(downloads, 2);
+  assert.deepEqual(await readdir(f.cacheRoot), [f.release.id]);
   await writeFile(join(installed, 'lima/bin/limactl'), 'Changed synthetic executable');
   await assert.rejects(
-    prepareRuntimeUpdate(
-      { ...f.release, url: 'https://updates.example.invalid/replaced' },
-      options,
-    ),
+    prepareRuntimeUpdate(f.release, {
+      ...repairing,
+      fetch: async () => new Response(null, { status: 503 }),
+    }),
   );
+  assert.equal(repairs, 2);
+  assert.equal(await prepareRuntimeUpdate(f.release, repairing), installed);
+  assert.equal(downloads, 3);
+  assert.equal(repairs, 3);
+  await rm(installed, { recursive: true, force: true });
+  assert.equal(await prepareRuntimeUpdate(f.release, repairing), installed);
+  assert.equal(downloads, 4);
+  assert.equal(repairs, 3);
+  assert.equal(await findRuntimeAssets(f), installed);
+  assert.deepEqual(await readdir(f.cacheRoot), [f.release.id]);
 });
 
 test('a different verified runtime downloads into its own cache, survives corrupt downloads, and is reused without starting a VM', async (t) => {
@@ -6250,14 +6611,25 @@ test(
       await rm(root, { recursive: true, force: true });
     });
     const homes = join(root, 'home', '.nod-desktop');
-    const computer = (profile) =>
-      join(homes, createHash('sha256').update(profile).digest('hex').slice(0, 12));
     const profiles = [join(root, 'nod/profiles/local'), join(root, 'Other/profiles/local')];
+    const generation = 'a'.repeat(32);
+    const original = (profile) =>
+      join(homes, createHash('sha256').update(profile).digest('hex').slice(0, 12));
+    const computer = (profile) =>
+      profile === profiles[0] ? original(profile + '\0' + generation) : original(profile);
+    const state = (profile) =>
+      JSON.stringify({
+        version: 1,
+        limaHome: computer(profile),
+        generation: profile === profiles[0] ? generation : undefined,
+      });
+    await mkdir(original(profiles[0]), { recursive: true });
+    await writeFile(join(original(profiles[0]), 'disk'), 'Previous workspace');
     const application = join(root, 'nod.app');
     await writeFile(application, 'synthetic app');
     for (const profile of profiles) {
       await mkdir(join(profile, 'desktop-runtime'), { recursive: true });
-      await writeFile(join(profile, 'desktop-runtime/state.json'), '{}');
+      await writeFile(join(profile, 'desktop-runtime/state.json'), state(profile));
       await mkdir(join(computer(profile), 'nod'), { recursive: true });
       await writeFile(join(computer(profile), 'nod/lima.yaml'), '{}');
     }
@@ -6267,6 +6639,7 @@ test(
     let cacheCleared = false;
     let relaunched = false;
     let exited = false;
+    const copiedIds = [];
     const removeAllData = runInNewContext(
       `${source
         .slice(
@@ -6277,7 +6650,17 @@ test(
       {
         quitting: false,
         remoteConnection: undefined,
-        dialog: { showMessageBox: async () => ({ response }) },
+        analyticsConfiguration: async () => ({
+          distinctId: 'local:00000000-0000-4000-8000-000000000001',
+        }),
+        clipboard: { writeText: (value) => copiedIds.push(value) },
+        dialog: {
+          showMessageBox: async () => {
+            const current = response;
+            if (current === 2) response = 1;
+            return { response: current };
+          },
+        },
         quit: async (complete) => complete(),
         runtime: { removeProfile },
         profileRoot: profiles[0],
@@ -6308,10 +6691,15 @@ test(
         },
       },
     );
+    response = 2;
     await removeAllData();
+    assert.deepEqual(copiedIds, ['local:00000000-0000-4000-8000-000000000001']);
     assert.equal(exited, false);
     assert.equal(existsSync(profiles[0]), true);
-    assert.equal(await readFile(join(profiles[0], 'desktop-runtime/state.json'), 'utf8'), '{}');
+    assert.equal(
+      await readFile(join(profiles[0], 'desktop-runtime/state.json'), 'utf8'),
+      state(profiles[0]),
+    );
     assert.equal(await readFile(join(computer(profiles[0]), 'nod/lima.yaml'), 'utf8'), '{}');
     assert.equal(storageCleared, false);
     assert.equal(cacheCleared, false);
@@ -6321,10 +6709,21 @@ test(
     assert.equal(exited, true);
     await assert.rejects(stat(profiles[0]), { code: 'ENOENT' });
     await assert.rejects(stat(computer(profiles[0])), { code: 'ENOENT' });
-    assert.equal(await readFile(join(profiles[1], 'desktop-runtime/state.json'), 'utf8'), '{}');
+    assert.equal(
+      await readFile(join(profiles[1], 'desktop-runtime/state.json'), 'utf8'),
+      state(profiles[1]),
+    );
     assert.equal(await readFile(join(computer(profiles[1]), 'nod/lima.yaml'), 'utf8'), '{}');
+    const secondState = join(profiles[1], 'desktop-runtime/state.json');
+    await writeFile(secondState, JSON.stringify({ version: 1, limaHome: original(profiles[0]) }));
+    await assert.rejects(
+      removeProfile({ dataRoot: profiles[1], resourcesPath: root }),
+      /identity changed/,
+    );
+    await writeFile(secondState, state(profiles[1]));
     await removeProfile({ dataRoot: profiles[1], resourcesPath: root });
-    await assert.rejects(stat(homes), { code: 'ENOENT' });
+    await assert.rejects(stat(computer(profiles[1])), { code: 'ENOENT' });
+    assert.equal(await readFile(join(original(profiles[0]), 'disk'), 'utf8'), 'Previous workspace');
     assert.deepEqual(await readdir(join(root, 'nod/profiles')), []);
   },
 );
@@ -6367,4 +6766,286 @@ test('local test installs refuse normal apps and cannot reuse or follow foreign 
   await assert.rejects(testProfile(profiles, 'unowned'), /not created by the test installer/);
   assert.equal(await readFile(saved, 'utf8'), 'synthetic preserved account data');
   assert.deepEqual(await readdir(foreign), ['test-profile.json']);
+});
+
+test(
+  'Windows guest holder exits automatically when its parent process is killed with SIGKILL',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { spawn } = await import('node:child_process');
+    const root = await mkdtemp(join(tmpdir(), 'nod-holder-kill-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const fakeWsl = join(root, 'fake-wsl.sh');
+    const holderPidFile = join(root, 'holder.pid');
+    const parentReadyFile = join(root, 'parent.ready');
+    await writeFile(
+      fakeWsl,
+      `#!/bin/sh
+echo "$$" > "${holderPidFile}"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--exec" ]; then
+    shift
+    break
+  fi
+  shift
+done
+if [ "$1" = "/usr/bin/sleep" ]; then
+  exec /bin/sleep 30
+fi
+exec "$@"
+`,
+      { mode: 0o755 },
+    );
+    const windowsUrl = new URL('../runtime/windows.mjs', import.meta.url).href;
+    const parent = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { writeFileSync } from 'node:fs';
+const mod = await import(${JSON.stringify(windowsUrl)});
+if (typeof mod.spawnDistributionHolder !== 'function') process.exit(2);
+mod.spawnDistributionHolder(${JSON.stringify(fakeWsl)}, ['--distribution', 'nod-synthetic', '--user', 'root', '--exec'], process.env);
+writeFileSync(${JSON.stringify(parentReadyFile)}, 'ready');
+setInterval(() => {}, 1000);`,
+      ],
+      { stdio: 'ignore' },
+    );
+    let holderPid = 0;
+    t.after(() => {
+      try {
+        process.kill(parent.pid, 'SIGKILL');
+      } catch {}
+      if (holderPid) {
+        try {
+          process.kill(holderPid, 'SIGKILL');
+        } catch {}
+      }
+    });
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (parent.exitCode !== null) break;
+      const raw = await readFile(holderPidFile, 'utf8').catch(() => '');
+      if (raw.trim() && existsSync(parentReadyFile)) {
+        holderPid = Number(raw.trim());
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(
+      parent.exitCode,
+      null,
+      'Expected spawnDistributionHolder to start and keep parent alive',
+    );
+    assert.ok(holderPid > 0, 'Expected holder PID to be recorded');
+
+    process.kill(parent.pid, 'SIGKILL');
+    await new Promise((resolve) => parent.once('exit', resolve));
+
+    let holderExited = false;
+    const exitDeadline = Date.now() + 3_000;
+    while (Date.now() < exitDeadline) {
+      try {
+        process.kill(holderPid, 0);
+      } catch (error) {
+        if (error.code === 'ESRCH') {
+          holderExited = true;
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(holderExited, true, 'Expected holder process to exit on parent SIGKILL');
+  },
+);
+
+function windowsProgram(imports) {
+  const names = imports.map((name) => Buffer.from(`${name}\0`, 'latin1'));
+  const section = Buffer.alloc(
+    20 * (imports.length + 1) + names.reduce((sum, n) => sum + n.length, 0),
+  );
+  let at = 20 * (imports.length + 1);
+  names.forEach((name, index) => {
+    section.writeUInt32LE(0x1000 + at, index * 20 + 12);
+    name.copy(section, at);
+    at += name.length;
+  });
+  const header = Buffer.alloc(0x200);
+  header.write('MZ', 0, 'latin1');
+  header.writeUInt32LE(0x40, 0x3c);
+  header.writeUInt32LE(0x4550, 0x40);
+  header.writeUInt16LE(0x8664, 0x44);
+  header.writeUInt16LE(1, 0x46);
+  header.writeUInt16LE(240, 0x54);
+  header.writeUInt16LE(0x20b, 0x58);
+  header.writeUInt32LE(16, 0x58 + 108);
+  header.writeUInt32LE(0x1000, 0x58 + 120);
+  header.writeUInt32LE(section.length, 0x58 + 124);
+  const table = 0x58 + 240;
+  header.writeUInt32LE(section.length, table + 8);
+  header.writeUInt32LE(0x1000, table + 12);
+  header.writeUInt32LE(section.length, table + 16);
+  header.writeUInt32LE(0x200, table + 20);
+  return Buffer.concat([header, section]);
+}
+
+test('Windows database failures name the library Windows cannot load from the import tables', async (t) => {
+  const { databaseFailure, toolEnvironment, windowsDatabaseLibraries } =
+    await import('../runtime/database.mjs');
+  const { startupErrorFacts } = await import('../../src/shared/startup-feedback-facts.mjs');
+
+  assert.equal(
+    toolEnvironment('C:\\Nod\\resources\\engine\\postgres\\bin', 'win32', {
+      SYSTEMROOT: 'C:\\Windows',
+    }).PATH,
+    'C:\\Nod\\resources\\engine\\postgres\\bin;C:\\Windows\\System32',
+  );
+
+  const root = await mkdtemp(join(tmpdir(), 'nod-pg-bin-private-user-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = join(root, 'bin');
+  const system = join(root, 'System32');
+  await mkdir(tools);
+  await mkdir(system);
+  for (const name of ['KERNEL32.dll', 'ucrtbase.dll', 'msvcp140.dll'])
+    await writeFile(join(system, name), '');
+  const crt = ['VCRUNTIME140.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'KERNEL32.dll'];
+  const bundle = {
+    'initdb.exe': ['libpq.dll', 'icuuc67.dll', ...crt],
+    'pg_ctl.exe': ['libpq.dll', ...crt],
+    'postgres.exe': ['liblz4.dll', 'api-ms-win-core-synch-l1-2-0.dll', ...crt],
+    'libpq.dll': ['libintl-9.dll', ...crt],
+    'libintl-9.dll': ['KERNEL32.dll'],
+    'icuuc67.dll': ['MSVCP140.dll', ...crt],
+    'liblz4.dll': crt,
+    'vcruntime140.dll': ['KERNEL32.dll'],
+    'testplug.dll': ['perl540.dll'],
+  };
+  for (const [file, imports] of Object.entries(bundle))
+    await writeFile(join(tools, file), windowsProgram(imports));
+  const windows = new Set(['kernel32.dll', 'ucrtbase.dll', 'msvcp140.dll']);
+  const options = { tools, system, platform: 'win32' };
+  const dllCause = Object.assign(new Error('Nod runtime command failed (3221225781).'), {
+    exitCode: 3221225781,
+  });
+
+  assert.deepEqual(await windowsDatabaseLibraries(tools, windows), {
+    files: [
+      'initdb.exe',
+      'pg_ctl.exe',
+      'postgres.exe',
+      'libpq.dll',
+      'icuuc67.dll',
+      'vcruntime140.dll',
+      'liblz4.dll',
+      'libintl-9.dll',
+    ],
+    missing: [],
+  });
+  const intactError = await databaseFailure(
+    'NOD_DATABASE_SETUP_FAILED',
+    'Nod could not create its database.',
+    dllCause,
+    options,
+  );
+  assert.equal(intactError.code, 'NOD_DATABASE_SETUP_FAILED');
+  assert.match(intactError.message, /0xC0000135/);
+  assert.deepEqual(startupErrorFacts(intactError), {
+    detailsOmitted: true,
+    class: 'Error',
+    code: 'NOD_DATABASE_SETUP_FAILED',
+    exitCode: 3221225781,
+  });
+
+  await rm(join(tools, 'libintl-9.dll'));
+  const missingDllError = await databaseFailure(
+    'NOD_DATABASE_SETUP_FAILED',
+    'Nod could not create its database.',
+    dllCause,
+    options,
+  );
+  assert.equal(missingDllError.code, 'NOD_DATABASE_RUNTIME_MISSING');
+  assert.equal(missingDllError.cause, dllCause);
+  assert.match(missingDllError.message, /\(libintl-9\.dll\)/);
+  assert.equal(missingDllError.message.includes('nod-pg-bin-private-user'), false);
+  assert.deepEqual(startupErrorFacts(missingDllError), {
+    detailsOmitted: true,
+    class: 'Error',
+    code: 'NOD_DATABASE_RUNTIME_MISSING',
+    exitCode: 3221225781,
+    library: 'libintl-9.dll',
+  });
+  await writeFile(join(tools, 'libintl-9.dll'), windowsProgram(['KERNEL32.dll']));
+
+  await rm(join(tools, 'vcruntime140.dll'));
+  assert.deepEqual((await windowsDatabaseLibraries(tools, windows)).missing, ['vcruntime140.dll']);
+  assert.deepEqual(
+    (await windowsDatabaseLibraries(tools, new Set([...windows, 'vcruntime140.dll']))).missing,
+    [],
+  );
+  assert.deepEqual(
+    (await windowsDatabaseLibraries(tools, new Set(['kernel32.dll', 'msvcp140.dll']))).missing,
+    ['vcruntime140.dll', 'ucrtbase.dll'],
+  );
+  await writeFile(join(tools, 'vcruntime140.dll'), windowsProgram(['KERNEL32.dll']));
+
+  await writeFile(join(tools, 'liblz4.dll'), '');
+  const damagedStartError = await databaseFailure(
+    'NOD_DATABASE_START_FAILED',
+    'Nod could not start its database.',
+    Object.assign(new Error('pg_ctl start failed (1).'), { exitCode: 1 }),
+    { ...options, details: 'postgres log tail' },
+  );
+  assert.equal(damagedStartError.code, 'NOD_DATABASE_RUNTIME_MISSING');
+  assert.match(damagedStartError.message, /\(liblz4\.dll\)/);
+  assert.match(damagedStartError.details, /postgres log tail/);
+  assert.equal(startupErrorFacts(damagedStartError).library, 'liblz4.dll');
+  await writeFile(join(tools, 'liblz4.dll'), windowsProgram(crt));
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await chmod(join(tools, 'libpq.dll'), 0o000);
+    try {
+      await assert.rejects(windowsDatabaseLibraries(tools, windows), { code: 'EACCES' });
+      const lockedError = await databaseFailure(
+        'NOD_DATABASE_SETUP_FAILED',
+        'Nod could not create its database.',
+        dllCause,
+        options,
+      );
+      assert.equal(lockedError.code, 'NOD_DATABASE_SETUP_FAILED');
+      assert.match(lockedError.message, /0xC0000135/);
+    } finally {
+      await chmod(join(tools, 'libpq.dll'), 0o600);
+    }
+  }
+
+  for (const unreadable of [
+    { tools: join(tools, 'initdb.exe') },
+    { system: join(root, 'missing-system') },
+  ]) {
+    const error = await databaseFailure(
+      'NOD_DATABASE_SETUP_FAILED',
+      'Nod could not create its database.',
+      dllCause,
+      { ...options, ...unreadable },
+    );
+    assert.equal(error.code, 'NOD_DATABASE_SETUP_FAILED');
+    assert.match(error.message, /0xC0000135/);
+  }
+
+  assert.deepEqual((await windowsDatabaseLibraries(join(root, 'removed'), windows)).missing, [
+    'initdb.exe',
+    'pg_ctl.exe',
+    'postgres.exe',
+  ]);
+  for (const library of [
+    'C:\\Users\\private-user\\libintl-9.dll',
+    '../libintl-9.dll',
+    'private-user@example.test.dll',
+    'notes.txt',
+  ])
+    assert.equal(
+      startupErrorFacts({ code: 'NOD_DATABASE_RUNTIME_MISSING', library }).library,
+      undefined,
+    );
 });

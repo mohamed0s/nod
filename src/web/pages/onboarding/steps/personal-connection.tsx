@@ -8,8 +8,8 @@ import {
 import { ConnectRow, SignInActions, signInIssue } from '../../../components/connect-row';
 import { ServiceLogo } from '../../../components/service-logo';
 import { AppAccountManager } from '../../../components/app-account-manager';
-import { Rise } from '../../../components/motion';
-import { Button } from '../../../components/ui';
+import { Rise } from '../../../ui/motion';
+import { Button } from '../../../ui/ui';
 import { usePageData } from '../../../hooks/use-page-data';
 import { useAppSignIn } from '../../../hooks/use-app-sign-in';
 import { api, errorMessage } from '../../../lib/api';
@@ -18,6 +18,7 @@ import { connectionGroups, connectionIssue, removeConnection } from '../../../li
 import type { StepProps } from '..';
 import { Bubble, Footer, Messages, useReveal } from '../motion';
 import { ComposioMark, connectionSequence } from './connection-preview';
+import './personal-connection.css';
 
 type PersonalProvider =
   (typeof onboardingEmailProviders)[number] | (typeof onboardingCalendarProviders)[number];
@@ -264,7 +265,6 @@ export function PersonalConnection({
                     <Button
                       variant="secondary"
                       size="sm"
-                      aria-label={`${reconnect ? 'Reconnect' : 'Connect'} ${name}${reconnect ? '' : ' via Composio'}`}
                       disabled={!canConnect(slug) || Boolean(pending)}
                       onClick={() => connect(slug)}
                     >
@@ -278,6 +278,7 @@ export function PersonalConnection({
                           {action}
                         </>
                       )}
+                      <span className="sr-only">{` for ${name}`}</span>
                     </Button>
                   )
                 }

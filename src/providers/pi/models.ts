@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { authorizeOpenRouter } from './authorize.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   getSupportedThinkingLevels,
-  getSystemMessageText,
   hasApi,
   createAssistantMessageEventStream,
   isContextOverflow,
@@ -43,15 +43,22 @@ import {
   modelProviderNames,
   type ModelProvider,
   type ModelMethod,
+  usesServerAddress,
 } from '../../shared/models.ts';
 import { signInPage } from '../../shared/sign-in-page.ts';
 import type { PiModelCall, ModelRequestFacts } from './traces.ts';
-import type { AgentSessionOptions } from '../../ports/agent.ts';
+import {
+  ModelRequestError,
+  PreparationLimitError,
+  type AgentSessionOptions,
+  type ModelFailure,
+} from '../../ports/agent.ts';
 import type { ProviderUsageEvent } from '../../ports/provider-usage.ts';
 import { piUsageMetrics } from './usage.ts';
 import { audioUsage, nativeAudioRequest, readsNativeAudio } from './audio.ts';
 import { completeAssistantMessage } from './checkpoint.ts';
-import { modelContext } from './context.ts';
+import { appResult, modelContext } from './context.ts';
+import { anthropicCache, cachePrefixes, openAiCache } from './prompt-cache.ts';
 import { ModelServiceError, modelServiceError } from '../model-error.ts';
 import {
   antLingModel,
@@ -61,13 +68,43 @@ import {
   assistantModels,
   cloudflareCredential,
   discoveryCause,
+  effortMap,
+  gatewayModel,
+  levels,
+  listedEfforts,
   nativeCatalog,
 } from './model-catalog.ts';
+import {
+  claudeCliCredential,
+  claudeCliCredentialSchema,
+  claudeCliRefresh,
+  claudePickerModels,
+  claudeSignIn,
+  createClaudeCodeFetch,
+  type ClaudeCliCredential,
+} from './claude-cli.ts';
 
 const reconnectChatGpt = `Reconnect your ChatGPT account in ${appPages['/settings/models']}.`;
+const reconnectClaude = `Reconnect your Claude plan in ${appPages['/settings/models']}.`;
 
 export const localModelSilenceMs = 30 * 60_000;
 export const modelFirstEventMs = 90_000;
+export const modelStreamSilenceMs = 10 * 60_000;
+
+function requestedOutput(payload: unknown, maximum: number) {
+  const body = (payload ?? {}) as Record<string, any>;
+  return (
+    [
+      body.max_tokens,
+      body.max_completion_tokens,
+      body.max_output_tokens,
+      body.maxTokens,
+      body.inferenceConfig?.maxTokens,
+      body.config?.maxOutputTokens,
+      body.generationConfig?.maxOutputTokens,
+    ].find((value) => Number.isSafeInteger(value) && value > 0) ?? maximum
+  );
+}
 
 function supportedModel(model: Model<Api>): Model<Api> {
   if (model.provider === 'groq' && model.id.startsWith('qwen/'))
@@ -76,7 +113,10 @@ function supportedModel(model: Model<Api>): Model<Api> {
     return { ...model, compat: { ...model.compat, supportsStrictMode: false } };
   if (model.provider === 'openrouter' && model.id === 'openrouter/free')
     return { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, off: null } };
-  if (model.provider === 'compatible' && model.thinkingLevelMap?.high === 'true')
+  if (
+    (model.provider === 'compatible' || model.provider === 'bifrost') &&
+    model.thinkingLevelMap?.high === 'true'
+  )
     return { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: 'high' } };
   return model;
 }
@@ -92,6 +132,110 @@ const routers = {
   hostinger: { baseUrl: 'https://router.hostinger.com/v1', perMillion: 10_000, compat: {} },
 } as const;
 const issuer = 'https://auth.openai.com';
+const bifrostPrices = 'https://getbifrost.ai/datasheet';
+const bifrostPriceBytes = 20_000_000;
+const bifrostTiers = [100_000, 128_000, 200_000, 272_000] as const;
+const bifrostChatModes = new Set(['chat', 'responses']);
+const bifrostRateFields = {
+  input: 'input_cost_per_token',
+  output: 'output_cost_per_token',
+  cacheRead: 'cache_read_input_token_cost',
+  cacheWrite: 'cache_creation_input_token_cost',
+} as const;
+const bifrostPriceSchema = z
+  .object({
+    provider: z.string().nullish(),
+    mode: z.string().nullish(),
+    input_cost_per_token: z.number().nonnegative().nullish(),
+    output_cost_per_token: z.number().nonnegative().nullish(),
+    supports_vision: z.boolean().nullish(),
+    reasoning_effort_levels: z.array(z.string()).optional().catch(undefined),
+  })
+  .catchall(z.unknown());
+
+type BifrostPrice = z.infer<typeof bifrostPriceSchema>;
+
+const bifrostRate = (value: unknown) => z.number().nonnegative().safeParse(value).data;
+
+function hasBifrostRates(price: BifrostPrice) {
+  return price.input_cost_per_token != null && price.output_cost_per_token != null;
+}
+
+function bifrostCost(price: BifrostPrice | undefined) {
+  if (price && !hasBifrostRates(price)) price = undefined;
+  const rates = (suffix: string, base?: Record<string, number>) =>
+    Object.fromEntries(
+      Object.entries(bifrostRateFields).map(([name, field]) => {
+        const value = bifrostRate(price?.[`${field}${suffix}`]);
+        return [name, value === undefined ? (base?.[name] ?? 0) : value * 1_000_000];
+      }),
+    ) as Record<keyof typeof bifrostRateFields, number>;
+  const cost = rates('');
+  const tiers = bifrostTiers.flatMap((tokens) => {
+    const suffix = `_above_${tokens / 1000}k_tokens`;
+    return bifrostRate(price?.[`input_cost_per_token${suffix}`]) === undefined
+      ? []
+      : [{ ...rates(suffix, cost), inputTokensAbove: tokens }];
+  });
+  return tiers.length ? { ...cost, tiers } : cost;
+}
+
+function bifrostProvider(name: string) {
+  if (name.includes('together')) return 'together_ai';
+  if (name.includes('vertex_ai') || name === 'google-vertex') return 'vertex';
+  return (
+    (
+      [
+        ['bedrock', 'bedrock'],
+        ['cohere', 'cohere'],
+        ['runwayml', 'runway'],
+        ['fireworks_ai', 'fireworks'],
+        ['github_copilot', 'github-copilot'],
+      ] as const
+    ).find(([part]) => name.includes(part))?.[1] ?? name
+  );
+}
+
+function bifrostRank(price: BifrostPrice, source: number) {
+  const mode = price.mode?.toLowerCase();
+  const chat = !mode || bifrostChatModes.has(mode) ? 0 : 1;
+  const kind = mode === 'chat' ? 0 : mode === 'responses' ? 1 : !mode ? 2 : 3;
+  return (hasBifrostRates(price) ? 0 : 32) + chat * 16 + source * 4 + kind;
+}
+
+function bifrostPriceIndex(sheet: Record<string, unknown>) {
+  const index = new Map<string, BifrostPrice>();
+  const ranks = new Map<string, number>();
+  const set = (key: string, price: BifrostPrice, source: number) => {
+    const rank = bifrostRank(price, source);
+    if (rank >= (ranks.get(key) ?? Infinity)) return;
+    index.set(key, price);
+    ranks.set(key, rank);
+  };
+  for (const [rawKey, value] of Object.entries(sheet)) {
+    const price = bifrostPriceSchema.safeParse(value).data;
+    if (!price) continue;
+    const key = rawKey.toLowerCase();
+    set(key, price, 0);
+    const provider = price.provider?.toLowerCase();
+    if (!provider) continue;
+    const normalized = bifrostProvider(provider);
+    const name = key.startsWith(`${provider}/`) ? key.slice(provider.length + 1) : key;
+    set(`${normalized}/${name}`, price, normalized === provider ? 1 : 2);
+  }
+  return index;
+}
+
+function bifrostPrice(index: Map<string, BifrostPrice>, model: string) {
+  const id = model.toLowerCase();
+  const slash = id.indexOf('/');
+  return (
+    index.get(id) ??
+    (slash > 0
+      ? index.get(`${bifrostProvider(id.slice(0, slash))}/${id.slice(slash + 1)}`)
+      : undefined)
+  );
+}
 
 const registration = 'dynamic_agent_client';
 const planScope = 'chatgpt.tokens.use.direct';
@@ -147,15 +291,62 @@ function modelListRestricted(message = '') {
   return scopes.length === 1 && scopes[0][1].trim() === 'api.model.read';
 }
 
-const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+function catalogEfforts(catalog: ModelRuntime) {
+  const names = new Map<string, string[]>();
+  const qualified = new Map<string, string[]>();
+  for (const model of catalog.getModels()) {
+    const id = model.id.toLowerCase();
+    const efforts = getSupportedThinkingLevels(model).map((level) =>
+      level === 'off' ? 'none' : level,
+    );
+    qualified.set(`${model.provider}/${id}`, efforts);
+    const previous = names.get(id);
+    names.set(id, previous ? efforts.filter((level) => previous.includes(level)) : efforts);
+  }
+  const find = (name: string) => qualified.get(name) ?? names.get(name);
+  return (id: string) => {
+    let name = id.toLowerCase();
+    for (;;) {
+      const found = find(name) ?? find(name.replace(/-\d{4}-?\d{2}-?\d{2}$/, ''));
+      if (found || !name.includes('/')) return found;
+      name = name.slice(name.indexOf('/') + 1);
+    }
+  };
+}
 
-function effortMap(offered: readonly unknown[]) {
-  return Object.fromEntries(
-    ['off', ...levels].map((level) => {
-      const value = level === 'off' ? 'none' : level;
-      return [level, offered.includes(value) ? value : null];
-    }),
-  );
+function gatewayThinking(
+  entry: z.infer<typeof gatewayModel>,
+  known: string[] | undefined,
+  price?: BifrostPrice,
+) {
+  const { reasoning, supported_parameters: parameters } = entry;
+  const required = typeof reasoning === 'object' && reasoning.mandatory;
+  const listed = listedEfforts(entry);
+  if (listed) return effortMap(listed, required);
+  const supported =
+    reasoning === true ||
+    entry.supports_reasoning ||
+    entry.supports_reasoning_effort ||
+    parameters?.includes('reasoning') ||
+    parameters?.includes('reasoning_effort');
+  if (parameters && !supported) return;
+  if (price?.supports_reasoning === false || price?.supports_reasoning_effort === false) return;
+  const mandatory =
+    required || price?.thinking_always_on === true || price?.supports_reasoning_disable === false;
+  if (price?.reasoning_effort_levels?.length)
+    return effortMap(price.reasoning_effort_levels, mandatory);
+  const fallback =
+    (supported ||
+      price?.supports_reasoning === true ||
+      price?.supports_reasoning_effort === true) &&
+    !known?.some((level) => level !== 'none')
+      ? ['none', 'low', 'medium', 'high']
+      : (known ?? []);
+  const offered = ['none', ...levels].filter((level) => {
+    const flag = price?.[`supports_${level}_reasoning_effort`];
+    return typeof flag === 'boolean' ? flag : fallback.includes(level);
+  });
+  return effortMap(offered, mandatory);
 }
 
 let endpointConnections: Dispatcher1Wrapper | undefined;
@@ -176,20 +367,11 @@ function ollamaModel(show: z.infer<typeof ollamaShowSchema>) {
   )?.[1] as number | undefined;
   const configured = Number(/^num_ctx\s+(\d+)$/m.exec(show.parameters)?.[1]) || undefined;
   const contextWindow = Math.min(trained ?? Infinity, configured ?? Infinity);
-  const values = show.thinking?.values.map((value) => (value === false ? 'none' : value));
-  const thinkingLevelMap =
-    show.capabilities?.includes('thinking') === false || !values
-      ? undefined
-      : levels.some((level) => values.includes(level))
-        ? effortMap(values)
-        : values.includes(true)
-          ? effortMap([...values, 'high'])
-          : undefined;
   return {
     usable: show.capabilities?.includes('tools'),
     images: show.capabilities?.includes('vision'),
     contextWindow: Number.isFinite(contextWindow) ? contextWindow : undefined,
-    thinkingLevelMap,
+    efforts: show.capabilities?.includes('thinking') === false ? [] : show.thinking?.values,
   };
 }
 
@@ -204,6 +386,10 @@ const lmStudioModelSchema = z.object({
     .object({
       vision: z.boolean().catch(false),
       trained_for_tool_use: z.boolean().optional().catch(undefined),
+      reasoning: z
+        .object({ allowed_options: z.array(z.string()) })
+        .optional()
+        .catch(undefined),
     })
     .catch({ vision: false }),
 });
@@ -214,7 +400,7 @@ function lmStudioModel(model: z.infer<typeof lmStudioModelSchema>) {
       ['llm', 'vlm'].includes(model.type) && model.capabilities.trained_for_tool_use !== false,
     images: model.capabilities.vision || model.type === 'vlm',
     contextWindow: model.loaded_instances[0]?.config.context_length ?? model.max_context_length,
-    thinkingLevelMap: undefined,
+    efforts: model.capabilities.reasoning?.allowed_options,
   };
 }
 
@@ -227,6 +413,8 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       refreshOnCreate: false,
       allowModelNetwork: false,
     }));
+  let efforts: ReturnType<typeof catalogEfforts> | undefined;
+  const lookupEfforts = async () => (efforts ??= catalogEfforts(await runtime()));
   async function jsonResponse(
     response: Response,
     service = 'Model discovery',
@@ -277,12 +465,25 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       spec: JSON.parse(JSON.stringify(model)),
     };
   }
-  async function endpointCatalog(credential?: ModelCredential) {
+  async function endpointCatalog(provider: 'compatible' | 'bifrost', credential?: ModelCredential) {
     if (credential?.type !== 'endpoint') throw new Error('Add the server address in Models.');
     const headers: Record<string, string> = credential.key
       ? { Authorization: `Bearer ${credential.key}` }
       : {};
     const secrets = [credential.url, credential.key ?? ''];
+    const pendingPrices: Promise<Map<string, BifrostPrice>> =
+      provider === 'bifrost'
+        ? request(bifrostPrices, { redirect: 'error', signal: AbortSignal.timeout(30000) })
+            .then(async (response) => {
+              const text = response.ok ? await response.text() : '';
+              return bifrostPriceIndex(
+                text.length > bifrostPriceBytes
+                  ? {}
+                  : z.record(z.string(), z.unknown()).parse(JSON.parse(text)),
+              );
+            })
+            .catch(() => new Map())
+        : Promise.resolve(new Map());
     const failures: ModelCatalogFailure[] = [];
     let found: { url: string; data: unknown[] } | undefined;
     for (const url of credential.url.endsWith('/v1')
@@ -292,6 +493,8 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         headers,
         redirect: 'error',
         signal: AbortSignal.timeout(15000),
+      }).catch((error: unknown) => {
+        throw new Error(`Model discovery failed: ${discoveryCause(error, secrets)}.`);
       });
       const path = url === credential.url ? '/models' : '/v1/models';
       if (!response.ok) {
@@ -316,15 +519,10 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
     const size = z.number().int().positive().optional().catch(undefined);
     const listed = entries(
       found.data,
-      z.object({
-        id: z.string().min(1).max(200),
+      gatewayModel.extend({
         context_length: size,
         context_window: size,
         max_model_len: size,
-        reasoning: z
-          .object({ supported_efforts: z.array(z.string()) })
-          .optional()
-          .catch(undefined),
       }),
     );
     const root = found.url.replace(/\/v1$/, '');
@@ -337,10 +535,10 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       })
         .then((response) => (response.ok ? response.json() : undefined))
         .catch(() => undefined);
-    const [version, studio] = await Promise.all([
-      serverJson('/api/version'),
-      serverJson('/api/v1/models'),
-    ]);
+    const [version, studio] =
+      provider === 'compatible'
+        ? await Promise.all([serverJson('/api/version'), serverJson('/api/v1/models')])
+        : [];
     const ollama = z.object({ version: z.string() }).safeParse(version).success;
     const running = ollama ? await serverJson('/api/ps') : undefined;
     const loadedModels = entries(
@@ -355,6 +553,8 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       z.object({ models: z.array(z.unknown()) }).safeParse(studio).data?.models ?? [],
       lmStudioModelSchema,
     );
+    const prices = await pendingPrices;
+    const lookup = await lookupEfforts();
     const models: ModelDefinition[] = [];
     for (let index = 0; index < listed.length; index += 3) {
       const batch = await Promise.all(
@@ -376,12 +576,10 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
               ? ollamaModel(shown.data)
               : undefined;
           if (known?.usable === false) return [];
-          const offered = entry.reasoning?.supported_efforts ?? [];
-          const thinkingLevelMap = known
-            ? known.thinkingLevelMap
-            : levels.some((level) => offered.includes(level))
-              ? effortMap(offered)
-              : undefined;
+          const price = bifrostPrice(prices, entry.id);
+          const thinkingLevelMap = known?.efforts
+            ? effortMap(known.efforts)
+            : gatewayThinking(entry, lookup(entry.id), price);
           const reportedContext =
             known?.contextWindow ??
             entry.context_length ??
@@ -401,7 +599,7 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
               id: entry.id,
               name: entry.id,
               api: 'openai-completions',
-              provider: 'compatible',
+              provider,
               baseUrl: found.url,
               compat: {
                 supportsStore: false,
@@ -410,10 +608,10 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
               },
               reasoning: !!thinkingLevelMap,
               thinkingLevelMap,
-              input: known?.images ? ['text', 'image'] : ['text'],
+              input: known?.images || price?.supports_vision ? ['text', 'image'] : ['text'],
               contextWindow,
               maxTokens: Math.min(32_768, Math.floor(contextWindow / 2)),
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              cost: bifrostCost(price),
             } as Model<Api>),
           ];
         }),
@@ -510,7 +708,9 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
     return [definition({ ...model, baseUrl: credential.url })];
   }
   return {
-    async signIn({ signal: requestedSignal, hostId, previous }) {
+    async signIn({ provider: signInProvider, signal: requestedSignal, hostId, previous }) {
+      if (signInProvider === 'anthropic')
+        return claudeSignIn({ signal: requestedSignal, previous });
       const controller = new AbortController();
       const signal = AbortSignal.any([requestedSignal, controller.signal]);
       const refused = (message: string, reason: string) =>
@@ -707,6 +907,14 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       return { url: url.toString(), state, result, complete };
     },
     async connectKey(provider, credential) {
+      if (
+        provider === 'anthropic' &&
+        credential.type === 'api_key' &&
+        credential.key.trim().startsWith('sk-ant-oat')
+      )
+        throw new ModelAuthError(
+          'Nod does not use Claude setup tokens. Connect your Claude plan through Claude Code, or paste an Anthropic API key.',
+        );
       try {
         return { credential, models: await this.catalog(provider, 'api_key', credential) };
       } catch (error) {
@@ -793,10 +1001,15 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       }
       if (!modelProviders.includes(provider))
         throw new Error('This model provider is unavailable.');
-      if (provider === 'compatible') return endpointCatalog(credential);
+      if (provider === 'compatible' || provider === 'bifrost')
+        return endpointCatalog(provider, credential);
       let local = assistantModels(
         provider === 'ant-ling' ? [antLingModel] : (await runtime()).getModels(provider),
       );
+      if (provider === 'openai') {
+        const own = openAIModels(credential?.type === 'api_key' ? credential.region : undefined);
+        local = [...local.filter((m) => !own.some(({ id }) => id === m.id)), ...own];
+      }
       if (provider === 'openai' && method === 'api_key') {
         const baseUrl = openAIBaseUrl(
           credential?.type === 'api_key' ? credential.region : undefined,
@@ -804,6 +1017,14 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         local = [...local, nativeAudioModel].map((model) => ({ ...model, baseUrl }));
       }
       if (!credential) return local.map(definition);
+      if (provider === 'anthropic' && method === 'subscription') {
+        const current = claudeCliCredential(credential);
+        const offered = await claudePickerModels(current.configDir);
+        if (!offered?.length) return local.map(definition);
+        const ids = new Set(offered.flatMap((model) => [model.value, model.resolvedModel ?? '']));
+        const matched = local.filter((model) => ids.has(model.id));
+        return (matched.length ? matched : local).map(definition);
+      }
       if (provider === 'amazon-bedrock') return bedrockCatalog(local, credential);
       if (provider === 'google-vertex') return vertexCatalog(local, credential);
       if (provider === 'azure') return azureCatalog(local, credential);
@@ -902,18 +1123,12 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         const ids = new Set(
           list.filter((m) => !m.visibility || m.visibility === 'list').map((m) => m.slug ?? m.id),
         );
-        if (provider === 'openai')
-          local.push(
-            ...openAIModels(credential.type === 'api_key' ? credential.region : undefined).filter(
-              (model) => !local.some(({ id }) => id === model.id),
-            ),
-          );
         return local.filter((m) => ids.has(m.id)).map(definition);
       }
+      const lookup = await lookupEfforts();
       const list = entries(
         data.data,
-        z.object({
-          id: z.string(),
+        gatewayModel.extend({
           name: z.string(),
           context_length: z.number().positive(),
           max_output_tokens: z.number().positive().nullable().optional(),
@@ -926,7 +1141,6 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
           top_provider: z
             .object({ max_completion_tokens: z.number().nullable().optional() })
             .optional(),
-          reasoning: z.object({ supported_efforts: z.array(z.string()).optional() }).optional(),
           pricing: z.object({
             prompt: z.coerce.number().finite(),
             completion: z.coerce.number().finite(),
@@ -948,12 +1162,7 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         )
         .map((m) => {
           const known = local.find((model) => model.id === m.id);
-          const reasoning =
-            m.supported_parameters.includes('reasoning') ||
-            m.supported_parameters.includes('reasoning_effort');
-          const map = m.reasoning?.supported_efforts
-            ? effortMap(m.reasoning.supported_efforts)
-            : known?.thinkingLevelMap;
+          const thinkingLevelMap = gatewayThinking(m, lookup(`${provider}/${m.id}`));
           return definition({
             ...known,
             id: m.id,
@@ -962,7 +1171,7 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
             provider,
             baseUrl: known?.baseUrl ?? router.baseUrl,
             compat: known?.compat ?? router.compat,
-            reasoning,
+            reasoning: !!thinkingLevelMap,
             input: m.architecture.input_modalities.includes('image') ? ['text', 'image'] : ['text'],
             contextWindow: m.context_length,
             maxTokens:
@@ -982,24 +1191,11 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
                   ? m.pricing.input_cache_write * router.perMillion
                   : (known?.cost.cacheWrite ?? 0),
             },
-            thinkingLevelMap: map,
+            thinkingLevelMap,
           } as Model<Api>);
         });
     },
-    authorize({ redirectUri }) {
-      const state = random();
-      const verifier = random();
-      const challenge = createHash('sha256').update(verifier).digest('base64url');
-      const url = new URL('https://openrouter.ai/auth');
-      url.search = new URLSearchParams({
-        callback_url: redirectUri,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: 'S256',
-        key_label: 'Nod',
-      }).toString();
-      return { url: url.toString(), state, secret: { state, verifier, redirectUri } };
-    },
+    authorize: authorizeOpenRouter,
     async exchange(_provider, secret, callback) {
       const s = z
         .object({ state: z.string(), verifier: z.string(), redirectUri: z.string() })
@@ -1028,6 +1224,8 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       return { type: 'api_key', key: result.key };
     },
     async refresh(credential) {
+      if (credential.type === 'claude_cli')
+        return claudeCliRefresh(claudeCliCredential(credential));
       if (credential.type !== 'oauth') return credential;
       const current = chatgptCredential(credential);
       try {
@@ -1118,11 +1316,15 @@ export async function createPiModelRuntime(
     trace,
     readAudio,
     reportCacheUsage,
+    sharedSystemPrompt,
+    helperContext,
     automatic = false,
   }: {
     trace?: (call: PiModelCall) => void;
     readAudio?: AgentSessionOptions['readAudio'];
     reportCacheUsage?: (usage: ProviderUsageEvent) => void;
+    sharedSystemPrompt?: string;
+    helperContext?: () => string | undefined;
     automatic?: boolean;
   } = {},
 ) {
@@ -1130,30 +1332,50 @@ export async function createPiModelRuntime(
   const provider = access.provider;
   const reconnect = async (credential?: ModelCredential) => {
     await access.needsReconnect?.(credential);
-    return new ModelAuthError(reconnectChatGpt, true);
+    return new ModelAuthError(provider === 'anthropic' ? reconnectClaude : reconnectChatGpt, true);
   };
-  if (
-    subscription &&
-    (provider !== 'openai' ||
-      access.definition.spec.provider !== provider ||
-      access.definition.spec.api !== 'openai-responses' ||
-      access.definition.spec.baseUrl !== resource)
-  )
-    throw await reconnect();
+  let claudeCli: ClaudeCliCredential | undefined;
+  if (subscription && provider === 'anthropic') {
+    const value = await access.read();
+    const parsed = claudeCliCredentialSchema.safeParse(value);
+    if (!parsed.success) throw await reconnect(value);
+    claudeCli = parsed.data;
+  }
+  const validSubscription =
+    (provider === 'openai' &&
+      access.definition.spec.provider === provider &&
+      access.definition.spec.api === 'openai-responses' &&
+      access.definition.spec.baseUrl === resource) ||
+    (provider === 'anthropic' &&
+      Boolean(claudeCli) &&
+      access.definition.spec.provider === provider &&
+      access.definition.spec.api === 'anthropic-messages' &&
+      access.definition.spec.baseUrl === 'https://api.anthropic.com');
+  if (subscription && !validSubscription) throw await reconnect();
   const secrets = new Set<string>();
+  let credentialFailure: { message: string; failure: ModelFailure } | undefined;
   const credentials: CredentialStore = {
     async read(providerId): ReturnType<CredentialStore['read']> {
       if (providerId !== provider) return undefined;
-      const credential = await access.read();
+      let credential: ModelCredential | undefined;
+      try {
+        credential = await access.read();
+        credentialFailure = undefined;
+      } catch (error) {
+        if (error instanceof ModelRequestError && error.failure)
+          credentialFailure = { message: error.message, failure: error.failure };
+        throw error;
+      }
       if (!credential) throw new Error('The selected model connection is unavailable.');
       if (subscription) {
+        if (claudeCli) return { type: 'api_key', key: keyless };
         const parsed = chatgptCredentialSchema.safeParse(credential);
         if (!parsed.success) throw await reconnect(credential);
         const value = parsed.data;
         for (const secret of [value.access, value.refresh, value.idToken]) secrets.add(secret);
         return { type: 'oauth', access: value.access, refresh: '', expires: value.expires };
       }
-      if (credential.type === 'oauth')
+      if (credential.type === 'oauth' || credential.type === 'claude_cli')
         throw new Error('The selected model connection is unavailable.');
       if (credential.key) secrets.add(credential.key);
       if (provider === 'anthropic' && credential.type === 'api_key')
@@ -1227,7 +1449,23 @@ export async function createPiModelRuntime(
   ).model;
   runtime.registerProvider(provider, {
     models: [access.definition, ...(access.textModel ? [access.textModel.definition] : [])].map(
-      ({ spec }) => modelContext(supportedModel(spec as unknown as Model<Api>), limits).model,
+      ({ spec }) => {
+        const model = supportedModel(spec as unknown as Model<Api>);
+        const shaped = claudeCli
+          ? {
+              ...model,
+              compat: {
+                ...model.compat,
+                supportsMessageThreads: false,
+                supportsMidConvoSystemMessages: false,
+                supportsMidConvoToolChanges: false,
+                supportsMidConvoEffort: false,
+                supportsStrictTools: false,
+              },
+            }
+          : model;
+        return modelContext(shaped, limits).model;
+      },
     ) as unknown as ProviderModelConfig[],
   });
   await runtime.refresh({ allowNetwork: false });
@@ -1242,38 +1480,70 @@ export async function createPiModelRuntime(
     context = {
       ...context,
       messages: context.messages.map((message) =>
-        message.role === 'assistant' ? completeAssistantMessage(message) : message,
+        message.role === 'assistant'
+          ? completeAssistantMessage(message)
+          : message.role === 'toolResult'
+            ? appResult(message)
+            : message,
       ),
     };
     const audio = readsNativeAudio(model) ? nativeAudioRequest(context, readAudio) : undefined;
     const companion = audio && !audio.active ? textModel : undefined;
     const { model: target } = modelContext(companion ?? model, limits);
+    const original = audio?.context ?? context;
+    const sharePrefix = options?.cacheRetention !== 'none';
+    const caching = sharePrefix && !subscription;
+    const { context: sent, prefixes } = sharePrefix
+      ? cachePrefixes(original, target, sharedSystemPrompt)
+      : { context: original, prefixes: [] };
     const usage = audio?.active ? audioUsage() : undefined;
     const cacheWarm = options?.maxTokens === 1 && options.maxRetries === 0;
     let phase: ModelRequestFacts['requestPhase'] = 'prepare';
     let status: number | undefined;
     let transportCause: string | undefined;
+    let requestFailure: ModelFailure | undefined;
     let completeRequest: ((error?: string, status?: number) => Promise<void>) | undefined;
     let settleBudget: ((spentUsd: number | null) => Promise<void>) | undefined;
     const silence = new AbortController();
+    const quiet = { ms: 0, streaming: false };
     let silenceTimer: ReturnType<typeof setTimeout> | undefined;
     const heard = () => clearTimeout(silenceTimer);
+    const armSilence = (streaming: boolean) => {
+      heard();
+      quiet.streaming = streaming;
+      quiet.ms =
+        access.provider === 'compatible'
+          ? localModelSilenceMs
+          : streaming
+            ? modelStreamSilenceMs
+            : modelFirstEventMs;
+      silenceTimer = setTimeout(() => silence.abort(), quiet.ms);
+      silenceTimer.unref?.();
+    };
+    const claudeTransport = claudeCli
+      ? createClaudeCodeFetch({
+          configDir: claudeCli.configDir,
+          nativeModel: (id) => {
+            const known = runtime.getModel(provider, id);
+            return known && known.contextWindow >= 1_000_000 ? `${id}[1m]` : id;
+          },
+          onRequest: () => armSilence(false),
+        })
+      : undefined;
     const guardedFetch =
-      access.provider === 'compatible' ||
+      usesServerAddress(access.provider) ||
       access.provider === 'radius' ||
       access.provider === 'cloudflare-workers-ai' ||
       access.provider === 'cloudflare-ai-gateway' ||
       (access.provider === 'openai' && !subscription) ||
       Boolean(usage);
-    const sent = audio?.context ?? context;
-    const replay =
-      access.provider === 'compatible'
-        ? { ...sent, messages: portableToolCallIds(sent.messages, target.id) }
-        : sent;
+    const replay = usesServerAddress(access.provider)
+      ? { ...sent, messages: portableToolCallIds(sent.messages, target.id) }
+      : sent;
     const output = Math.min(options?.maxTokens ?? target.maxTokens, target.maxTokens);
     const upstream = stream(target, replay, {
       ...options,
-      identity: nodIdentity,
+      ...(claudeCli ? {} : { identity: nodIdentity }),
       signal: options?.signal ? AbortSignal.any([options.signal, silence.signal]) : silence.signal,
       maxTokens: output,
       maxRetries: 0,
@@ -1284,7 +1554,7 @@ export async function createPiModelRuntime(
         await options?.onResponse?.(response, model);
       },
       onProviderStreamEvent: async (event, model) => {
-        heard();
+        armSilence(true);
         phase = 'stream';
         if (model.api === 'openai-completions') textContentParts(event);
         await options?.onProviderStreamEvent?.(event, model);
@@ -1314,7 +1584,7 @@ export async function createPiModelRuntime(
               if (headers.get('authorization') === `Bearer ${keyless}`)
                 headers.delete('authorization');
               phase = 'request';
-              const response = await (options?.fetch ?? nodFetch)(input, {
+              const response = await (claudeTransport ?? options?.fetch ?? nodFetch)(input, {
                 ...init,
                 ...(guardedFetch ? { headers, redirect: 'error' } : {}),
                 ...(access.provider === 'compatible'
@@ -1344,155 +1614,122 @@ export async function createPiModelRuntime(
           }
         : {}),
       onPayload: async (payload, target) => {
-        completeRequest = await access.prepareRequest?.(target.id, automatic || cacheWarm);
+        try {
+          completeRequest = await access.prepareRequest?.(target.id, automatic || cacheWarm);
+        } catch (error) {
+          if (error instanceof ModelRequestError && error.failure) requestFailure = error.failure;
+          throw error;
+        }
         const changed = await options?.onPayload?.(payload, target);
         const body = (changed ?? payload) as Record<string, unknown>;
         if (access.provider === 'openrouter')
           body.provider = { require_parameters: true, allow_fallbacks: false };
         if (
-          access.provider === 'openai' &&
-          !subscription &&
+          caching &&
           hasApi(target, 'openai-responses') &&
           target.compat?.supportsExplicitPromptCacheMode &&
-          options?.cacheRetention !== 'none' &&
           Array.isArray(body.input)
         ) {
-          const initial = context.messages[0];
-          const prefix =
-            initial?.role === 'system'
-              ? (initial.sections?.preamble ?? getSystemMessageText(initial))
-              : context.systemPrompt;
-          if (prefix) {
-            const messages = body.input as Array<{ role?: string; content?: unknown }>;
-            const index = messages.findIndex(
-              (message) =>
-                ['system', 'developer'].includes(message.role ?? '') &&
-                typeof message.content === 'string' &&
-                message.content.startsWith(prefix),
-            );
-            if (index !== -1) {
-              const text = messages[index]!.content as string;
-              body.input = messages.map((message, at) =>
-                at === index
-                  ? {
-                      ...message,
-                      content: [
-                        {
-                          type: 'input_text',
-                          text: prefix,
-                          prompt_cache_breakpoint: { mode: 'explicit' },
-                        },
-                        ...(text.length > prefix.length
-                          ? [{ type: 'input_text', text: text.slice(prefix.length) }]
-                          : []),
-                      ],
-                    }
-                  : message,
-              );
-            }
-          }
+          body.input = openAiCache(body.input, prefixes, helperContext?.());
         }
-
-        if (
-          access.provider === 'anthropic' &&
-          !subscription &&
-          hasApi(target, 'anthropic-messages') &&
-          options?.cacheRetention !== 'none' &&
-          Array.isArray(body.system)
-        ) {
-          const initial = context.messages[0];
-          const prefix =
-            initial?.role === 'system'
-              ? (initial.sections?.preamble ?? getSystemMessageText(initial))
-              : context.systemPrompt;
-          if (prefix)
-            body.system = body.system.flatMap((part: Record<string, unknown>) =>
-              part.type === 'text' &&
-              typeof part.text === 'string' &&
-              part.cache_control &&
-              part.text.startsWith(prefix) &&
-              part.text.length > prefix.length
-                ? [
-                    { ...part, text: prefix },
-                    { ...part, text: part.text.slice(prefix.length), cache_control: undefined },
-                  ]
-                : [part],
-            );
-        }
+        if (caching && hasApi(target, 'anthropic-messages'))
+          anthropicCache(body, prefixes[0], sharedSystemPrompt, helperContext?.());
 
         const prepared = audio?.active
           ? await audio.payload(body, options?.signal ?? AbortSignal.timeout(120000))
           : body;
-        settleBudget = await access.reserve?.(() => {
-          const prices = target.cost;
-          return boundedPrice(prices)
-            ? (Buffer.byteLength(JSON.stringify(prepared)) *
-                Math.max(prices.input * 2, prices.cacheWrite, prices.cacheRead) +
-                output * prices.output) /
-                1_000_000
-            : null;
-        });
-        phase = 'payload';
-        if (access.provider !== 'compatible') {
-          heard();
-          silenceTimer = setTimeout(() => silence.abort(), modelFirstEventMs);
-          silenceTimer.unref?.();
+        try {
+          settleBudget = await access.reserve?.(() => {
+            const prices = target.cost;
+            const free =
+              access.definition.choice.ownerPricing === 'free' &&
+              target.provider === 'compatible' &&
+              target.id === access.definition.choice.id &&
+              target.baseUrl === access.definition.spec.baseUrl;
+            return boundedPrice(prices, free)
+              ? (Buffer.byteLength(JSON.stringify(prepared)) *
+                  Math.max(prices.input * 2, prices.cacheWrite, prices.cacheRead) +
+                  requestedOutput(prepared, output) * prices.output) /
+                  1_000_000
+              : null;
+          });
+        } catch (error) {
+          if (error instanceof PreparationLimitError)
+            requestFailure = { kind: 'preparation_limit' };
+          throw error;
         }
+        phase = 'payload';
+        if (!claudeTransport) armSilence(false);
         return prepared;
       },
     });
     const events = createAssistantMessageEventStream();
     void (async () => {
-      for await (const event of upstream) {
-        if (usage && (event.type === 'done' || event.type === 'error'))
-          usage.apply(event.type === 'done' ? event.message.usage : event.error.usage);
-        if (event.type === 'error')
-          Object.assign(
-            event.error,
-            JSON.parse(
-              JSON.stringify(event.error, (_key, value) => {
-                if (typeof value !== 'string') return value;
-                for (const secret of secrets) value = value.replaceAll(secret, '[redacted]');
-                return value;
-              }),
-            ),
-          );
-        if (event.type === 'done' || event.type === 'error') heard();
-        if (event.type === 'error' && silence.signal.aborted && !options?.signal?.aborted) {
-          event.error.stopReason = 'error';
-          event.error.errorMessage = `${modelProviderNames[access.provider]} sent no response for ${modelFirstEventMs / 1000} seconds, so the request timed out.`;
-        }
-        if (event.type === 'error') {
-          const error = event.error;
-          error.errorMessage = `${error.errorMessage || 'The provider gave no reason.'}${status ? ` (HTTP ${status})` : ''}${transportCause ? ` (transport cause: ${transportCause})` : ''} [request phase: ${phase}]`;
-        }
-        if ((event.type === 'done' || event.type === 'error') && phase !== 'prepare') {
-          const message = event.type === 'done' ? event.message : event.error;
-          if (
-            message.stopReason !== 'aborted' &&
-            !options?.signal?.aborted &&
-            (message.stopReason !== 'error' ||
-              !(
-                isRetryableAssistantError(message) ||
-                isContextOverflow(message, target.contextWindow)
-              ))
-          )
-            await completeRequest?.(
-              message.stopReason === 'error' ? message.errorMessage : undefined,
-              status,
+      try {
+        for await (const event of upstream) {
+          if (usage && (event.type === 'done' || event.type === 'error'))
+            usage.apply(event.type === 'done' ? event.message.usage : event.error.usage);
+          if (event.type === 'error')
+            Object.assign(
+              event.error,
+              JSON.parse(
+                JSON.stringify(event.error, (_key, value) => {
+                  if (typeof value !== 'string') return value;
+                  for (const secret of secrets) value = value.replaceAll(secret, '[redacted]');
+                  return value;
+                }),
+              ),
             );
+          if (event.type === 'done' || event.type === 'error') heard();
+          if (event.type === 'error' && silence.signal.aborted && !options?.signal?.aborted) {
+            event.error.stopReason = 'error';
+            event.error.errorMessage = `${modelProviderNames[access.provider]} ${quiet.streaming ? 'stopped responding' : 'sent no response'} for ${quiet.ms / 1000} seconds, so the request timed out.`;
+          }
+          let failure = requestFailure;
+          if (event.type === 'error') {
+            const error = event.error;
+            if (
+              !failure &&
+              phase === 'prepare' &&
+              credentialFailure &&
+              error.errorMessage?.includes(credentialFailure.message)
+            ) {
+              failure = credentialFailure.failure;
+              credentialFailure = undefined;
+            }
+            error.errorMessage = `${error.errorMessage || 'The provider gave no reason.'}${status ? ` (HTTP ${status})` : ''}${transportCause ? ` (transport cause: ${transportCause})` : ''} [request phase: ${phase}]`;
+          }
+          if ((event.type === 'done' || event.type === 'error') && phase !== 'prepare') {
+            const message = event.type === 'done' ? event.message : event.error;
+            if (
+              message.stopReason !== 'aborted' &&
+              !options?.signal?.aborted &&
+              (message.stopReason !== 'error' ||
+                !(
+                  isRetryableAssistantError(message) ||
+                  isContextOverflow(message, target.contextWindow)
+                ))
+            )
+              await completeRequest?.(
+                message.stopReason === 'error' ? message.errorMessage : undefined,
+                status,
+              );
+          }
+          if (event.type === 'done' || event.type === 'error') {
+            const message = event.type === 'done' ? event.message : event.error;
+            await settleBudget?.(piUsageMetrics(message.usage).costUsd ?? null);
+            requestFacts.set(message, {
+              requestPhase: phase,
+              requestKind: cacheWarm ? 'cache_warm' : 'regular',
+              ...(event.type === 'error' && failure ? { failure } : {}),
+            });
+          }
+          events.push(event);
         }
-        if (event.type === 'done' || event.type === 'error') {
-          const message = event.type === 'done' ? event.message : event.error;
-          await settleBudget?.(piUsageMetrics(message.usage).costUsd ?? null);
-          requestFacts.set(message, {
-            requestPhase: phase,
-            requestKind: cacheWarm ? 'cache_warm' : 'regular',
-          });
-        }
-        events.push(event);
+        events.end(await upstream.result());
+      } finally {
+        heard();
       }
-      events.end(await upstream.result());
     })();
     if (reportCacheUsage && options?.maxTokens === 1 && options.maxRetries === 0) {
       const id = randomUUID();

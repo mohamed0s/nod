@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { NodGlyph } from './motion';
+import { NodGlyph } from '../ui/motion';
 import { desktopRuntimeAvailable } from '../lib/desktop';
+import './setup-progress.css';
 
 function useUnchanged(value: number | undefined, milliseconds: number) {
   const [unchanged, setUnchanged] = useState<number>();
@@ -87,12 +88,14 @@ export function SetupProgress({
           </details>
         )}
         {fraction !== undefined && (
-          <progress
+          <div
+            role="progressbar"
             className="setup-progress-download"
             aria-label="Download progress"
             aria-valuetext={line}
-            max={1}
-            value={fraction}
+            aria-valuemin={0}
+            aria-valuemax={1}
+            aria-valuenow={fraction}
           />
         )}
         {children && <div className="setup-progress-actions">{children}</div>}

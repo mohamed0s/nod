@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ApprovalState, MessageApproval } from '../../shared/contracts';
+import type { AskReason } from '../../shared/trust';
 import { errorMessage } from '../lib/api';
-import { ChoiceBadge, ChoiceCopy } from './answer-choices';
-import { AlertCircle, ArrowDown, Check, LoaderCircle, X } from './icons';
+import { ChoiceBadge, ChoiceCopy } from './choice';
+import { AlertCircle, ArrowDown, Check, LoaderCircle, X } from '../ui/common-icons';
 import { ServiceLogo } from './service-logo';
-import { Button } from './ui';
+import { Button } from '../ui/ui';
+import './action-card.css';
 
 export function ActionCard({
   label,
@@ -66,6 +68,35 @@ export function ApprovalFields({
         <p className="action-card-cut">Only the start is shown. The rest is included too.</p>
       )}
     </>
+  );
+}
+
+const askTexts: Record<AskReason, string> = {
+  unrequested: 'Your messages and rules don’t cover this',
+  rule: 'One of your rules asks first',
+  background: 'Your notification rule doesn’t cover this',
+  schedule: 'The schedule doesn’t cover this',
+  check_failed: 'The action check failed',
+  answer_rejected: 'The action check gave no usable answer',
+};
+
+function ApprovalReason({
+  approval: { reason, trustCheck: check },
+}: {
+  approval: MessageApproval;
+}) {
+  if (!reason) return null;
+  const detail =
+    reason === 'answer_rejected' && check && 'rejection' in check
+      ? [check.rejection]
+      : reason === 'check_failed' && check && !('rejection' in check)
+        ? [check.errorClass, check.status && `HTTP ${check.status}`, check.code].filter(Boolean)
+        : undefined;
+  return (
+    <p className="approval-reason">
+      {askTexts[reason]}
+      {detail?.length ? ` (${detail.join(', ')})` : ''}
+    </p>
   );
 }
 
@@ -224,6 +255,7 @@ export function ApprovalChoiceCard({
         <div id={`${id}-question`} className="choice-card-title">
           {children}
         </div>
+        <ApprovalReason approval={approval} />
       </div>
       {state === 'pending' && !ended ? (
         <div className="choice-card-list" role="group" aria-labelledby={`${id}-question`}>
@@ -339,6 +371,7 @@ export function ApprovalCard({ approval, disabled = false, onAnswer, children }:
       }
     >
       {children}
+      <ApprovalReason approval={approval} />
       {approval.failure && (
         <p className="action-card-error" role="alert">
           {approval.failure}
@@ -348,23 +381,17 @@ export function ApprovalCard({ approval, disabled = false, onAnswer, children }:
   );
 }
 
-export function CodeRequestCard({ kind }: { kind: 'otp' | 'payment' }) {
-  const otp = kind === 'otp';
+export function CodeRequestCard() {
   return (
-    <ActionCard
-      label={otp ? 'Waiting for a verification code' : 'Waiting for a security code'}
-      title={otp ? 'Verification code' : 'Card security code'}
-    >
+    <ActionCard label="Waiting for a security code" title="Card security code">
       <div className="code-card-slots" aria-hidden="true">
-        {Array.from({ length: otp ? 6 : 3 }, (_, index) => (
+        {Array.from({ length: 3 }, (_, index) => (
           <span key={index} />
         ))}
       </div>
       <p className="code-card-hint">
         <ArrowDown size={16} aria-hidden="true" />
-        {otp
-          ? 'Send the code by itself in the message box. Nod enters it privately and hides it in this chat.'
-          : 'Send the 3- or 4-digit code from your card by itself in the message box.'}
+        Send the 3- or 4-digit code from your card by itself in the message box.
       </p>
     </ActionCard>
   );

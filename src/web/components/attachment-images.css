@@ -23,9 +23,9 @@
 .attachment-inline-video {
   position: relative;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border-secondary);
   border-radius: var(--control-radius);
-  background: var(--muted);
+  background: var(--color-bg-subtle);
 }
 
 .attachment-inline-video > video {
@@ -57,8 +57,14 @@
   width: 32px;
   height: 32px;
   border-radius: var(--radius-full);
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
   pointer-events: auto;
+}
+@media (pointer: coarse) {
+  .attachment-video-toolbar > .button {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .attachment-video-more {
@@ -68,8 +74,8 @@
   padding: 4px 8px;
   border: 0;
   border-radius: var(--radius-full);
-  background: var(--surface);
-  color: var(--foreground);
+  background: var(--color-bg-raised);
+  color: var(--color-text);
   font: inherit;
   font-size: var(--text-control);
   cursor: pointer;
@@ -87,9 +93,9 @@
   height: 145px;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border-secondary);
   border-radius: var(--control-radius);
-  background: var(--muted);
+  background: var(--color-bg-subtle);
   cursor: zoom-in;
 }
 
@@ -127,7 +133,7 @@
 }
 
 .sticker-player-status {
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
   font-size: 12px;
 }
 
@@ -186,7 +192,7 @@
   width: 100%;
   height: 100%;
   font-size: var(--text-control);
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
 }
 
 .attachment-document-name {
@@ -251,7 +257,7 @@
   min-height: 0;
   overflow: auto;
   padding: 12px;
-  background: var(--muted);
+  background: var(--color-bg-subtle);
   border-radius: 4px;
 }
 
@@ -276,7 +282,7 @@
 
 .attachment-pdf-loading {
   align-self: center;
-  color: var(--muted-foreground);
+  color: var(--color-text-tertiary);
   font-size: var(--text-control);
 }
 

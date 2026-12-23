@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,53 @@ export function sliceShard<T>(items: T[], shard?: Shard) {
   return items.filter((_, position) => position % shard.total === shard.index - 1);
 }
 
+export function shouldSkipOptionalProductJudges(scenarioId: string, attempt: number, rate = 1) {
+  if (rate <= 0) return true;
+  if (rate >= 1) return false;
+  return (
+    createHash('sha256')
+      .update(`optional-product:${scenarioId}:${attempt}`)
+      .digest()
+      .readUInt32BE(0) /
+      0x100000000 >=
+    rate
+  );
+}
+
+export function validateResumeManifest(
+  label: string,
+  saved: Partial<RunManifest>,
+  options: {
+    model: string;
+    backgroundModel?: string;
+    effort?: ModelEffort;
+    judge: string;
+    shard?: Shard;
+    optionalProductRate?: number;
+  },
+) {
+  const wanted = {
+    model: options.model,
+    backgroundModel: options.backgroundModel,
+    judge: options.judge,
+  };
+  const changed: string[] = (Object.keys(wanted) as Array<keyof typeof wanted>).filter(
+    (key) => saved[key] !== wanted[key],
+  );
+  let effort = options.effort;
+  if (effort && effort !== saved.effort) changed.push('effort');
+  effort ??= saved.effort;
+  const shard = (value?: Shard) => (value ? `${value.index}/${value.total}` : '');
+  if (shard(saved.shard) !== shard(options.shard)) changed.push('shard');
+  const optionalProductRate = options.optionalProductRate ?? 1;
+  if ((saved.optionalProductRate ?? 1) !== optionalProductRate) changed.push('optionalProductRate');
+  if (changed.length)
+    throw new Error(
+      `Run ${label} was saved with a different ${changed.join(', ')}. Resume it with the same options or choose another --label.`,
+    );
+  return { effort, optionalProductRate };
+}
+
 export interface RunOptions {
   root: string;
   model?: string;
@@ -57,6 +104,7 @@ export interface RunOptions {
   tier: string;
   scenarioIds?: string[];
   capability?: string;
+  set?: string;
   shard?: Shard;
   label?: string;
   ref?: string;
@@ -66,6 +114,7 @@ export interface RunOptions {
   retries: number;
   canary?: boolean;
   budget?: number;
+  optionalProductRate?: number;
   diagnose: boolean;
   quiet?: boolean;
 }
@@ -119,6 +168,7 @@ export async function mergeRuns(options: {
   mismatch('repeat', (manifest) => manifest.repeat);
   mismatch('k', (manifest) => manifest.k);
   mismatch('shard count', (manifest) => manifest.shard?.total ?? 0);
+  mismatch('optionalProductRate', (manifest) => manifest.optionalProductRate ?? 1);
   const seen = new Set<string>();
   const attempts: AttemptResult[] = [];
   for (const run of runs) {
@@ -188,7 +238,7 @@ export async function prepare(root: string) {
 export function select(
   options: Pick<
     RunOptions,
-    'tier' | 'scenarioIds' | 'capability' | 'shard' | 'ignoreWindow' | 'includePending'
+    'tier' | 'scenarioIds' | 'capability' | 'set' | 'shard' | 'ignoreWindow' | 'includePending'
   >,
 ) {
   let chosen = scenarios.filter(
@@ -203,7 +253,8 @@ export function select(
             item.calibration !== 'pending' ||
             item.stance === 'gap')) &&
       (options.scenarioIds || options.tier !== 'pr' || item.tier === 'pr') &&
-      (!options.capability || item.capabilities.includes(options.capability as never)),
+      (!options.capability || item.capabilities.includes(options.capability as never)) &&
+      (!options.set || item.set === options.set),
   );
   if (
     !chosen.length ||
@@ -247,10 +298,20 @@ async function attemptOnce(options: {
   backgroundModel?: string;
   effort?: ModelEffort;
   judge: string;
+  skipOptionalProductJudges?: boolean;
   source?: string;
   task: { item: (typeof scenarios)[number]; attempt: number };
 }) {
-  const { directory, model, backgroundModel, effort, judge, source, task } = options;
+  const {
+    directory,
+    model,
+    backgroundModel,
+    effort,
+    judge,
+    skipOptionalProductJudges,
+    source,
+    task,
+  } = options;
   const file = join(directory, 'attempts', `${task.item.id}.${task.attempt}.json`);
   const specPath = join(tmpdir(), `nod-eval-${randomUUID()}.json`);
   await writeFile(
@@ -263,6 +324,7 @@ async function attemptOnce(options: {
       ...(backgroundModel ? { backgroundModel } : {}),
       effort,
       judge,
+      ...(skipOptionalProductJudges ? { skipOptionalProductJudges: true } : {}),
     }),
   );
   const child = spawn(
@@ -369,7 +431,13 @@ async function checkHarness(
 export async function runSuite(options: RunOptions) {
   const environment = await prepare(options.root);
   const model = options.model ?? defaultModel(environment);
-  const judge = options.judge ?? (environment.ANTHROPIC_API_KEY ? defaultJudge : model);
+  const judge =
+    options.judge ??
+    (environment.ANTHROPIC_API_KEY
+      ? defaultJudge
+      : environment.BIFROST_API_KEY
+        ? 'bifrost/anthropic/claude-sonnet-5-5'
+        : model);
   parseModel(model, environment);
   parseModel(judge, environment);
   const k = options.k ?? options.repeat;
@@ -383,24 +451,21 @@ export async function runSuite(options: RunOptions) {
   const directory = join(options.root, label);
   const existing = await readdir(join(directory, 'attempts')).catch(() => [] as string[]);
   let effort = options.effort;
+  const optionalProductRate = options.optionalProductRate ?? 1;
   if (existing.length && !options.resume)
     throw new Error(`Run ${label} already exists. Choose another --label or pass --resume.`);
   if (existing.length) {
     const saved = JSON.parse(
       await readFile(join(directory, 'manifest.json'), 'utf8'),
     ) as Partial<RunManifest>;
-    const wanted = { model, backgroundModel: options.backgroundModel, judge };
-    const changed: string[] = (Object.keys(wanted) as Array<keyof typeof wanted>).filter(
-      (key) => saved[key] !== wanted[key],
-    );
-    if (effort && effort !== saved.effort) changed.push('effort');
-    effort ??= saved.effort;
-    const shard = (value?: Shard) => (value ? `${value.index}/${value.total}` : '');
-    if (shard(saved.shard) !== shard(options.shard)) changed.push('shard');
-    if (changed.length)
-      throw new Error(
-        `Run ${label} was saved with a different ${changed.join(', ')}. Resume it with the same options or choose another --label.`,
-      );
+    ({ effort } = validateResumeManifest(label, saved, {
+      model,
+      backgroundModel: options.backgroundModel,
+      effort,
+      judge,
+      shard: options.shard,
+      optionalProductRate: options.optionalProductRate,
+    }));
   }
 
   let source = repository;
@@ -439,6 +504,7 @@ export async function runSuite(options: RunOptions) {
         ? { shard: { ...options.shard, scenarioIds: planned.map((item) => item.id) } }
         : {}),
       k,
+      optionalProductRate,
       provenance: {
         workspaceImage: await digest(environment.NOD_EVAL_WORKSPACE_IMAGE!),
         browserImage: await digest(environment.NOD_EVAL_BROWSER_IMAGE!),
@@ -498,12 +564,18 @@ export async function runSuite(options: RunOptions) {
             stoppedForBudget();
             break;
           }
+          const skipOptionalProductJudges = shouldSkipOptionalProductJudges(
+            task.item.id,
+            task.attempt,
+            optionalProductRate,
+          );
           result = await attemptOnce({
             directory,
             model,
             ...(options.backgroundModel ? { backgroundModel: options.backgroundModel } : {}),
             effort,
             judge,
+            skipOptionalProductJudges,
             source: refSource,
             task,
           });

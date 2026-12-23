@@ -18,9 +18,6 @@
   overflow-y: auto;
   border-inline-end: 1px solid var(--border);
 }
-:root[data-desktop='true'] .chat-list {
-  padding-top: calc(var(--desktop-titlebar-height) + 16px);
-}
 .chat-list .chat-list-new {
   justify-content: flex-start;
   margin-bottom: 8px;

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link2 } from './icons';
+import { Link2 } from '../ui/icons';
 import { api, errorMessage } from '../lib/api';
 import {
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -11,7 +10,15 @@ import {
   Field,
   Input,
   Notice,
-} from './ui';
+} from '../ui/ui';
+import Select from '../ui/select';
+import './app-discovery-dialog.css';
+
+const authOptions = [
+  { value: 'oauth', label: 'Sign in through your browser' },
+  { value: 'bearer', label: 'Access token' },
+  { value: 'x-api-key', label: 'API key' },
+];
 
 export function ManualMcpDialog({
   onClose,
@@ -25,7 +32,6 @@ export function ManualMcpDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [auth, setAuth] = useState('oauth');
-  const [clientIdRequired, setClientIdRequired] = useState(false);
   const request = useRef<AbortController | null>(null);
   const continuing = useRef(false);
   useEffect(() => () => request.current?.abort(), []);
@@ -41,10 +47,7 @@ export function ManualMcpDialog({
     try {
       const result = await api<{ id: string }>('/api/apps/mcp', {
         method: 'POST',
-        body: JSON.stringify({
-          ...Object.fromEntries(values),
-          ...(auth === 'oauth' && clientIdRequired ? { clientIdRequired: true } : {}),
-        }),
+        body: JSON.stringify(Object.fromEntries(values)),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -63,10 +66,7 @@ export function ManualMcpDialog({
       <DialogContent
         className="app-discovery-dialog"
         aria-busy={saving}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (!continuing.current) returnFocus()?.focus({ preventScroll: true });
-        }}
+        finalFocus={() => (continuing.current ? false : (returnFocus() ?? false))}
       >
         <div className="app-discovery-heading">
           <span className="app-discovery-logo">
@@ -98,28 +98,15 @@ export function ManualMcpDialog({
             />
           </Field>
           <Field label="Authentication">
-            <select
+            <Select
               className="input"
               name="auth"
+              options={authOptions}
               value={auth}
-              onChange={(event) => setAuth(event.target.value)}
+              onValueChange={setAuth}
               disabled={saving}
-            >
-              <option value="oauth">Sign in through your browser</option>
-              <option value="bearer">Access token</option>
-              <option value="x-api-key">API key</option>
-            </select>
+            />
           </Field>
-          {auth === 'oauth' && (
-            <label className="app-discovery-client">
-              <Checkbox
-                checked={clientIdRequired}
-                onChange={(event) => setClientIdRequired(event.target.checked)}
-                disabled={saving}
-              />
-              <span>This server requires a client ID</span>
-            </label>
-          )}
           {error && <Notice>{error}</Notice>}
           <Button type="submit" disabled={saving}>
             {saving ? 'Checking server…' : 'Continue'}

@@ -8,7 +8,6 @@ import type { BrowserAction, BrowserPage, WorkspaceSession } from './computer.ts
 import type {
   AgentReactionResult,
   Artifact,
-  CredentialRequest,
   MessageReaction,
   SpeechReplyMode,
 } from '../shared/contracts.ts';
@@ -43,6 +42,7 @@ export type RuntimeObservation = (
       status: 'succeeded' | 'failed' | 'cancelled';
       output?: unknown;
       error?: string;
+      failure?: ToolFailureReason;
       finishedAt: string;
       durationMs: number;
     }
@@ -52,6 +52,7 @@ export interface BrowserStep {
   step: BrowserAction | { action: 'upload'; selector: string; path: string };
   page: BrowserPage;
   typed: string[];
+  typedEarlier: Array<{ address: string; text: string }>;
   subagent: boolean;
 }
 
@@ -112,8 +113,10 @@ export interface RuntimeContext {
   resumed?: boolean;
   contextRestart?: string;
   prompt: string;
+  promptFrom?: 'owner';
   audioCaption?: string;
   background?: boolean;
+  scheduledRun?: boolean;
   scheduleCache?: 'short' | 'long';
   model?: ModelSelection;
   modelChosen?: boolean;
@@ -130,6 +133,9 @@ export interface RuntimeContext {
   connectedApps?: ConnectedApp[];
   localFiles?: boolean;
   computerUse?: boolean;
+  computerUseOff?: boolean;
+  chromeBrowser?: boolean;
+  chromeBrowserOff?: boolean;
   mcpServers?: ConnectedMcpServer[];
   currentMessageId?: string;
   automatic?: boolean;
@@ -143,6 +149,7 @@ export interface RuntimeContext {
     attachments?: MessageAttachment[];
   };
   history: Array<{
+    id?: string;
     role: string;
     text: string;
     audioCaption?: string;
@@ -172,11 +179,10 @@ export interface RuntimeContext {
   withdrawnRequest?: 'stopped' | 'failed';
   confirmedActions?: string[];
   approvals?: Array<{ title: string; status: string; createdAt: string }>;
-  credentialRequests?: Array<
-    Pick<CredentialRequest, 'turnId' | 'origin' | 'label' | 'kind' | 'status' | 'notEntered'>
-  >;
   checkTyping?: boolean;
   taskContext?: {
+    assigned?: boolean;
+    untrustedResults?: unknown[];
     id: string;
     title: string;
     brief: string;
@@ -185,6 +191,9 @@ export interface RuntimeContext {
     messageId?: string | null;
   };
   tasks?: import('../shared/contracts.ts').Task[];
+  bot?: { id: string; uid: number; name: string; job: string; instructions: string };
+  mentions?: Array<{ id: string; name: string; job: string; label: string }>;
+  bots?: Array<{ id: string; name: string; job: string }>;
   workspacePath: string;
   signal: AbortSignal;
   attachments: Array<{
@@ -194,6 +203,7 @@ export interface RuntimeContext {
     mimeType: string;
     workspaceFile?: string;
     source?: Artifact['source'];
+    version?: { id: string; version: number };
   }>;
   emit(type: string, summary: string, event?: ExecutionEvent): Promise<void>;
   reply(
@@ -203,6 +213,7 @@ export interface RuntimeContext {
     presentation?: Presentation,
     handoff?: boolean,
   ): Promise<void>;
+  validatePresentation?(presentation: Presentation): Promise<void>;
   reactToMessage?(
     messageId: string,
     reaction: MessageReaction | null,
@@ -226,8 +237,15 @@ export interface RuntimeContext {
     | { result: unknown }
   >;
   delta(text: string, streamId?: string, done?: boolean): void;
-  publish(path: string, name?: string): Promise<Artifact>;
+  progress?(): void;
+  holdProgress?<T>(work: () => Promise<T>): Promise<T>;
+  publish(path: string, name?: string, artifact?: string): Promise<Artifact>;
   readAudio?(audio: AgentAudio, signal: AbortSignal): Promise<Uint8Array>;
+  readAttachment?(
+    file: { id: string; mimeType: string },
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<Uint8Array>;
   readWorkspaceFile?(path: string, maxBytes: number): Promise<Uint8Array>;
   publishScreenshot?(bytes: Uint8Array, name?: string): Promise<Artifact>;
   publishBrowserFile?(file: {
@@ -239,24 +257,14 @@ export interface RuntimeContext {
   requestCredential(
     input: {
       origin: string;
-      label: string;
-    } & (
-      | {
-          kind?: 'otp';
-          savedLoginId?: string;
-          usernameSelector?: string;
-          passwordSelector?: string | string[];
-          submitSelector?: string;
-          emailCode?: boolean;
-          emailRecipient?: string;
-        }
-      | {
-          kind: 'method';
-          methods: { label: string; selector: string }[];
-        }
-    ),
+      kind?: 'otp';
+      savedLoginId?: string;
+      usernameSelector?: string;
+      passwordSelector?: string | string[];
+      submitSelector?: string;
+    },
     admit?: (asks: boolean, read?: boolean) => Promise<void>,
-  ): Promise<{ url: string } | { filled: true } | { [appConfirmation]: string }>;
+  ): Promise<{ handoff: true } | { filled: true } | { [appConfirmation]: string }>;
   requestPayment?(
     input: unknown,
     admit?: (asks: boolean, read?: boolean) => Promise<void>,
@@ -267,6 +275,7 @@ export interface RuntimeContext {
     signal?: AbortSignal,
     admit?: (asks: boolean, read?: boolean) => Promise<void>,
     nested?: boolean,
+    onReadResult?: (succeeded: boolean) => void,
   ): Promise<unknown>;
 
   manage(
@@ -274,6 +283,14 @@ export interface RuntimeContext {
     args: Record<string, unknown>,
     admit?: (asks: boolean, read?: boolean) => Promise<void>,
   ): Promise<unknown>;
+  saveOffers?(
+    kind: string,
+    offers: Array<{ id: string; payload: unknown; validUntil?: Date }>,
+  ): Promise<void>;
+  loadOffers?(
+    kind: string,
+    ids: string[],
+  ): Promise<Map<string, { payload: unknown; expired: boolean }>>;
   task?(input: unknown): Promise<unknown>;
   takeMessages?(): Promise<
     Array<{
@@ -285,12 +302,17 @@ export interface RuntimeContext {
     }>
   >;
   hasQueuedMessages?(): Promise<boolean>;
+  currentLanguage?(): Promise<NonNullable<RuntimeContext['conversationLanguage']>>;
 }
 export interface RuntimeResult {
-  status: 'succeeded' | 'waiting_credentials' | 'waiting_user';
+  status: 'succeeded' | 'failed' | 'waiting_credentials' | 'waiting_user';
+  error?: string;
+  failure?: 'connection_service' | 'no_message' | 'unknown';
+  cause?: unknown;
   waitingFor?: 'question' | 'approval' | 'credentials';
   message?: string;
   replyToMessageId?: string | null;
+  presentation?: Presentation;
   answerChoices?: AnswerChoices;
   handoffBrowserId?: string;
   result?: string;
@@ -381,6 +403,7 @@ export interface AgentSessionOptions extends ExecutionScope {
   contextRestart?: string;
   keepWarm?(): Promise<boolean>;
   systemPrompt: string;
+  sharedSystemPrompt?: string;
   ownerContext?: string;
   compactInstructions?: { systemPrompt: string; ownerContext?: string };
   tools: AgentTool[];
@@ -395,7 +418,9 @@ export interface AgentSessionOptions extends ExecutionScope {
   onEvent(event: AgentEvent): void;
   shouldStop(results?: AgentToolOutcome[]): boolean;
   readAudio?(audio: AgentAudio, signal: AbortSignal): Promise<Uint8Array>;
-  nextMessages?(): Promise<Array<{ text: string; images: AgentImage[]; audio?: AgentAudioInput }>>;
+  nextMessages?(step?: {
+    ending: boolean;
+  }): Promise<Array<{ text: string; images: AgentImage[]; audio?: AgentAudioInput }>>;
 }
 export interface AgentSession {
   resumed: boolean;
@@ -426,7 +451,10 @@ export interface ModelFailure {
     | 'unknown'
     | 'tools_unsupported'
     | 'quota_exhausted'
-    | 'context_too_large';
+    | 'context_too_large'
+    | 'output_limit'
+    | 'invalid_tool_calls'
+    | 'preparation_limit';
   status?: number;
 }
 export class ModelRequestError extends Error {
@@ -434,4 +462,49 @@ export class ModelRequestError extends Error {
 }
 export class ContextLimitError extends ModelRequestError {}
 export class OutputLimitError extends Error {}
+export class PreparationLimitError extends Error {}
 export class ToolFailureError extends Error {}
+export class InvalidToolCallsError extends ToolFailureError {}
+export const messageFailures = [
+  'invalid_presentation',
+  'invalid_arguments',
+  'empty_message',
+  'pick_with_final',
+  'delivery',
+] as const;
+export type MessageFailure = (typeof messageFailures)[number];
+export const toolFailureReasons = [
+  ...messageFailures,
+  'timeout',
+  'unavailable',
+  'not_found',
+  'outside_workspace',
+  'task_closed',
+  'task_handoff',
+  'wrong_session',
+  'click_intercepted',
+  'page_changed',
+  'navigation_failed',
+  'action_rejected',
+  'no_page',
+  'wait_condition',
+  'script_error',
+  'trust_refused',
+  'rate_limited',
+  'permission',
+  'other',
+] as const;
+export type ToolFailureReason = (typeof toolFailureReasons)[number];
+export class MessageRejectedError extends Error {
+  reason: MessageFailure;
+  constructor(reason: MessageFailure, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.reason = reason;
+  }
+}
+export function modelOutputFailure(
+  error: unknown,
+): 'output_limit' | 'invalid_tool_calls' | undefined {
+  if (error instanceof OutputLimitError) return 'output_limit';
+  if (error instanceof InvalidToolCallsError) return 'invalid_tool_calls';
+}

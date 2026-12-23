@@ -4,9 +4,9 @@ import { errorMessage, post } from '../lib/api';
 import { ownedArtifactUrl } from '../lib/attachment-url';
 import { navigate } from '../lib/navigation';
 import type { ImagePreview } from './attachment-images';
-import { artifactFromPreview } from './file-actions';
-import { LayoutDashboard } from './icons';
-import { Button } from './ui';
+import { artifactFromPreview } from './attachment-files';
+import { FileText } from '../ui/icons';
+import { Button } from '../ui/ui';
 
 export function KeepInPages({ item }: { item: ImagePreview }) {
   const [busy, setBusy] = useState(false);
@@ -41,7 +41,7 @@ export function KeepInPages({ item }: { item: ImagePreview }) {
         }
       }}
     >
-      <LayoutDashboard size={16} />
+      <FileText size={16} />
     </Button>
   );
 }

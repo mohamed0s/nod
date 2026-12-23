@@ -1,4 +1,4 @@
-import { Maximize2, Play } from './icons';
+import { Maximize2, Play } from '../ui/icons';
 import { useEffect, useRef } from 'react';
 import { FileActions, fileDrag, prepareFile } from './file-actions';
 import type { Artifact } from '../../shared/contracts';
@@ -7,10 +7,10 @@ import { ownedArtifactUrl } from '../lib/attachment-url';
 import { attachmentKind, previewableImage, vectorImage } from '../lib/attachment-kind';
 import { FileGlyph } from './attachment-glyph';
 import { useArtifactDrawer } from './artifact-context';
-import { StickerPlayer } from './sticker-player';
+import { StickerPlayer } from './media-players';
 import { AttachmentVideo } from './attachment-video';
-import { Button } from './ui';
-export { ownedArtifactUrl } from '../lib/attachment-url';
+import { Button } from '../ui/ui';
+import './attachment-images.css';
 
 export interface ImagePreview {
   id: string;
@@ -20,30 +20,14 @@ export interface ImagePreview {
   mimeType?: string;
   downloadUrl?: string;
   source?: Artifact['source'];
+  version?: Artifact['version'];
   presentation?: Presentation;
+  readOnly?: boolean;
 }
 
 export interface AttachmentTrigger {
   element: HTMLElement;
   keyboard: boolean;
-}
-
-export function restoreAttachmentFocus(trigger: AttachmentTrigger | null) {
-  if (!trigger?.element.isConnected) return false;
-  const { element, keyboard } = trigger;
-  const options = { preventScroll: true, focusVisible: keyboard };
-  element.focus(options);
-  if (!keyboard) {
-    element.dataset.attachmentPointerFocus = '';
-    const controller = new AbortController();
-    const reset = () => {
-      delete element.dataset.attachmentPointerFocus;
-      controller.abort();
-    };
-    for (const event of ['blur', 'keydown', 'pointerdown'])
-      element.addEventListener(event, reset, { once: true, signal: controller.signal });
-  }
-  return true;
 }
 
 function AttachmentThumbnail({ image }: { image: ImagePreview }) {

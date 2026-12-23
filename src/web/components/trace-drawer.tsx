@@ -1,9 +1,13 @@
+import { trackResize } from '../lib/track-resize';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
-import { Tabs } from './tabs';
-import { Button, Loading, SearchField } from './ui';
-import { Check, Copy, Maximize2, Minimize2, RefreshCw, X } from './icons';
+import { Tabs } from '../ui/tabs';
+import { Button, Loading, SearchField } from '../ui/ui';
+import Select from '../ui/select';
+import { Check, Copy, Maximize2, Minimize2, RefreshCw, X } from '../ui/icons';
+import './trace-drawer.css';
+import './artifact-drawer.css';
 
 type Block = {
   type: string;
@@ -613,8 +617,6 @@ export function TraceDrawer({ changed, onClose }: { changed: unknown; onClose():
           const page = root.current?.parentElement;
           if (!page || event.button !== 0) return;
           event.preventDefault();
-          const handle = event.currentTarget;
-          handle.setPointerCapture(event.pointerId);
           const right = page.getBoundingClientRect().right;
           let latest = width;
           page.classList.add('is-resizing-artifact');
@@ -626,37 +628,34 @@ export function TraceDrawer({ changed, onClose }: { changed: unknown; onClose():
           };
           const stop = () => {
             page.classList.remove('is-resizing-artifact');
-            handle.removeEventListener('pointermove', follow);
-            handle.removeEventListener('pointerup', stop);
-            handle.removeEventListener('pointercancel', stop);
             writeUiPreference('nod.trace-width', String(latest));
           };
-          handle.addEventListener('pointermove', follow);
-          handle.addEventListener('pointerup', stop);
-          handle.addEventListener('pointercancel', stop);
+          trackResize(event, follow, stop);
         }}
       />
       <div className="artifact-drawer-panel">
         <header className="artifact-drawer-header">
           <div className="artifact-drawer-title">
             <h2>Trace</h2>
-            <select
+            <Select
               className="trace-turn-picker"
               aria-label="Turn"
-              value={follow ? '' : current}
-              onChange={(event) => {
-                setFollow(event.target.value === '');
-                setTurnId(event.target.value || recent[0]?.id);
+              options={[
+                {
+                  value: 'latest',
+                  label: `Latest turn${recent[0] ? ` · ${recent[0].status}` : ''}`,
+                },
+                ...recent.map((turn) => ({
+                  value: turn.id,
+                  label: `${new Date(turn.startedAt).toLocaleTimeString()} · ${turn.source} · ${turn.status} · ${turn.prompt.replace(/\s+/g, ' ').slice(0, 48)}`,
+                })),
+              ]}
+              value={follow ? 'latest' : (current ?? '')}
+              onValueChange={(next) => {
+                setFollow(next === 'latest');
+                setTurnId(next === 'latest' ? recent[0]?.id : next);
               }}
-            >
-              <option value="">Latest turn{recent[0] ? ` · ${recent[0].status}` : ''}</option>
-              {recent.map((turn) => (
-                <option key={turn.id} value={turn.id}>
-                  {new Date(turn.startedAt).toLocaleTimeString()} · {turn.source} · {turn.status} ·{' '}
-                  {turn.prompt.replace(/\s+/g, ' ').slice(0, 48)}
-                </option>
-              ))}
-            </select>
+            />
           </div>
           <div className="artifact-drawer-actions">
             <Button

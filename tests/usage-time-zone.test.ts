@@ -32,6 +32,7 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
     Node: dom.window.Node,
     Event: dom.window.Event,
     MouseEvent: dom.window.MouseEvent,
+    PopStateEvent: dom.window.PopStateEvent,
     IS_REACT_ACT_ENVIRONMENT: true,
     requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(callback, 0),
     cancelAnimationFrame: (handle: number) => clearTimeout(handle),
@@ -82,6 +83,7 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
     week: { things: 1, actions: 0, spentUsd: 0, planUsd: 0 },
     month: {
       start: '2026-11-01T00:00:00.000Z',
+      timeZone: 'UTC',
       days: 30,
       elapsedDays: 13,
       spentUsd: 0,
@@ -90,8 +92,7 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
       daily: Array(30).fill(0),
       unpriced: false,
       planUsage: false,
-      backgroundUsd: 0,
-      outside: [],
+      proactiveUsd: 0,
     },
     limit: null,
     taskUsd: null,
@@ -144,6 +145,13 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
   unmount = () => root.unmount();
   await act(async () => root.render(createElement(Usage)));
 
+  assert.ok(
+    dom.window.document.querySelector('.usage-overview')?.textContent?.includes('November'),
+  );
+  assert.equal(dom.window.document.querySelector('.vault-day'), null);
+  await act(async () =>
+    dom.window.document.querySelector<HTMLButtonElement>('.usage-history-open')!.click(),
+  );
   const day = dom.window.document.querySelector('.vault-day h4');
   assert.equal(day?.textContent, formatDayLabel(at, local));
   assert.notEqual(day?.textContent, formatDayLabel(at, saved));
@@ -159,6 +167,15 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
   const step = dom.window.document.querySelector('.usage-log-rows time');
   assert.equal(step?.textContent, formatTime(at, local, { seconds: true }));
   assert.notEqual(step?.textContent, formatTime(at, saved, { seconds: true }));
+
+  const unknown = { ...view, month: { ...view.month, timeZone: 'Synthetic/Unknown' } };
+  data.set('/api/trust', unknown);
+  dom.window.history.replaceState(null, '', '/usage');
+  await act(async () => {
+    pageDataCache.update('/api/trust', () => unknown);
+    root.render(createElement(Usage, { key: 'unknown' }));
+  });
+  assert.ok(dom.window.document.querySelector('.usage-overview')?.textContent?.includes('October'));
 });
 
 test(
@@ -221,6 +238,7 @@ test(
       for (const now of ['2027-03-20T04:45:00Z', '2027-03-20T05:30:00Z']) {
         at = now;
         const { month } = await ledger.read();
+        assert.equal(month.timeZone, 'America/New_York');
         assert.equal(month.daily.length, 20, now);
         assert.equal(month.daily[19], 1, now);
         assert.equal(month.spentUsd, 1, now);

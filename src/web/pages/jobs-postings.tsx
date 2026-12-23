@@ -7,8 +7,9 @@ import type {
   JobSourcesView,
   JobSwitch,
 } from '../../shared/job-postings';
-import { Tabs } from '../components/tabs';
-import { Button, Field, Input, Loading, Notice, Switch } from '../components/ui';
+import { Tabs } from '../ui/tabs';
+import { Switch } from '../ui/check-controls';
+import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';

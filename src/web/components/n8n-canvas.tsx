@@ -33,11 +33,12 @@ import {
   Wrench,
   X,
   type IconComponent,
-} from './icons';
+} from '../ui/icons';
 import { formatNumber } from '../lib/date-format';
 import { safeMessageLink } from '../lib/message-links';
 import { CodeView } from './attachment-code';
-import { Button } from './ui';
+import { Button } from '../ui/ui';
+import './n8n-canvas.css';
 
 type Category = 'trigger' | 'ai' | 'flow' | 'code' | 'http' | 'other';
 type WorkflowNode = {
@@ -730,11 +731,13 @@ function Canvas({ workflow }: { workflow: Workflow }) {
           <Scan size={16} />
         </Button>
         {workflow.url && (
-          <Button variant="outline" size="sm" asChild>
-            <a href={workflow.url} target="_blank" rel="noopener noreferrer">
-              <ExternalLink size={16} aria-hidden="true" />
-              Open in n8n
-            </a>
+          <Button
+            variant="outline"
+            size="sm"
+            render={<a href={workflow.url} target="_blank" rel="noopener noreferrer" />}
+          >
+            <ExternalLink size={16} aria-hidden="true" />
+            Open in n8n
           </Button>
         )}
       </div>

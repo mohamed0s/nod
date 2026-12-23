@@ -1,7 +1,8 @@
-import { Monitor } from '../components/icons';
+import { Monitor } from '../ui/icons';
 import { BrowserScreen } from '../components/browser-screen';
-import { Loading, Notice } from '../components/ui';
+import { Loading, Notice } from '../ui/ui';
 import { useBrowserState } from '../hooks/use-browser-state';
+import './browser.css';
 
 export function BrowserWindow() {
   const task = new URLSearchParams(window.location.search).get('task') ?? undefined;

@@ -49,6 +49,11 @@ import {
   IntegrationConnectionError,
   IntegrationInboxTransientError,
   IntegrationPermissionError,
+  ScheduledAppReadError,
+  awaitScheduledReadRetry,
+  randomScheduledReadRetryDelayMs,
+  scheduledReadRetryDelayMaxMs,
+  scheduledReadRetryDelayMinMs,
   type IntegrationFile,
   type IntegrationProvider,
   type IntegrationService,
@@ -57,6 +62,7 @@ import {
 import { createComposioProvider } from '../src/providers/composio/integrations.ts';
 import { createComposioProxy } from '../src/providers/composio/proxy.ts';
 import { logFailure, withFailureLog } from '../src/server/failure-log.ts';
+import { serviceFailureReason } from '../src/server/analytics-connections.ts';
 import { serviceEnvironment } from '../src/providers/process.ts';
 import { createIntegrationIdentityCheckpoint } from '../src/server/integration-identity.ts';
 import { createIntegrationBrowser } from '../src/server/integration-browser.ts';
@@ -828,7 +834,7 @@ test(
 );
 
 test(
-  'API apps use standard OAuth with PKCE, registration or an owner client ID, refresh and issuer checks',
+  'API apps use standard OAuth with PKCE, registration or an owner client ID, refresh, refresh failures and issuer checks',
   { skip: !process.env.TEST_DATABASE_URL },
   async (t) => {
     for (const registered of [false, true])
@@ -878,6 +884,7 @@ test(
         let reads = 0;
         let token = 'synthetic-oauth-access-token';
         let codeChallenge = '';
+        let failure: ((signal: AbortSignal) => Response | Promise<Response>) | undefined;
         const oauth = createDiscoveredOAuth(
           async (input, init) => {
             const request = new Request(input, init);
@@ -901,6 +908,8 @@ test(
               body.get('client_id'),
               registered ? 'synthetic-owner-client' : 'synthetic-dynamic-client',
             );
+            if (failure && body.get('grant_type') === 'refresh_token')
+              return failure(request.signal);
             if (body.get('grant_type') === 'authorization_code') {
               assert.equal(body.get('code'), 'synthetic-authorization-code');
               assert.equal(
@@ -1009,6 +1018,108 @@ test(
         assert(!JSON.stringify(result).includes(token));
         assert.equal(exchanges, 2);
         assert.equal(reads, 2);
+        const connectionId = saved.connectionId;
+        const expire = async () => {
+          const current = await grantVault.read(connectionId);
+          const value = JSON.parse(current.value);
+          value.expiresAt = Date.now() - 120_000;
+          await grantVault.replace(connectionId, current.version, JSON.stringify(value));
+        };
+        const read = (signal?: AbortSignal) =>
+          discovered.execute(
+            'CONNECTED_HTTP',
+            { connectionId: connectionId, pathId: access.id, method: 'GET', path: 'account' },
+            undefined,
+            signal,
+          );
+        const status = async () =>
+          (await discovered.list()).find((app) => app.connectionId === connectionId)?.status;
+        for (const [fail, reason] of [
+          [
+            () => {
+              throw new TypeError('fetch failed', {
+                cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }),
+              });
+            },
+            /fetch failed/,
+          ],
+          [() => new Response('down', { status: 503 }), /server_error: HTTP 503/],
+          [
+            () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 }),
+            /temporarily_unavailable/,
+          ],
+          [
+            () => Response.json({ error: 'too_many_requests' }, { status: 429 }),
+            /too_many_requests/,
+          ],
+        ] as const) {
+          failure = fail;
+          await expire();
+          await assert.rejects(read(), (cause: Error) => {
+            assert.match(cause.message, /^Refreshing the sign-in failed, so nothing ran: /);
+            assert.match(cause.message, reason);
+            assert(!cause.message.includes('synthetic-oauth-refresh-token'));
+            return true;
+          });
+          assert.equal(await status(), 'connected');
+        }
+        let entered!: () => void;
+        let release!: () => void;
+        const reached = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        failure = async (signal) => {
+          entered();
+          await Promise.race([
+            released,
+            new Promise((_resolve, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+            ),
+          ]);
+          failure = undefined;
+          token = 'synthetic-rotated-oauth-access-token';
+          return Response.json({
+            access_token: token,
+            refresh_token: 'synthetic-rotated-oauth-refresh-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          });
+        };
+        await expire();
+        const stop = new AbortController();
+        const abandoned = read(stop.signal);
+        await reached;
+        stop.abort(new Error('synthetic_stop'));
+        await assert.rejects(abandoned, /synthetic_stop/);
+        release();
+        const rotated = async () =>
+          JSON.parse((await grantVault.read(connectionId)).value).tokens.refresh_token;
+        for (
+          let attempt = 0;
+          attempt < 100 && (await rotated()) !== 'synthetic-rotated-oauth-refresh-token';
+          attempt++
+        )
+          await delay(20);
+        assert.equal(await rotated(), 'synthetic-rotated-oauth-refresh-token');
+        const afterStop = reads;
+        await read();
+        assert.equal(reads, afterStop + 1);
+        assert.equal(await status(), 'connected');
+        failure = () =>
+          Response.json(
+            { error: 'invalid_grant', error_description: 'Refresh token revoked' },
+            { status: 400 },
+          );
+        await expire();
+        await assert.rejects(
+          read(),
+          /invalid_grant: Refresh token revoked\)\. Connect this account again\./,
+        );
+        assert.equal(await status(), 'disconnected');
+        failure = undefined;
         const reconnect = await discovered.reconnect(fixture.slug, saved.connectionId);
         const id = new URL(reconnect.url, 'http://localhost').searchParams.get('connect');
         const retry = await server.inject({
@@ -1440,6 +1551,15 @@ test('remote MCP results keep structuredContent the text only summarizes', async
     await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
   const job = { status: 'succeeded', files: [{ id: 'asset-1', url: 'https://example.test/a' }] };
   const image = Buffer.from('synthetic-png').toString('base64');
+  const prose = [
+    'Successfully retrieved 2 events from calendar "synthetic@example.test":',
+    '- "Synthetic standup" (Starts: 2026-01-05T09:00:00Z, Ends: 2026-01-05T09:15:00Z)',
+    '  Description: "Daily sync for the fixture team."',
+    '  ID: evt-1 | Link: https://example.test/event/evt-1',
+    '- "Fixture review" (Starts: 2026-01-05T14:00:00Z, Ends: 2026-01-05T15:00:00Z)',
+    '  Description: "Review the synthetic plan."',
+    '  ID: evt-2 | Link: https://example.test/event/evt-2',
+  ].join('\n');
   const server = createServer(async (request, response) => {
     const mcp = new McpServer({ name: 'synthetic-files', version: '1' });
     mcp.registerTool('summary', { description: 'Summary' }, async () => ({
@@ -1462,6 +1582,10 @@ test('remote MCP results keep structuredContent the text only summarizes', async
         { type: 'text', text: 'first' },
         { type: 'text', text: 'second' },
       ],
+    }));
+    mcp.registerTool('wrapped', { description: 'Wrapped' }, async () => ({
+      content: [{ type: 'text', text: prose }],
+      structuredContent: { result: prose },
     }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.on('close', () => void transport.close());
@@ -1497,6 +1621,9 @@ test('remote MCP results keep structuredContent the text only summarizes', async
       { type: 'text', text: 'second' },
     ],
   });
+  const wrapped = await transport.callTool(`${origin}/mcp`, {}, 'wrapped', {});
+  assert.deepEqual(wrapped, { content: [{ type: 'text', text: prose }] });
+  assert.ok(JSON.stringify(wrapped).length <= JSON.stringify(prose).length + 64);
 });
 
 test('remote MCP falls back to HTTP+SSE only when the server refuses Streamable HTTP', async (t) => {
@@ -2241,6 +2368,7 @@ test('managed integration requests bind SDK calls to a private persisted install
   let uploadResponse = 'nod-file.synthetic-owned-capability';
   let uploadName = 'synthetic.bin';
   let uploadRefusal: { error: string; status: number } | undefined;
+  let uploadBlock: Headers | undefined;
   let pairingStatus: unknown = { pairingConfirmed: false };
   let expectedToolkit = 'gmail';
   let expectedReconnectAccountId: string | undefined;
@@ -2375,6 +2503,11 @@ test('managed integration requests bind SDK calls to a private persisted install
         mimeType: 'application/octet-stream',
         data: 'AP/+CkGA',
       });
+      if (uploadBlock)
+        return new Response('<html>private-fixture-response-body</html>', {
+          status: 403,
+          headers: uploadBlock,
+        });
       if (uploadRefusal)
         return Response.json({ error: uploadRefusal.error }, { status: uploadRefusal.status });
       return Response.json({
@@ -2613,6 +2746,8 @@ test('managed integration requests bind SDK calls to a private persisted install
       '[2001:db8::1]',
       '192.0.2.1',
       'server',
+      'a'.repeat(64) + '.example',
+      Array(4).fill('a'.repeat(63)).join('.'),
     ].map((host) => `https://${host}/api/apps/callback?state=${state}`),
   ]) {
     await assert.rejects(session.authorize('gmail', callbackUrl), callbackUrl);
@@ -2663,6 +2798,46 @@ test('managed integration requests bind SDK calls to a private persisted install
   await assert.rejects(
     session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
     (error: Error) => /HTTP 503\./.test(error.message) && !error.message.includes('synthetic'),
+  );
+  uploadRefusal = undefined;
+  for (const ray of ['230b030023ae2822-SJC', 'private-fixture-ray', undefined]) {
+    uploadBlock = new Headers({ 'content-type': 'text/html; charset=UTF-8' });
+    if (ray) uploadBlock.set('cf-ray', ray);
+    await assert.rejects(
+      session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
+      (error: Error & { status?: number }) => {
+        assert.equal(error.status, 403);
+        assert.match(
+          error.message,
+          /^The file upload received HTTP 403 at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/,
+        );
+        assert.doesNotMatch(error.message, /private-fixture|connecting again/);
+        assert.equal(
+          error.message.includes('(Cloudflare Ray ID 0x230b030023ae2822-SJC)'),
+          ray === '230b030023ae2822-SJC',
+        );
+        return true;
+      },
+    );
+  }
+  uploadBlock = new Headers({
+    'content-type': 'text/plain; charset=UTF-8',
+    'cf-mitigated': 'challenge',
+    'cf-ray': '230b030023ae2822-SJC',
+  });
+  await assert.rejects(
+    session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
+    (error: Error & { status?: number }) => {
+      assert.equal(error.status, 403);
+      assert.match(error.message, /\(Cloudflare Ray ID 0x230b030023ae2822-SJC\)/);
+      return true;
+    },
+  );
+  uploadBlock = undefined;
+  uploadRefusal = { error: 'synthetic-private-detail', status: 403 };
+  await assert.rejects(
+    session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
+    /HTTP 403\./,
   );
   uploadRefusal = undefined;
   const beforeInvalidUpload = calls.length;
@@ -5832,7 +6007,7 @@ test(
         ],
       );
       for (const [mutation, state] of [
-        ['account_active=false', {}],
+        ['account_active=false', { reconnectRequired: true }],
         ['account_active=true,revoked=true', { disconnectPending: true }],
         ["revoked=false,configuration_id='previous-configuration'", { reconnectRequired: true }],
       ] as const) {
@@ -6328,7 +6503,7 @@ test(
           payload: {},
         });
         rejection = undefined;
-        assert.equal(rejected.statusCode, 502, rejected.body);
+        assert.equal(rejected.statusCode, 422, rejected.body);
         assert.match(rejected.body, /Synthetic redirect address not approved\./);
         assert.doesNotMatch(rejected.body, /synthetic-provider-secret/);
         for (const [cause, expected] of [
@@ -6552,7 +6727,7 @@ test(
             returnTo,
           });
           rejection = undefined;
-          assert.equal(refused.statusCode, 502, refused.body);
+          assert.equal(refused.statusCode, 422, refused.body);
           assert.match(refused.body, /did not answer at .*Synthetic metadata not found\./);
           const instance = await post(`/api/apps/discovery/${proposalId}/instance`, {
             instanceUrl: `https://${returnTo}.n8n.example`,
@@ -6767,8 +6942,18 @@ test(
     );
     for (const [key, value] of Object.entries(globals))
       Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    dom.window.open = () =>
-      ({ closed: false, close() {}, location: { href: '' } }) as unknown as Window;
+    const windows: Array<{ closed: boolean; location: { href: string } }> = [];
+    dom.window.open = () => {
+      const popup = {
+        closed: false,
+        close() {
+          popup.closed = true;
+        },
+        location: { href: '' },
+      };
+      windows.push(popup);
+      return popup as unknown as Window;
+    };
     const { act, createElement } = await import('react');
     const { createRoot } = await import('react-dom/client');
     const { useAppSignIn } = await import('../src/web/hooks/use-app-sign-in.ts');
@@ -6863,6 +7048,9 @@ test(
               assert.equal(signIn.completed, undefined);
               return;
             }
+            assert.equal(windows.at(-1)!.closed, false);
+            assert.equal(windows.at(-1)!.location.href, signIn.signInUrl);
+            assert.equal(signIn.signInOpened, true);
             const callback = new URL(f.callbacks.at(-1)!);
             callback.searchParams.set('account', [...f.accounts.keys()].at(-1)!);
             const completion = f.app.inject({ url: callback.pathname + callback.search });
@@ -7153,7 +7341,8 @@ test(
   'native app sign-ins survive browser key metadata and preserve owned callback completion',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
   async (t) => {
-    const f = await appsFixture(t);
+    const captured: import('../src/server/analytics.ts').AnalyticsEvent[] = [];
+    const f = await appsFixture(t, {}, { analytics: (event) => captured.push(event) });
     const root = await mkdtemp(join(tmpdir(), 'nod-native-sign-in-'));
     const browser = createIntegrationBrowser();
     t.after(async () => {
@@ -7161,6 +7350,7 @@ test(
       await rm(root, { recursive: true, force: true });
     });
     const starts = new Map<string, { challenge: string; toolkit: string }>();
+    const failed = new Set<string>();
     let completions = 0;
     const proxy = createComposioProxy({
       dataRoot: root,
@@ -7186,7 +7376,10 @@ test(
           });
         }
         if (path === '/v2/connect/status')
-          return Response.json({ pairingConfirmed: starts.has(body.ticket) });
+          return Response.json({
+            pairingConfirmed: starts.has(body.ticket),
+            ...(failed.has(body.ticket) ? { failed: true } : {}),
+          });
         assert.equal(path, '/v2/connect/complete');
         const started = starts.get(body.transactionId)!;
         assert.ok(started);
@@ -7328,6 +7521,25 @@ test(
           await finishing;
         }
         assert.deepEqual(await status(attempt), { completed: [attempt.hash], apps: [] });
+      },
+    );
+    await t.test(
+      'a sign-in that failed at the provider ends at the next status check',
+      async () => {
+        const attempt = await begin('github');
+        assert.equal((await start(attempt, key)).startStatus, 200);
+        captured.length = 0;
+        failed.add(new URL(attempt.callback, 'http://localhost').searchParams.get('state')!);
+        assert.equal((await status(attempt)).apps[0]?.available, false);
+        assert.deepEqual(
+          captured.flatMap((entry) =>
+            entry.event === 'connection_changed'
+              ? [[entry.properties.status, entry.properties.failure_reason]]
+              : [],
+          ),
+          [['failed', 'cancelled']],
+        );
+        assert.equal(await outcome(attempt), 'expired');
       },
     );
     await t.test('invalid keys expire their attempt and a fresh retry succeeds', async () => {
@@ -7577,7 +7789,7 @@ test(
     );
     assert.equal((await setupStatus()).apps[0].error, undefined);
     beginFails = true;
-    assert.equal((await authorize({ restart: true })).statusCode, 502);
+    assert.equal((await authorize({ restart: true })).statusCode, 422);
     assert.equal((await status()).oauthError, undefined);
     beginFails = false;
     assert.equal((await rawStatus(authorizations.get(states[1])!.url)).apps[0].available, false);
@@ -8345,7 +8557,18 @@ test(
     const admission = createWorkAdmission();
     admission.pause();
     let paused = false;
-    const f = await appsFixture(t, {}, { admission, paused: async () => paused });
+    let pauseChecks = 0;
+    const f = await appsFixture(
+      t,
+      {},
+      {
+        admission,
+        paused: async () => {
+          pauseChecks++;
+          return paused;
+        },
+      },
+    );
     const selected = await f.connect('gmail');
     const metadata = {
       subject: 'Question about the upcoming planning review '.repeat(10),
@@ -8363,7 +8586,11 @@ test(
       hasMore: false,
       messages: cursor ? [message('112233445566'), message('223344556677')] : [],
     });
+    const beforePoll = pauseChecks;
     await f.service.pollInboxes();
+    assert.equal(pauseChecks, beforePoll + 1);
+    await f.service.pollInboxes();
+    assert.equal(pauseChecks, beforePoll + 1);
     const send = (id: string) =>
       f.app.inject({
         method: 'POST',
@@ -9235,7 +9462,12 @@ function composioProxyFixture(
   };
 }
 
-async function managedReconnectFixture(t: TestContext, watchRequested = true, service = 'gmail') {
+async function managedReconnectFixture(
+  t: TestContext,
+  watchRequested = true,
+  service = 'gmail',
+  baseUrl = 'http://localhost:4310',
+) {
   const database = await hostedDatabase();
   const pool = database.pool;
   const app = Fastify();
@@ -9413,7 +9645,7 @@ async function managedReconnectFixture(t: TestContext, watchRequested = true, se
   const integrations = await createIntegrations(pool, {
     ownerId,
     provider,
-    baseUrl: 'http://localhost:4310',
+    baseUrl,
     wake: async () => {},
     resumeConnection: async (turnId, service) => {
       resumed.push({ turnId, service });
@@ -9513,6 +9745,24 @@ test(
         assert.deepEqual(f.profiles, ['old-account', different.accountId, attempt.accountId]);
         assert.deepEqual(f.executed, []);
       });
+  },
+);
+
+test(
+  'managed sign-in rejects an unsupported server before it starts or replaces a connection',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const f = await managedReconnectFixture(t, true, 'gmail', 'https://192.0.2.10');
+    const before = await f.row();
+    const start = await f.app.inject({ method: 'POST', url: '/api/apps/gmail/connect' });
+    const reconnect = await f.reconnect();
+    for (const response of [start, reconnect]) {
+      assert.equal(response.statusCode, 422, response.body);
+      assert.match(response.json().error, /NOD_PUBLIC_URL/);
+    }
+    assert.deepEqual(await f.row(), before);
+    assert.equal(f.links.length, 0);
+    assert.equal((await f.pool.query('SELECT id FROM app_connections')).rowCount, 1);
   },
 );
 
@@ -9976,6 +10226,7 @@ test(
     const create = (payload: Record<string, unknown>) =>
       app.inject({ method: 'POST', url: '/api/apps/mcp', payload });
     const input = { name: 'Fixture MCP', endpoint: 'https://93.184.216.34/mcp', auth: 'oauth' };
+    assert.equal((await app.inject('/oauth/client-metadata.json')).statusCode, 404);
     for (const endpoint of [
       'https://127.0.0.1/mcp',
       'https://192.168.1.1/mcp',
@@ -10084,9 +10335,244 @@ test(
       assert.deepEqual(view.json().paths, [
         { kind: 'mcp', endpoint: `https://93.184.216.34/${auth}`, auth },
       ]);
-      assert.equal(Object.hasOwn(view.json(), 'callbackUrl'), false);
+      assert.equal(
+        view.json().callbackUrl,
+        auth === 'oauth' ? 'http://127.0.0.1:4310/api/apps/callback' : undefined,
+      );
     }
     assert.equal((await pool.query('SELECT id FROM discovered_connections')).rowCount, 0);
+  },
+);
+
+test(
+  'MCP OAuth follows the challenge and completes with a public client ID or an HTTPS client document',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const database = await hostedDatabase();
+    const app = Fastify();
+    t.after(async () => {
+      await app.close();
+      await database.close();
+    });
+    const ownerId = 'fixture-mcp-owner';
+    const baseUrl = 'https://nod.example.test';
+    const callback = baseUrl + '/api/apps/callback';
+    const document = baseUrl + '/oauth/client-metadata.json';
+    const issuer = 'https://auth.example.test';
+    const endpoint = 'https://resource.example.test/mcp';
+    const host = new URL(baseUrl).host;
+    const headers = { host, authorization: 'Bearer synthetic-server-token' };
+    registerLocalAccess(app, 4310, {
+      key: 'synthetic-server-token',
+      origin: baseUrl,
+      bearer: true,
+    });
+    let client = '';
+    let challenge = '';
+    let probes = 0;
+    let registrations = 0;
+    let exchanges = 0;
+    const oauth = createDiscoveredOAuth(
+      async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url === endpoint) {
+          assert.equal(request.method, 'POST');
+          assert.equal(request.headers.has('authorization'), false);
+          assert.equal((await request.json()).method, 'initialize');
+          probes++;
+          return new Response(null, {
+            status: 401,
+            headers: {
+              'WWW-Authenticate': 'Bearer resource_metadata="https://resource.example.test/custom"',
+            },
+          });
+        }
+        if (request.url === 'https://resource.example.test/custom')
+          return Response.json({ resource: endpoint, authorization_servers: [issuer] });
+        if (request.url === issuer + '/.well-known/oauth-authorization-server')
+          return Response.json({
+            issuer,
+            authorization_endpoint: issuer + '/authorize',
+            token_endpoint: issuer + '/token',
+            response_types_supported: ['code'],
+            code_challenge_methods_supported: ['S256'],
+            client_id_metadata_document_supported: client === document,
+            ...(client === 'synthetic-allowed'
+              ? { registration_endpoint: issuer + '/register' }
+              : {}),
+          });
+        if (request.url === issuer + '/register') {
+          registrations++;
+          return Response.json(
+            {
+              error: 'invalid_client_metadata',
+              error_description: 'Redirect URI refused. Bearer synthetic-private-value',
+            },
+            { status: 400 },
+          );
+        }
+        assert.equal(request.url, issuer + '/token');
+        const body = new URLSearchParams(await request.text());
+        assert.equal(body.get('client_id'), client);
+        assert.equal(body.get('redirect_uri'), callback);
+        assert.equal(
+          createHash('sha256').update(body.get('code_verifier')!).digest('base64url'),
+          challenge,
+        );
+        exchanges++;
+        return Response.json({ access_token: 'synthetic-access', token_type: 'Bearer' });
+      },
+      async (url) => url,
+    );
+    const sample = bundledApps.get('notion')!;
+    assert(sample.kind === 'mcp');
+    const discovered = await createDiscoveredConnections(database.pool, {
+      ownerId,
+      baseUrl,
+      oauth,
+      apps: new Map([['example', { ...sample, name: 'Example', slug: 'example', endpoint }]]),
+      grantVault: await createAppGrantVault(database.pool, {
+        ownerId,
+        keyStore: installationKeyStore,
+      }),
+      transport: {
+        validateEndpoint: async (url) => url,
+        http: async () => assert.fail('Unexpected API request'),
+        listTools: async () => ({ tools: [{ name: 'list_records', inputSchema: {} }] }),
+        callTool: async () => assert.fail('Unexpected tool call'),
+      },
+    });
+    discovered.registerRoutes(app);
+    for (client of ['synthetic-registered', 'synthetic-allowed', document]) {
+      const start = await discovered.authorize('example');
+      assert.ok(start.url);
+      let consent = new URL(start.url, baseUrl);
+      if (client !== document) {
+        assert.equal(consent.pathname, '/apps');
+        const setup = '/api/apps/discovery/' + consent.searchParams.get('connect');
+        assert.equal((await app.inject({ url: setup, headers: { host } })).statusCode, 401);
+        const view = (await app.inject({ url: setup, headers })).json();
+        assert.equal(view.callbackUrl, callback);
+        assert.match(
+          view.oauthError,
+          client === 'synthetic-allowed' ? /Redirect URI refused/ : /registration/i,
+        );
+        assert.doesNotMatch(view.oauthError, /synthetic-private-value/);
+        const retry = await app.inject({
+          method: 'POST',
+          url: setup + '/authorize',
+          headers,
+          payload: { clientId: client, restart: true, restartAttempt: null },
+        });
+        assert.equal(retry.statusCode, 200, retry.body);
+        consent = new URL(retry.json().url);
+      } else {
+        const url = '/oauth/client-metadata.json';
+        assert.equal(
+          (await app.inject({ url, headers: { host: 'other.example.test' } })).statusCode,
+          403,
+        );
+        const metadata = await app.inject({ url, headers: { host } });
+        assert.equal(metadata.statusCode, 200, metadata.body);
+        assert.equal(metadata.json().client_id, document);
+        assert.deepEqual(metadata.json().redirect_uris, [callback]);
+        assert.deepEqual(Object.keys(metadata.json()).sort(), [
+          'client_id',
+          'client_name',
+          'grant_types',
+          'redirect_uris',
+          'response_types',
+          'token_endpoint_auth_method',
+        ]);
+      }
+      assert.equal(consent.origin, issuer);
+      assert.equal(consent.searchParams.get('client_id'), client);
+      assert.equal(consent.searchParams.get('redirect_uri'), callback);
+      assert.equal(consent.searchParams.get('code_challenge_method'), 'S256');
+      challenge = consent.searchParams.get('code_challenge')!;
+      const state = consent.searchParams.get('state');
+      const result = await discovered.completeOAuth({ state, code: 'synthetic-code' });
+      assert.equal(result?.outcome, 'connected');
+    }
+    assert.equal(probes, 5);
+    assert.equal(registrations, 1);
+    assert.equal(exchanges, 3);
+  },
+);
+
+test(
+  'MCP OAuth sign-in start does not hold a database connection across remote authorization discovery',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 15_000 },
+  async (t) => {
+    const schema = `test_mcp_oauth_pool_${randomUUID().replaceAll('-', '')}`;
+    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    const { createPool } = await import('../src/server/db.ts');
+    const singlePool = createPool({
+      connectionString: process.env.TEST_DATABASE_URL,
+      options: `-c search_path=${schema}`,
+      max: 1,
+      connectionTimeoutMillis: 250,
+    });
+    const app = Fastify();
+    t.after(async () => {
+      await app.close();
+      await singlePool.end();
+      await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+      await admin.end();
+    });
+    const ownerId = 'fixture-mcp-single-pool';
+    const key = randomBytes(32);
+    const keyStore = { id: 'fixture', configured: true, getKey: async () => key };
+    const grantVault = await createAppGrantVault(singlePool, { ownerId, keyStore });
+    const transport = createDiscoveredTransport(async () => {
+      throw new Error('Proposal creation must not call the remote server.');
+    });
+    let concurrentQuerySucceeded = false;
+    const discovered = await createDiscoveredConnections(singlePool, {
+      ownerId,
+      baseUrl: 'http://localhost:4310',
+      grantVault,
+      transport,
+      oauth: {
+        async begin(_endpoint, redirectUri, _state, _scope, clientId) {
+          const check = await singlePool.query<{ ok: number }>('SELECT 1 AS ok');
+          concurrentQuerySucceeded = check.rows[0]?.ok === 1;
+          return {
+            url: 'https://authorization.example.test/consent',
+            saved: {
+              redirectUri,
+              ...(clientId ? { clientInformation: { client_id: clientId } } : {}),
+            },
+          };
+        },
+        async finish() {
+          throw new Error('Unused');
+        },
+        async refresh() {
+          throw new Error('Unused');
+        },
+      },
+    });
+    discovered.registerRoutes(app);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/apps/mcp',
+      payload: {
+        name: 'Single Pool OAuth MCP',
+        endpoint: 'https://93.184.216.34/mcp',
+        auth: 'oauth',
+        clientIdRequired: true,
+      },
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const authorized = await app.inject({
+      method: 'POST',
+      url: `/api/apps/discovery/${created.json().id}/authorize`,
+      payload: { clientId: 'synthetic-client' },
+    });
+    assert.equal(authorized.statusCode, 200, authorized.body);
+    assert.equal(concurrentQuerySucceeded, true);
   },
 );
 
@@ -12437,6 +12923,140 @@ test('account-bound Composio sessions search only owned toolkits without waiting
   });
 });
 
+test('a connected Google Sheets search keeps its own tools when Composio also returns one named for another app', async (t) => {
+  const client = new Composio({
+    apiKey: 'fixture-key-never-live',
+    baseURL: 'https://proxy.fixture.invalid',
+    allowTracking: false,
+    disableVersionCheck: true,
+    fileUploadDirs: false,
+  });
+  t.mock.method(client.sessions, 'create', async () => ({
+    sessionId: 'fixture-session',
+    search: async () => ({
+      success: true,
+      error: null,
+      toolSchemas: {
+        GOOGLESHEETS_BATCH_GET: {
+          toolSlug: 'GOOGLESHEETS_BATCH_GET',
+          toolkit: 'googlesheets',
+          inputSchema: { type: 'object' },
+        },
+        GOOGLEDRIVE_FIND_FILE: {
+          toolSlug: 'GOOGLEDRIVE_FIND_FILE',
+          toolkit: 'googlesheets',
+          inputSchema: { type: 'object' },
+        },
+      },
+      results: [{ useCase: 'Read a spreadsheet', primaryToolSlugs: ['GOOGLESHEETS_BATCH_GET'] }],
+    }),
+  }));
+  const provider = createComposioProvider({ proxy: composioProxyFixture(client) });
+  const session = await provider.createSession(
+    'fixture-owner',
+    { googlesheets: ['owned-sheets-account'] },
+    AbortSignal.timeout(1000),
+  );
+  const found = await session.search('Read a spreadsheet');
+  assert.deepEqual(Object.keys(found.tools as object), ['GOOGLESHEETS_BATCH_GET']);
+  assert.deepEqual(found.suggestions, [
+    { useCase: 'Read a spreadsheet', primaryToolSlugs: ['GOOGLESHEETS_BATCH_GET'] },
+  ]);
+});
+
+test(
+  'a connected Google Sheets action runs after search and an unconnected app is named in its refusal',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => assert.fail('Unexpected external request.'));
+    const database = await hostedDatabase();
+    const pool = database.pool;
+    t.after(() => database.close());
+    const client = new Composio({
+      apiKey: 'fixture-key-never-live',
+      baseURL: 'https://proxy.fixture.invalid',
+      allowTracking: false,
+      disableVersionCheck: true,
+      fileUploadDirs: false,
+    });
+    t.mock.method(client.getClient().toolkits, 'list', async () => ({
+      items: [],
+      next_cursor: null,
+    }));
+    t.mock.method(client.sessions, 'delete', async () => {});
+    const execution = t.mock.fn(
+      async (_action: string, _args: unknown, _selected: { account: string }) => ({
+        data: { valueRanges: [] },
+        error: null,
+        resultType: 'completed',
+      }),
+    );
+    const create = t.mock.method(
+      client.sessions,
+      'create',
+      async (_owner: string, _config: { toolkits: string[] }) => ({
+        sessionId: 'sheets-session',
+        search: async () => ({
+          success: true,
+          error: null,
+          toolSchemas: {
+            GOOGLESHEETS_BATCH_GET: {
+              toolSlug: 'GOOGLESHEETS_BATCH_GET',
+              toolkit: 'googlesheets',
+              inputSchema: { type: 'object' },
+            },
+            GOOGLEDRIVE_FIND_FILE: {
+              toolSlug: 'GOOGLEDRIVE_FIND_FILE',
+              toolkit: 'googlesheets',
+              inputSchema: { type: 'object' },
+            },
+          },
+          results: [],
+        }),
+        execute: execution,
+      }),
+    );
+    const provider = createComposioProvider({
+      proxy: composioProxyFixture(client, 'local-development'),
+    });
+    const integrations = await createIntegrations(pool, {
+      ownerId: 'local-development',
+      provider,
+      baseUrl: 'http://localhost:4310',
+      wake: async () => {},
+    });
+    const sheets = await pool.query<{ id: string }>(
+      `INSERT INTO app_connections(owner_id,slug,account_id,provider_id,account_active,account_checked_at,configuration_id)
+       VALUES('local-development','googlesheets','sheets-account','composio',true,now(),$1) RETURNING id`,
+      [provider.configurationId],
+    );
+    const search = (await integrations.execute('local-development', 'SEARCH_TOOLS', {
+      query: 'Read a spreadsheet',
+    })) as { tools: Record<string, unknown> };
+    assert.deepEqual(Object.keys(search.tools), ['GOOGLESHEETS_BATCH_GET']);
+    await integrations.execute('local-development', 'GOOGLESHEETS_BATCH_GET', {
+      connectionId: sheets.rows[0]!.id,
+      spreadsheet_id: 'synthetic-sheet',
+    });
+    assert.equal(execution.mock.callCount(), 1);
+    assert.deepEqual(execution.mock.calls[0]!.arguments.slice(0, 3), [
+      'GOOGLESHEETS_BATCH_GET',
+      { spreadsheet_id: 'synthetic-sheet' },
+      { account: 'sheets-account' },
+    ]);
+    assert.deepEqual(
+      create.mock.calls.map((call) => (call.arguments[1] as { toolkits: string[] }).toolkits),
+      [['googlesheets'], ['googlesheets']],
+    );
+    await assert.rejects(
+      integrations.prepare('local-development', 'GOOGLEDRIVE_FIND_FILE', {}),
+      (error: Error & { statusCode?: number }) =>
+        error.message === 'Connect Google Drive in Apps first.' && error.statusCode === 409,
+    );
+    assert.equal(execution.mock.callCount(), 1);
+  },
+);
+
 test('large Gmail searches hydrate visible schemas and exact names without loading the rest', async (t) => {
   const client = new Composio({
     apiKey: 'fixture-key-never-live',
@@ -12496,6 +13116,15 @@ test('large Gmail searches hydrate visible schemas and exact names without loadi
   assert.deepEqual(requests, [slugs.slice(0, 3)]);
   assert.ok(slugs.slice(0, 3).every((slug) => broad[slug]?.hasFullSchema === true));
   assert.ok(slugs.slice(3).every((slug) => broad[slug]?.hasFullSchema === false));
+
+  requests.length = 0;
+  const discovery = (await session.search('Find recent messages', undefined, 20)).tools as Record<
+    string,
+    { inputSchema?: unknown }
+  >;
+  assert.deepEqual(requests, [slugs.slice(0, 20)]);
+  assert.deepEqual(discovery[slugs[18]!]!.inputSchema, { type: 'object' });
+  assert.equal(discovery[slugs[20]!]!.inputSchema, undefined);
 
   requests.length = 0;
   const exact = (await session.search(slugs[18]!)).tools as Record<
@@ -12680,17 +13309,126 @@ test('Composio failure envelopes reject with the provider error', async (t) => {
     gmail: 'fixture-account',
     slack: 'fixture-account',
   });
-  for (const failure of [
-    { data: {}, error: 'Fixture rate limit', logId: 'log-fixture', resultType: 'failed' },
-    { data: {}, error: null, logId: 'log-fixture', resultType: 'failed' },
-    {
-      data: { successful: false, error: 'Fixture rate limit' },
+  for (const [action, failure, expectedStatus] of [
+    [
+      'GMAIL_SEND_EMAIL',
+      { data: {}, error: 'Fixture rate limit', logId: 'log-fixture', resultType: 'failed' },
+      undefined,
+    ],
+    [
+      'GMAIL_SEND_EMAIL',
+      { data: {}, error: null, logId: 'log-fixture', resultType: 'failed' },
+      undefined,
+    ],
+    [
+      'GMAIL_SEND_EMAIL',
+      {
+        data: { successful: false, status: 429, error: 'Fixture rate limit' },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'SLACK_LIST_ALL_CHANNELS',
+      {
+        data: { ok: false, error: 'Slack API error: ratelimited' },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, status_code: 503, error: 'Service unavailable' },
+        error: null,
+        resultType: 'completed',
+      },
+      503,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: 'Mentioned HTTP 429 inside an email body' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: { code: 429, message: 'Quota exceeded' } },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: 'Google API error 502: Bad gateway' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, code: 401, error: { code: 403, message: 'Forbidden' } },
+        error: null,
+        resultType: 'completed',
+      },
+      401,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, code: 500, error: 'Internal vendor error' },
+        error: null,
+        resultType: 'completed',
+      },
+      500,
+    ],
+    ['GMAIL_FETCH_EMAILS', { data: {}, error: 'HTTP 502: Bad gateway', resultType: 'failed' }, 502],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, code: 1001, error: 'Synthetic vendor code' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+  ] as const) {
+    result = failure;
+    await assert.rejects(
+      session.execute(action, {}, 'fixture-account'),
+      (error: Error & { status?: number }) => {
+        assert.equal(error.status, expectedStatus);
+        return true;
+      },
+    );
+  }
+  for (const [code, reason] of [
+    [401, 'authentication'],
+    [403, 'permission'],
+    [404, 'invalid_request'],
+    [429, 'rate_limited'],
+    [500, 'unavailable'],
+    [502, 'unavailable'],
+  ] as const) {
+    result = {
+      data: { successful: false, error: { code, message: 'Synthetic app failure' } },
       error: null,
       resultType: 'completed',
-    },
-  ]) {
-    result = failure;
-    await assert.rejects(session.execute('GMAIL_SEND_EMAIL', {}, 'fixture-account'));
+    };
+    await assert.rejects(session.execute('GMAIL_FETCH_EMAILS', {}, 'fixture-account'), (error) => {
+      assert.equal(serviceFailureReason(error), reason);
+      return true;
+    });
   }
   for (const failure of [
     { error: 'HTTP 403: Permission denied.', data: {} },
@@ -13129,6 +13867,7 @@ const busyReply = (headers: Record<string, string> = {}) =>
   Response.json({ error: 'installation_busy' }, { status: 429, headers });
 
 test('connection service refusals pause the install from Retry-After or a growing wait, and writes are never retried', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const service = await connectionServiceFixture(t);
   const waited = () => {
     const wait = service.provider.connectionBackoff!();
@@ -13151,6 +13890,7 @@ test('connection service refusals pause the install from Retry-After or a growin
   service.reply(() => Response.json({ error: 'service_unavailable' }, { status: 503 }));
   const growth = [];
   for (let attempt = 0; attempt < 7; attempt++) {
+    if (attempt) t.mock.timers.tick(waited()! * 1000);
     await assert.rejects(service.send());
     growth.push(waited());
   }
@@ -13181,6 +13921,7 @@ test('connection service refusals pause the install from Retry-After or a growin
   const concurrent = await Promise.allSettled([1, 2, 3, 4].map(() => service.send()));
   assert.ok(concurrent.every((outcome) => outcome.status === 'rejected'));
   assert.equal(waited(), 60);
+  t.mock.timers.tick(60_000);
   service.reply(() => busyReply());
   await assert.rejects(service.send());
   assert.equal(waited(), 120);
@@ -13250,6 +13991,67 @@ test('connection service refusals pause the install from Retry-After or a growin
   assert.equal(waited(), 60);
 });
 
+test('a scheduled read retry delay is drawn uniformly within bounds and is not forced to one value', () => {
+  const draws = Array.from({ length: 200 }, () => randomScheduledReadRetryDelayMs());
+  for (const value of draws) {
+    assert.ok(value >= scheduledReadRetryDelayMinMs);
+    assert.ok(value <= scheduledReadRetryDelayMaxMs);
+  }
+  assert.ok(new Set(draws).size > 1);
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 0),
+    scheduledReadRetryDelayMinMs,
+  );
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 1),
+    scheduledReadRetryDelayMaxMs,
+  );
+});
+
+test('the scheduled read retry wait fires only after its delay and is cut short by an abort', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let fired = false;
+  const waited = awaitScheduledReadRetry(10_000).then(() => {
+    fired = true;
+  });
+  t.mock.timers.tick(9_999);
+  await Promise.resolve();
+  assert.equal(fired, false);
+  t.mock.timers.tick(1);
+  await waited;
+  assert.equal(fired, true);
+  t.mock.timers.reset();
+  const controller = new AbortController();
+  const aborted = awaitScheduledReadRetry(10_000, controller.signal);
+  controller.abort(new Error('Synthetic stop.'));
+  await assert.rejects(aborted, /Synthetic stop\./);
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('Already stopped.'));
+  await assert.rejects(awaitScheduledReadRetry(10_000, preAborted.signal), /Already stopped\./);
+});
+
+test('refusals of requests sent during a pause leave the pause as the first refusal set it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const service = await connectionServiceFixture(t);
+  const waited = () => {
+    const wait = service.provider.connectionBackoff!();
+    return wait && Math.round((wait.until - Date.now()) / 1000);
+  };
+  service.reply(() => Response.json({ error: 'security_service_unavailable' }, { status: 503 }));
+  const session = await service.provider.createSession('fixture-owner', {
+    gmail: 'ca_fixture_wait',
+  });
+  await assert.rejects(session.execute('GMAIL_FETCH_EMAILS', {}, 'ca_fixture_wait'));
+  assert.equal(waited(), 60);
+  await assert.rejects(service.provider.deleteSession(session.id));
+  for (let attempt = 0; attempt < 4; attempt++) await assert.rejects(service.send());
+  assert.equal(waited(), 60);
+  assert.equal(service.provider.connectionBackoff!()?.code, 'security_service_unavailable');
+  t.mock.timers.tick(60_000);
+  await assert.rejects(service.send());
+  assert.equal(waited(), 120);
+});
+
 test('a refused file upload keeps the connection service reason in the pause', async (t) => {
   const service = await connectionServiceFixture(t);
   service.reply(() => Response.json({ error: 'installation_busy' }, { status: 503 }));
@@ -13267,6 +14069,93 @@ test('a refused file upload keeps the connection service reason in the pause', a
   );
   assert.equal(service.provider.connectionBackoff!()?.status, 503);
   assert.equal(service.provider.connectionBackoff!()?.code, 'installation_busy');
+});
+
+test('a refused tool search or app request names the connection service reason and status', async (t) => {
+  const service = await connectionServiceFixture(t);
+  service.reply(() => Response.json({ error: 'security_service_unavailable' }, { status: 503 }));
+  const session = await service.provider.createSession('fixture-owner', {
+    gmail: 'ca_fixture_wait',
+  });
+  for (const request of [
+    () => session.search('GMAIL_FETCH_EMAILS'),
+    () => session.execute('GMAIL_FETCH_EMAILS', {}, 'ca_fixture_wait'),
+  ])
+    await assert.rejects(request(), (error: Error & { status?: number }) => {
+      assert.equal(error.status, 503);
+      assert.match(
+        error.message,
+        /refused this request: security_service_unavailable\. HTTP 503\./,
+      );
+      return true;
+    });
+  for (const [cause, expectedReason] of [
+    [new APIConnectionError({ message: 'synthetic reset' }), 'unavailable'],
+    [new APIConnectionTimeoutError(), 'timeout'],
+  ] as const) {
+    service.reply(() => {
+      throw cause;
+    });
+    for (const request of [
+      () => session.search('GMAIL_FETCH_EMAILS'),
+      () => session.execute('GMAIL_FETCH_EMAILS', {}, 'ca_fixture_wait'),
+    ])
+      await assert.rejects(request(), (error: Error & { reason?: string }) => {
+        assert.equal(error.reason, expectedReason);
+        return true;
+      });
+  }
+});
+
+test('SEARCH_TOOLS schema hydration batch timeout marks error with reason timeout even with a turn signal', async (t) => {
+  const client = new Composio({
+    apiKey: 'fixture-key-never-live',
+    baseURL: 'https://proxy.fixture.invalid',
+    allowTracking: false,
+    disableVersionCheck: true,
+    fileUploadDirs: false,
+  });
+  t.mock.method(client.getClient().toolkits, 'list', async () => ({
+    items: [],
+    next_cursor: null,
+  }));
+  t.mock.method(client.sessions, 'create', async () => ({
+    sessionId: 'fixture-session',
+    search: async () => ({
+      success: true,
+      error: null,
+      toolSchemas: {
+        GMAIL_SYNTHETIC_0: {
+          toolSlug: 'GMAIL_SYNTHETIC_0',
+          toolkit: 'gmail',
+          hasFullSchema: false,
+          schemaRef: {
+            tool: 'COMPOSIO_GET_TOOL_SCHEMAS',
+            args: { toolSlugs: ['GMAIL_SYNTHETIC_0'] },
+          },
+        },
+      },
+      results: [],
+    }),
+  }));
+  const batchTimeout = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => batchTimeout.signal);
+  t.mock.method(client.getClient().toolRouter.session, 'executeMeta', async () => {
+    batchTimeout.abort(
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+    );
+    throw new APIUserAbortError();
+  });
+  const provider = createComposioProvider({ proxy: composioProxyFixture(client) });
+  const session = await provider.createSession('fixture-owner', { gmail: ['owned-gmail-account'] });
+  const turn = new AbortController();
+  await assert.rejects(
+    session.search('Find messages', turn.signal),
+    (error: Error & { reason?: string }) => {
+      assert.equal(error.reason, 'timeout');
+      return true;
+    },
+  );
 });
 
 test(
@@ -13312,7 +14201,7 @@ test(
     ];
     await Promise.all(
       background().map((read) =>
-        assert.rejects(read, (error: Error & { status?: number }) => {
+        assert.rejects(read, (error: Error & { status?: number; code?: string }) => {
           assert.ok(
             error.message.includes(
               `rate limiting this install (installation_busy, HTTP 429), so Nod is not calling it until ${until}`,
@@ -13320,6 +14209,7 @@ test(
           );
           assert.match(error.message, /Do not retry this source now/);
           assert.equal(error.status, 429);
+          assert.equal(error.code, 'installation_busy');
           return true;
         }),
       ),
@@ -13409,9 +14299,10 @@ for (const [status, code] of [
           channel: 'C0SYNTHETIC',
           text: 'Synthetic update',
         }),
-        (error: Error & { notRun?: boolean; upstreamStatus?: number }) => {
+        (error: Error & { notRun?: boolean; upstreamStatus?: number; code?: string }) => {
           assert.match(error.message, new RegExp(`${code}. HTTP ${status}`));
           assert.equal(error.upstreamStatus, status);
+          assert.equal(error.code, code);
           assert.equal(error.notRun, true);
           return true;
         },
@@ -14047,24 +14938,38 @@ test(
         "INSERT INTO model_usage(id,owner_id,turn_id,cost_usd) VALUES('extra','owner',NULL,0.5)",
       );
       assert.equal(await ledger.limitReached(), true);
+      await pool.query(
+        "INSERT INTO preferences(owner_id,time_zone) VALUES('owner','Fixture/Missing')",
+      );
+      assert.equal(await ledger.limitReached(), true);
+      const fallback = await ledger.report();
+      assert.equal(fallback.timeZone, 'UTC');
+      assert.equal(fallback.view.month.timeZone, 'UTC');
+      assert.equal((await app.inject('/api/trust')).json().limit.reached, true);
+      await pool.query("UPDATE preferences SET time_zone='Asia/Kathmandu' WHERE owner_id='owner'");
+      assert.equal((await ledger.report()).timeZone, 'Asia/Kathmandu');
+      await pool.query("DELETE FROM preferences WHERE owner_id='owner'");
       const limited = (await app.inject('/api/trust')).json();
       assert.deepEqual(limited.limit, { monthlyUsd: 1, reached: true });
-      assert.equal(Math.round(limited.month.backgroundUsd * 100) / 100, 0.6);
+      assert.equal(limited.month.proactiveUsd, 0);
       const reply = randomUUID();
       await pool.query(
         "INSERT INTO turns(id,owner_id,source,prompt,thread_id,session_id) VALUES($1,'owner','user','Owner reply',$2,$3)",
         [reply, conversation, scheduled],
       );
       await pool.query(
-        "INSERT INTO model_usage(id,owner_id,turn_id,cost_usd) VALUES('reply','owner',$1,0.2)",
+        `INSERT INTO model_usage(id,owner_id,turn_id,cost_usd,details) VALUES
+          ('reply','owner',$1,0.3,'{}'),
+          ('proactive','owner',NULL,0.2,'{"preparation":true}'),
+          ('foreign-proactive','other',NULL,0.4,'{"preparation":true}')`,
         [reply],
       );
-      assert.equal(
-        Math.round((await app.inject('/api/trust')).json().month.backgroundUsd * 100) / 100,
-        0.6,
+      const split = (await app.inject('/api/trust')).json();
+      assert.equal(split.month.proactiveUsd, 0.2);
+      assert.equal(split.preparation.spentUsd, 0.2);
+      await pool.query(
+        "DELETE FROM model_usage WHERE id IN ('reply','proactive','foreign-proactive')",
       );
-      await pool.query("DELETE FROM model_usage WHERE id='reply'");
-      assert.deepEqual(limited.month.outside, [{ kind: 'other', costUsd: 0.5 }]);
       assert.equal(await limit(null), null);
       assert.equal(await ledger.limitReached(), false);
       await limit(1.16);
@@ -15382,7 +16287,8 @@ test(
   { skip: !process.env.TEST_DATABASE_URL },
   async (t) => {
     const owner = 'local-development';
-    const f = await appsFixture(t);
+    const captured: import('../src/server/analytics.ts').AnalyticsEvent[] = [];
+    const f = await appsFixture(t, {}, { analytics: (event) => captured.push(event) });
     f.provider.supportedServices = [...integrationServiceIds, 'github'];
     await f.pool.query(
       `INSERT INTO app_connections(owner_id,slug,pending_account_id,callback_hash,callback_expires,provider_id)
@@ -15445,6 +16351,127 @@ test(
           f.session.execute = execute;
         }
       });
+    await t.test('beforeDispatch abort emits no service_used event and marks notRun', async () => {
+      const beforeEvents = captured.filter((event) => event.event === 'service_used').length;
+      const beforeExecutions = f.executed.length;
+      await assert.rejects(
+        f.service.executeApproved(
+          owner,
+          'GITHUB_LIST_REPOSITORIES',
+          prepared,
+          undefined,
+          undefined,
+          undefined,
+          async () => {
+            throw Object.assign(new Error('Synthetic retry blocked before dispatch.'), {
+              status: 429,
+            });
+          },
+        ),
+        (error: Error & { notRun?: boolean; upstreamStatus?: number }) => {
+          assert.match(error.message, /Synthetic retry blocked before dispatch/);
+          assert.equal(error.notRun, true);
+          assert.equal(error.upstreamStatus, 429);
+          return true;
+        },
+      );
+      const refused = new ScheduledAppReadError(
+        'The connection service refused the scheduled read.',
+      );
+      await assert.rejects(
+        f.service.executeApproved(
+          owner,
+          'GITHUB_LIST_REPOSITORIES',
+          prepared,
+          undefined,
+          undefined,
+          undefined,
+          async () => {
+            throw refused;
+          },
+        ),
+        (error: unknown) => {
+          assert.equal(error, refused);
+          assert.equal(error instanceof ScheduledAppReadError, true);
+          assert.equal((error as ScheduledAppReadError).refused, true);
+          assert.equal((error as { notRun?: boolean }).notRun, true);
+          return true;
+        },
+      );
+      assert.equal(f.executed.length, beforeExecutions);
+      assert.equal(captured.filter((event) => event.event === 'service_used').length, beforeEvents);
+    });
+    await t.test('beforeDispatch ScheduledAppReadError is rethrown unchanged', async () => {
+      const beforeExecutions = f.executed.length;
+      const unresolved = new ScheduledAppReadError('Synthetic scheduled read unresolved.');
+      await assert.rejects(
+        f.service.executeApproved(
+          owner,
+          'GITHUB_LIST_REPOSITORIES',
+          prepared,
+          undefined,
+          undefined,
+          undefined,
+          async () => {
+            throw unresolved;
+          },
+        ),
+        (error: unknown) => {
+          assert.equal(error, unresolved);
+          assert.ok(error instanceof ScheduledAppReadError);
+          return true;
+        },
+      );
+      assert.equal(f.executed.length, beforeExecutions);
+    });
+    await t.test(
+      'scheduled SEARCH_TOOLS retry calls beforeDispatch and stops without calling session.search when a Composio pause starts',
+      async () => {
+        const originalCreateSession = f.provider.createSession;
+        const originalSearch = f.session.search;
+        let paused = false;
+        let searchCalls = 0;
+        const unresolved = new ScheduledAppReadError(
+          'The connection service paused before the scheduled search retry.',
+        );
+        f.provider.createSession = async (...args) => {
+          const session = await originalCreateSession(...args);
+          paused = true;
+          return session;
+        };
+        f.session.search = async (...args) => {
+          searchCalls++;
+          return originalSearch(...args);
+        };
+        try {
+          await assert.rejects(
+            f.service.execute(
+              owner,
+              'SEARCH_TOOLS',
+              { query: 'GITHUB_LIST_REPOSITORIES' },
+              undefined,
+              undefined,
+              undefined,
+              'read',
+              false,
+              async () => {
+                if (paused) throw unresolved;
+              },
+            ),
+            (error: unknown) => {
+              assert.equal(error, unresolved);
+              assert.ok(error instanceof ScheduledAppReadError);
+              assert.equal((error as { notRun?: boolean }).notRun, true);
+              return true;
+            },
+          );
+          assert.equal(searchCalls, 0);
+        } finally {
+          f.provider.createSession = originalCreateSession;
+          f.session.search = originalSearch;
+        }
+      },
+    );
     const execute = f.session.execute;
     for (const status of [400, 429, 503]) {
       f.session.execute = async () => {
@@ -16133,3 +17160,322 @@ test(
     assert.equal((await f.service.activitySources()).length, 0);
   },
 );
+
+test(
+  'inactive saved accounts require reconnect and recover automatically during tool search',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const f = await appsFixture(t, {});
+    const account = await f.connect('gmail');
+    await f.pool.query(
+      "UPDATE app_connections SET account_active=false,account_checked_at=now()-interval '2 minutes' WHERE id=$1",
+      [account.connectionId],
+    );
+    const inactiveList = await f.service.list('local-development', { refresh: false });
+    const inactive = inactiveList.find((item) => item.connectionId === account.connectionId);
+    assert.equal(inactive?.status, 'disconnected');
+    assert.equal(inactive?.reconnectRequired, true);
+    let remoteActive = false;
+    let inspections = 0;
+    f.provider.inspectAccount = async () => {
+      inspections++;
+      return {
+        active: remoteActive,
+        service: 'gmail',
+        accountName: 'Synthetic Mail',
+        accountEmail: 'synthetic@example.test',
+      };
+    };
+    await assert.rejects(
+      f.service.execute('local-development', 'SEARCH_TOOLS', {
+        query: 'GMAIL_FETCH_EMAILS',
+        connectionId: account.connectionId,
+      }),
+      /This connected account is inactive\. Reconnect it before using it again\./,
+    );
+    assert.equal(inspections, 1);
+    f.provider.inspectAccount = async () => {
+      inspections++;
+      throw new IntegrationConnectionError(
+        'unavailable',
+        'session',
+        503,
+        'security_service_unavailable',
+      );
+    };
+    await assert.rejects(
+      f.service.execute('local-development', 'SEARCH_TOOLS', {
+        query: 'GMAIL_FETCH_EMAILS',
+        connectionId: account.connectionId,
+      }),
+      (error: Error & { upstreamStatus?: number; code?: string }) => {
+        assert.equal(error.upstreamStatus, 503);
+        assert.equal(error.code, 'security_service_unavailable');
+        return true;
+      },
+    );
+    assert.equal(inspections, 2);
+    f.provider.inspectAccount = async () => {
+      inspections++;
+      return {
+        active: remoteActive,
+        service: 'gmail',
+        accountName: 'Synthetic Mail',
+        accountEmail: 'synthetic@example.test',
+      };
+    };
+    remoteActive = true;
+    const recovered = (await f.service.execute('local-development', 'SEARCH_TOOLS', {
+      query: 'GMAIL_FETCH_EMAILS',
+      connectionId: account.connectionId,
+    })) as { accounts: Array<{ connectionId?: string }> };
+    assert.equal(inspections, 3);
+    assert.ok(recovered.accounts.some((entry) => entry.connectionId === account.connectionId));
+    await f.pool.query(
+      "UPDATE app_connections SET account_active=false,account_checked_at=now()-interval '2 minutes' WHERE id=$1",
+      [account.connectionId],
+    );
+    const unscoped = (await f.service.execute('local-development', 'SEARCH_TOOLS', {
+      query: 'GMAIL_FETCH_EMAILS',
+    })) as { accounts: Array<{ connectionId?: string }> };
+    assert.equal(inspections, 4);
+    assert.ok(unscoped.accounts.some((entry) => entry.connectionId === account.connectionId));
+    await f.pool.query(
+      "UPDATE app_connections SET account_active=false,account_checked_at=now()-interval '2 minutes' WHERE id=$1",
+      [account.connectionId],
+    );
+    f.provider.connectionBackoff = () => ({
+      status: 429,
+      code: 'rate_limited',
+      until: Date.now() + 60_000,
+    });
+    const duringBackoff = (await f.service.execute(
+      'local-development',
+      'SEARCH_TOOLS',
+      { query: 'GMAIL_FETCH_EMAILS', connectionId: account.connectionId },
+      undefined,
+      undefined,
+      undefined,
+      'read',
+    )) as { accounts: Array<{ connectionId?: string }> };
+    assert.equal(inspections, 5);
+    assert.ok(duringBackoff.accounts.some((entry) => entry.connectionId === account.connectionId));
+    await f.pool.query(
+      "UPDATE app_connections SET account_active=false,account_checked_at=now()-interval '2 minutes' WHERE id=$1",
+      [account.connectionId],
+    );
+    await assert.rejects(
+      f.service.execute(
+        'local-development',
+        'SEARCH_TOOLS',
+        { query: 'GMAIL_FETCH_EMAILS', connectionId: account.connectionId },
+        undefined,
+        undefined,
+        undefined,
+        'background',
+      ),
+      /rate limiting/,
+    );
+    assert.equal(inspections, 5);
+  },
+);
+
+test(
+  'unscoped tool search isolates toolkit_unavailable and propagates coded 503 refusals on background runs',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const f = await appsFixture(t, {});
+    const gmail = await f.connect('gmail');
+    const calendar = await f.connect('googlecalendar');
+    const broken = await f.connect('slack');
+    const originalCreate = f.provider.createSession;
+    f.provider.createSession = async (ownerId, accounts, signal) => {
+      if ('slack' in accounts)
+        throw new IntegrationConnectionError('permission', 'session', 403, 'toolkit_unavailable');
+      return originalCreate(ownerId, accounts, signal);
+    };
+    f.session.search = async () => ({
+      tools: {
+        GMAIL_FETCH_EMAILS: { description: 'Fetch Gmail messages', parameters: {} },
+        GOOGLECALENDAR_EVENTS_LIST: { description: 'List calendar events', parameters: {} },
+      },
+      suggestions: [],
+    });
+    const isolated = (await f.service.execute('local-development', 'SEARCH_TOOLS', {
+      query: 'morning briefing',
+    })) as { tools: Record<string, unknown>; incomplete?: string };
+    assert.ok('GMAIL_FETCH_EMAILS' in isolated.tools);
+    assert.ok('GOOGLECALENDAR_EVENTS_LIST' in isolated.tools);
+    assert.match(isolated.incomplete ?? '', /toolkit_unavailable/);
+    assert.ok(gmail.connectionId && calendar.connectionId && broken.connectionId);
+
+    const f503 = await appsFixture(t, {});
+    await f503.connect('gmail');
+    f503.provider.createSession = async () => {
+      throw new IntegrationConnectionError(
+        'unavailable',
+        'session',
+        503,
+        'security_service_unavailable',
+      );
+    };
+    const withDiscovered = await createIntegrations(f503.pool, {
+      provider: f503.provider,
+      baseUrl: 'http://127.0.0.1:7310',
+      ownerId: 'local-development',
+      wake: async () => {},
+      discovered: {
+        list: async () => [],
+        search: async () => ({
+          accounts: [
+            {
+              connectionId: randomUUID(),
+              name: 'Synthetic Direct MCP',
+              paths: [{ id: randomUUID(), kind: 'mcp', endpoint: 'https://mcp.example.test' }],
+            },
+          ],
+        }),
+      } as unknown as Parameters<typeof createIntegrations>[1]['discovered'],
+    });
+    try {
+      await assert.rejects(
+        withDiscovered.execute(
+          'local-development',
+          'SEARCH_TOOLS',
+          { query: 'morning briefing' },
+          undefined,
+          undefined,
+          undefined,
+          'background',
+        ),
+        (error: Error & { upstreamStatus?: number; code?: string }) => {
+          assert.equal(error.upstreamStatus, 503);
+          assert.equal(error.code, 'security_service_unavailable');
+          return true;
+        },
+      );
+      f503.provider.connectionBackoff = () => ({
+        until: Date.now() + 60_000,
+        status: 503,
+        code: 'security_service_unavailable' as const,
+      });
+      await assert.rejects(
+        withDiscovered.execute(
+          'local-development',
+          'SEARCH_TOOLS',
+          { query: 'morning briefing' },
+          undefined,
+          undefined,
+          undefined,
+          'background',
+        ),
+        (error: Error & { upstreamStatus?: number; code?: string }) => {
+          assert.equal(error.upstreamStatus, 503);
+          assert.equal(error.code, 'security_service_unavailable');
+          return true;
+        },
+      );
+      f503.provider.connectionBackoff = () => undefined;
+      f503.provider.createSession = async () => {
+        throw new IntegrationConnectionError('unavailable', 'session', 503);
+      };
+      const uncoded = (await withDiscovered.execute(
+        'local-development',
+        'SEARCH_TOOLS',
+        { query: 'morning briefing' },
+        undefined,
+        undefined,
+        undefined,
+        'background',
+      )) as { incomplete?: string; discovered: unknown[] };
+      assert.equal(uncoded.discovered.length, 1);
+      assert.match(uncoded.incomplete ?? '', /HTTP 503/);
+      f503.provider.createSession = async () => {
+        throw new IntegrationConnectionError(
+          'unavailable',
+          'session',
+          503,
+          'security_service_unavailable',
+        );
+      };
+      const foreground = (await withDiscovered.execute(
+        'local-development',
+        'SEARCH_TOOLS',
+        { query: 'morning briefing' },
+        undefined,
+        undefined,
+        undefined,
+        'read',
+      )) as { incomplete?: string; discovered: unknown[] };
+      assert.match(foreground.incomplete ?? '', /security_service_unavailable/);
+      assert.equal(foreground.discovered.length, 1);
+    } finally {
+      await withDiscovered.drain();
+    }
+  },
+);
+
+test('discovered OAuth revoke posts RFC 7009 token revocation and reports unsupported or failed outcomes', async () => {
+  const calls: Array<{ url: string; auth: string | null; body: string }> = [];
+  let status = 200;
+  const oauth = createDiscoveredOAuth(
+    async (input, init) => {
+      const request = new Request(input, init);
+      calls.push({
+        url: request.url,
+        auth: request.headers.get('authorization'),
+        body: await request.text(),
+      });
+      return new Response(null, { status });
+    },
+    async (url) => url,
+  );
+  const baseState = {
+    redirectUri: 'https://nod.example.test/api/apps/callback',
+    clientInformation: { client_id: 'synthetic-client', client_secret: 'synthetic-secret' },
+    tokens: {
+      access_token: 'synthetic-access',
+      refresh_token: 'synthetic-refresh',
+      token_type: 'Bearer',
+    },
+    discovery: {
+      authorizationServerUrl: 'https://auth.example.test',
+      authorizationServerMetadata: {
+        issuer: 'https://auth.example.test',
+        revocation_endpoint: 'https://auth.example.test/revoke',
+      },
+    },
+  };
+
+  assert.deepEqual(await oauth.revoke!('https://mcp.example.test', baseState), {
+    status: 'revoked',
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.url, 'https://auth.example.test/revoke');
+  assert.equal(
+    calls[0]?.auth,
+    `Basic ${Buffer.from('synthetic-client:synthetic-secret').toString('base64')}`,
+  );
+  assert.equal(new URLSearchParams(calls[0]?.body).get('token'), 'synthetic-refresh');
+  assert.equal(new URLSearchParams(calls[0]?.body).get('token_type_hint'), 'refresh_token');
+  assert.equal(new URLSearchParams(calls[1]?.body).get('token'), 'synthetic-access');
+  assert.equal(new URLSearchParams(calls[1]?.body).get('token_type_hint'), 'access_token');
+
+  status = 401;
+  const failed = await oauth.revoke!('https://mcp.example.test', baseState);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.reason, /HTTP 401/);
+  assert.equal(failed.reason.includes('synthetic-secret'), false);
+  assert.equal(failed.reason.includes('synthetic-refresh'), false);
+
+  const withoutEndpoint = {
+    ...baseState,
+    discovery: {
+      authorizationServerUrl: 'https://auth.example.test',
+      authorizationServerMetadata: { issuer: 'https://auth.example.test' },
+    },
+  };
+  assert.deepEqual(await oauth.revoke!('https://mcp.example.test', withoutEndpoint), {
+    status: 'unsupported',
+  });
+});
