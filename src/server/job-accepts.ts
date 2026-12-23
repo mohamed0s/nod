@@ -38,6 +38,9 @@ async function waiting(client: Query, ownerId: string) {
   ).rows;
 }
 
+export const sameStart = (name: string, key: string) =>
+  Boolean(key) && `${fold(name)} `.startsWith(`${key} `);
+
 export async function acceptMails(client: Query, ownerId: string) {
   return (
     await client.query<{ id: string; name: string; mail: string }>(
@@ -45,7 +48,7 @@ export async function acceptMails(client: Query, ownerId: string) {
        JOIN job_events e ON e.owner_id=a.owner_id AND e.source='gmail' AND e.detail='accept'
          AND e.kind IN ('mail_unmatched','mail_ambiguous') AND e.created_at=a.accepted_at
        WHERE a.owner_id=$1 AND a.accepted_at>now()-interval '30 days'
-       ORDER BY a.accepted_at DESC,a.id LIMIT 20`,
+       ORDER BY a.accepted_at DESC,a.id`,
       [ownerId],
     )
   ).rows;
@@ -70,11 +73,10 @@ export async function forgetAccept(
   ownerId: string,
   person: { name: string; accepted_at: Date | null },
 ) {
-  const key = fold(person.name);
   const at = (person.accepted_at ?? new Date()).getTime();
   const away = (row: AcceptRow) => Math.abs(row.accepted_at.getTime() - at);
   const [nearest] = (await waiting(client, ownerId))
-    .filter((row) => key && fold(row.name) === key)
+    .filter((row) => sameStart(person.name, fold(row.name)))
     .sort((a, b) => away(a) - away(b));
   if (nearest) await takeAccept(client, ownerId, nearest.id);
 }

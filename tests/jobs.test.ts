@@ -581,6 +581,13 @@ test('alert emails and channel posts become postings without a model', async () 
 <tr><td><a href="https://www.linkedin.com/comm/jobs/view/4000000009/?trk=synthetic">Data Analyst</a><p>Example Co</p><p>Example City, Zedland</p></td></tr>
 <tr><td><a href="https://www.linkedin.com/comm/jobs/search?keywords=analyst">See all jobs</a></td></tr>
 </table></body></html>`;
+  const started = performance.now();
+  const nested = (levels: number) =>
+    alertPostings({
+      html: `${'<div>'.repeat(levels)}<a href="https://www.linkedin.com/comm/jobs/view/4000000009/">Analyst</a>`,
+    }).length;
+  assert.deepEqual([nested(200), nested(8000)], [1, 0]);
+  assert.ok(performance.now() - started < 10_000);
   assert.deepEqual(fields(alertPostings({ html: oneJob })), [
     {
       url: 'https://www.linkedin.com/jobs/view/4000000009',
@@ -3698,6 +3705,94 @@ test(
         const view = (await request(m, 'GET', '/api/jobs/mail')).json();
         assert.equal(view.lastRun.counts.accepted, 1);
       });
+
+      await t.test(
+        'an accept belongs to the profile the email opens with, and one bad email stops nothing',
+        async () => {
+          const g = owner('synthetic-owner-first', false, {
+            notify: notify('synthetic-owner-first'),
+            mailboxes: async () => [{ id: 'first', address: 'sam.jobs@example.test' }],
+            mail: mailAccess,
+            mailCheck,
+          });
+          await g.app.ready();
+          await request(g, 'PUT', '/api/jobs/mail', { account: 'first', revision: 0 });
+          const check = async () =>
+            (await request(g, 'POST', '/api/jobs/mail/check')).json().lastRun?.counts;
+          const waiting = async () =>
+            (await request(g, 'GET', '/api/jobs/accepts'))
+              .json()
+              .accepts.map((entry: { name: string }) => entry.name);
+          const ada = await addPerson(g, 'ada-first', 'First Mail Co', { name: 'Ada Example' });
+          const kim = await addPerson(g, 'kim-first', 'First Mail Co', { name: 'Kim Example' });
+          const messages = 'LinkedIn <messages-noreply@linkedin.com>';
+          deliver(
+            'first',
+            message('first-ada', invitations, 'Ada accepted your invitation', {
+              html: `<p>${profileLink('ada-stranger')}</p><h3>People you may know</h3><p>${profileLink('ada-first')}</p>`,
+            }),
+            message('first-kim', invitations, 'Kim accepted your invitation'),
+            message('first-chat', messages, 'Kim just messaged you', {
+              html: profileLink('kim-stranger'),
+            }),
+          );
+          const first = await check();
+          assert.deepEqual([first.accepted, first.toAsk, first.ignored], [0, 2, 1]);
+          assert.equal(await statusOf(g, ada.id), 'invited');
+          assert.deepEqual((await waiting()).sort(), ['Ada', 'Kim']);
+          inboxes.set('account-first', []);
+          const eve = await addPerson(g, 'eve-first', 'First Mail Co', { name: 'Eve Example' });
+          deliver(
+            'first',
+            message('first-eve', invitations, 'Eve accepted your invitation', {
+              html: `<p>${profileLink('eve-first')}</p><p>${profileLink('kim-first')}</p>`,
+            }),
+          );
+          assert.equal((await check()).accepted, 1);
+          assert.equal(await statusOf(g, eve.id), 'accepted');
+          await request(g, 'PATCH', `/api/jobs/people/${kim.id}`, {
+            status: 'accepted',
+            revision: kim.revision,
+          });
+          assert.deepEqual(await waiting(), ['Ada']);
+          await g.app.close();
+        },
+      );
+
+      await t.test(
+        'an alert from a stranger gives a company no address to reply from',
+        async () => {
+          const g = owner('synthetic-owner-forged', false, {
+            notify: notify('synthetic-owner-forged'),
+            mailboxes: async () => [{ id: 'forged', address: 'sam.jobs@example.test' }],
+            mail: mailAccess,
+            mailCheck,
+            curator: mailCurator,
+          });
+          await g.app.ready();
+          await request(g, 'PUT', '/api/jobs/mail', { account: 'forged', revision: 0 });
+          const kim = await addPerson(g, 'kim-forged', 'Contoso');
+          await db.pool.query("UPDATE job_people SET status='asked',asked_at=now() WHERE id=$1", [
+            kim.id,
+          ]);
+          const sender = 'Contoso Talent <talent@contoso-careers.test>';
+          deliver(
+            'forged',
+            message('forged-alert', sender, 'New jobs at Contoso', {
+              text: 'Analyst\nContoso\nRemote\nhttps://contoso-careers.test/jobs/12345-analyst',
+            }),
+          );
+          const imported = records(
+            await g.jobs.execute(await turn(g, 'user'), { action: 'import', source: 'email' }),
+          );
+          assert.equal(imported.new, 1);
+          deliver('forged', message('forged-reply', sender, 'Contoso: your interview'));
+          const { counts } = (await request(g, 'POST', '/api/jobs/mail/check')).json().lastRun;
+          assert.equal(counts.employerReplies, 0);
+          assert.deepEqual(await pings(g), []);
+          await g.app.close();
+        },
+      );
 
       await t.test(
         'an employer reply matches by company domain, ATS link or name, with a checked sender and label',
@@ -7057,7 +7152,7 @@ test(
               ['only-me', [link('sam-owner')], 'accepted'],
               ['nobody', [], 'accepted'],
               ['member', [link('ACoAASyntheticMemberWWWW01')], 'accepted'],
-              ['several', [link('someone-else'), link('one-more')], 'accepted'],
+              ['several', [link('someone-else'), link('one-more')], 'invited'],
               ['them', [link('them-w')], 'accepted'],
             ];
             const saved = new Map<string, string>();
@@ -7089,7 +7184,7 @@ test(
               (await body('GET', '/api/jobs/accepts', undefined, w)).accepts
                 .map((entry: { name: string }) => entry.name)
                 .sort(),
-              ['Synthetic stranger-and-me-w', 'Synthetic stranger-w'],
+              ['Synthetic several-w', 'Synthetic stranger-and-me-w', 'Synthetic stranger-w'],
             );
             await w.app.close();
           },
@@ -7191,8 +7286,10 @@ test(
             mailboxes: async () => accounts,
             mail: {
               list: mailAccess.list,
-              read: (connection, ...rest) =>
-                mailAccess.read(answers ? connection : 'gone', ...rest),
+              read: async (...args) => {
+                if (!answers) throw new Error('Gmail answered with HTTP 503 (backendError).');
+                return mailAccess.read(...args);
+              },
             },
           });
           await i.app.ready();
@@ -7239,7 +7336,7 @@ test(
           answers = false;
           await assert.rejects(
             read(),
-            /couldn't read the job alerts in Gmail: Gmail answered with HTTP 404 \(notFound\)\. No alert was marked as read/,
+            /couldn't read the job alerts in Gmail: Gmail answered with HTTP 503 \(backendError\)\. No alert was marked as read/,
           );
           answers = true;
           const { next, ...first } = await read('schedule');

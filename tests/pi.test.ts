@@ -13351,6 +13351,33 @@ test('an answer that is only a written-out call to a tool that is not loaded yet
     assert.equal(shown, text);
     assert.equal(result.stopReason, 'stop');
   }
+  const said = { type: 'text', text: 'Synthetic note.' };
+  const spoken = { role: 'assistant', content: [said, { type: 'text', text: call }] };
+  const parts = [said.text, call].flatMap((delta, contentIndex) => {
+    const at = { contentIndex, partial: spoken };
+    return [
+      { type: 'text_start', ...at },
+      { type: 'text_delta', delta, ...at },
+      { type: 'text_end', content: delta, ...at },
+    ];
+  });
+  const kept = loadWrittenTool(
+    (() => {
+      const events = createAssistantMessageEventStream();
+      for (const event of [
+        { type: 'start', partial: spoken },
+        ...parts,
+        { type: 'done', reason: 'stop', message: spoken },
+      ])
+        events.push(event as never);
+      return events;
+    }) as never,
+    () => true,
+  )({} as never, { messages: [] });
+  assert.deepEqual(
+    (await kept.result()).content.map((part) => (part.type === 'text' ? part.text : part.type)),
+    ['Synthetic note.', 'toolCall'],
+  );
 });
 
 test('a request waits as long as the provider says at a rate limit, and holds the next ones too', async (t) => {

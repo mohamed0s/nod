@@ -26,7 +26,7 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { acceptMails, dropOldAccepts, keepAccept } from './job-accepts.ts';
+import { acceptMails, dropOldAccepts, keepAccept, sameStart } from './job-accepts.ts';
 import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import { careersUrl, failure, namedAlias, parse, type Query, type TurnRef } from './jobs-shared.ts';
@@ -285,8 +285,6 @@ export function senderChecked(
   return Boolean(own && mail.signedDomains.some((domain) => siteOf(domain) === own));
 }
 
-const sameStart = (name: string, key: string) => `${nameKey(name)} `.startsWith(`${key} `);
-
 function nameFrom(subject: string, patterns: RegExp[]) {
   for (const pattern of patterns) {
     const found = pattern.exec(subject.trim())?.[1];
@@ -326,6 +324,16 @@ function profileKeys(links: string[]) {
     else if (readableSlug.test(slug)) slugs.add(slug.toLowerCase());
   }
   return { slugs, members };
+}
+
+function subjectKeys(links: string[], own: string[]) {
+  const found = links
+    .map((link) => profileKeys([link]))
+    .find(
+      ({ slugs, members }) =>
+        slugs.size + members.size && ![...slugs].some((slug) => own.includes(slug)),
+    );
+  return new Set([...(found?.slugs ?? []), ...(found?.members ?? [])]);
 }
 
 export function atsBoard(raw: string) {
@@ -683,12 +691,18 @@ export function createJobMail(options: {
     };
   }
 
-  async function unread(reason: string) {
+  async function unread(what: string, error: unknown, turn?: TurnRef) {
+    if ((error as { notRun?: unknown } | null)?.notRun) return error;
+    const reason = redactSecretText(`${what}: ${message(error)}`);
     const failed: JobMailFailure = { at: new Date().toISOString(), reason };
-    await pool.query(
-      `INSERT INTO job_profile(owner_id,mail_failure) VALUES($1,$2)
-       ON CONFLICT (owner_id) DO UPDATE SET mail_failure=$2`,
-      [ownerId, JSON.stringify(failed)],
+    const save = (client: Query) =>
+      client.query(
+        `INSERT INTO job_profile(owner_id,mail_failure) VALUES($1,$2)
+         ON CONFLICT (owner_id) DO UPDATE SET mail_failure=$2`,
+        [ownerId, JSON.stringify(failed)],
+      );
+    await (turn ? options.turnWrite(turn, save) : options.owned(save)).catch((cause) =>
+      logFailure('job_mail_failure_unsaved', cause),
     );
     options.changed();
     return failure(reason, 502);
@@ -784,7 +798,9 @@ export function createJobMail(options: {
     }>(
       `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
          ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
-         COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,'url',j.url,
+         COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,
+           'url',CASE WHEN j.status='applied' OR EXISTS (SELECT 1 FROM job_posting_links l WHERE l.owner_id=j.owner_id
+             AND l.posting_id=j.id AND l.source<>'email') THEN j.url ELSE '' END,
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
            FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id),'[]') AS postings
@@ -911,12 +927,15 @@ export function createJobMail(options: {
     accept: boolean,
   ): Promise<Match> {
     const { slugs, members } = profileKeys(mail.links);
-    const own = accept ? await options.ownProfiles(client) : [];
-    const [sender, ...more] = [...slugs].filter((slug) => !own.includes(slug));
-    const other = accept && sender && !more.length;
+    const subject = subjectKeys(mail.links, await options.ownProfiles(client));
+    const [sender] = subject;
     const key = nameKey(name);
-    const agrees = (row: Person) => sameStart(row.name, key);
-    const could = (row: Person) => agrees(row) && (!other || /^ACoAA/.test(row.profile_key));
+    const whole = (row: Person) => nameKey(row.name) === key;
+    const isSubject = (row: Person) =>
+      subject.has(row.profile_key) || Boolean(row.member_urn && subject.has(row.member_urn));
+    const could = (row: Person) =>
+      sameStart(row.name, key) &&
+      (!accept || !sender || /^ACoAA/.test(sender) || /^ACoAA/.test(row.profile_key));
     const linked =
       slugs.size || members.size
         ? await people(
@@ -929,7 +948,10 @@ export function createJobMail(options: {
       return linked.length
         ? { kind: 'ambiguous', name, people: linked }
         : { kind: 'unmatched', name };
-    const found = linked.filter(agrees);
+    const exact = key.includes(' ') ? linked.filter(whole) : [];
+    const found = exact.length
+      ? exact
+      : linked.filter((row) => isSubject(row) && sameStart(row.name, key));
     const pick = (row: Person, by: 'slug' | 'member id' | 'name'): Match =>
       open.includes(row.status)
         ? { kind: 'matched', person: row, by }
@@ -940,10 +962,12 @@ export function createJobMail(options: {
     }
     if (found.length > 1) return { kind: 'ambiguous', name, people: found };
     const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(could);
-    if (named.length === 1 && nameKey(named[0]!.name) === key) return pick(named[0]!, 'name');
-    if (named.length) return { kind: 'ambiguous', name, people: named };
+    const same = named.filter(whole);
+    if (same.length === 1 && key.includes(' ')) return pick(same[0]!, 'name');
+    if (accept ? named.length : same.length)
+      return { kind: 'ambiguous', name, people: accept ? named : same };
     const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
-      (row) => could(row) && nameKey(row.name) === key,
+      (row) => could(row) && whole(row),
     );
     if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
@@ -1040,7 +1064,7 @@ export function createJobMail(options: {
         return await reader.list(account, query, mostListed, stop);
       } catch (error) {
         if (signal?.aborted) throw error;
-        throw await unread(`Nod couldn't search the job mail account: ${message(error)}`);
+        throw await unread("Nod couldn't search the job mail account", error, turn);
       }
     };
     const newest = await listIds(window.query);
@@ -1065,16 +1089,16 @@ export function createJobMail(options: {
     const chosen = fresh.slice(0, mostEmails);
     const waiting = await acceptMails(pool, ownerId);
     const invited = waiting.length ? await people(pool, "p.status='invited'", []) : [];
-    const again = waiting.filter((accept) =>
-      invited.some((row) => sameStart(row.name, nameKey(accept.name))),
-    );
+    const again = waiting
+      .filter((accept) => invited.some((row) => sameStart(row.name, nameKey(accept.name))))
+      .slice(0, 20);
     const wanted = [...new Set([...chosen, ...again.map((accept) => accept.mail)])];
     let read: JobMailMessage[];
     try {
       read = wanted.length ? await options.mail.read(state.account, wanted, stop) : [];
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw await unread(`Nod couldn't read the job mail: ${message(error)}`);
+      throw await unread("Nod couldn't read the job mail", error, turn);
     }
     const mails = read
       .filter((entry) => chosen.includes(entry.id))

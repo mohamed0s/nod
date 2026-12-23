@@ -51,8 +51,9 @@ export function gmail(client: Client, accountId: string, signal: AbortSignal) {
     signal.throwIfAborted();
     if (response.status !== 200) {
       const reason = refusal.safeParse(response.data).data?.error.errors[0]!.reason;
-      throw new Error(
-        `Gmail answered with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`,
+      throw Object.assign(
+        new Error(`Gmail answered with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`),
+        { status: response.status },
       );
     }
     return JSON.stringify(response.data).length > 1_000_000 ? undefined : response.data;

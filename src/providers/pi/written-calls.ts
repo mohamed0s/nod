@@ -52,7 +52,9 @@ export function loadWrittenTool(stream: Stream, unloaded: (name: string) => bool
             name: 'nod_tool_search',
             arguments: { query: name },
           };
-          const kept = message.content.filter((part) => part.type !== 'text');
+          const kept = message.content.filter(
+            (part) => part.type !== 'text' || !onlyCalls.test(part.text),
+          );
           message.content = [...kept, toolCall];
           message.stopReason = 'toolUse';
           const at = { contentIndex: kept.length, partial: message };
