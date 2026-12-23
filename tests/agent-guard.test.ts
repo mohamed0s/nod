@@ -3187,6 +3187,7 @@ test('typing, keys and field clicks reach the step check only in work that asks 
             origin: new URL(url).origin,
             url,
             controls: controls[step?.selector ?? 'focused'],
+            navigates: step?.selector === '@more',
           }),
           act: async (_id, step) => {
             if (step.action !== 'open')
@@ -3200,7 +3201,9 @@ test('typing, keys and field clicks reach the step check only in work that asks 
     );
     assert.deepEqual(
       seen,
-      checkTyping ? ['fill @name', 'type @email', 'press a', 'click @field', 'click @option'] : [],
+      checkTyping
+        ? ['fill @name', 'type @email', 'press a', 'click @field', 'click @option']
+        : ['click @option'],
     );
     assert.deepEqual(
       acted,
@@ -3210,9 +3213,16 @@ test('typing, keys and field clicks reach the step check only in work that asks 
             'press a bound',
             'click @field bound',
             'click @option bound',
-            'click @more',
+            'click @more bound',
           ]
-        : ['fill @name', 'type @email', 'press a', 'click @field', 'click @option', 'click @more'],
+        : [
+            'fill @name',
+            'type @email',
+            'press a bound',
+            'click @field bound',
+            'click @option bound',
+            'click @more bound',
+          ],
     );
   }
 });
