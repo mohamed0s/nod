@@ -32,6 +32,7 @@ import type { AccountControls } from './components/account-menu';
 import { resolveBrowserRegion, setDateFormat } from './lib/date-format';
 import { useBrowserTimeZone } from './hooks/use-browser-time-zone';
 import { subscribeDesktopFocusMessage } from './lib/desktop';
+import './components/chat-list.css';
 
 const Chat = lazy(() => import('./pages/chat').then((m) => ({ default: m.Chat })));
 const BotChat = lazy(() => import('./pages/bot-chat').then((m) => ({ default: m.BotChat })));

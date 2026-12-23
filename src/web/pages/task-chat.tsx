@@ -7,6 +7,7 @@ import { streamsForChat, type ActiveStream } from '../lib/streams';
 import { Button, Notice } from '../ui/ui';
 import { Chat } from './chat';
 import { TaskCard } from './tasks';
+import '../components/chat-list.css';
 
 interface TaskChatProps {
   ownerId: string;
