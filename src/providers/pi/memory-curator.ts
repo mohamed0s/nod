@@ -11,6 +11,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { createPiModelRuntime } from './models.ts';
 import { failedBeforeAnswer } from './fallback.ts';
+import { backedUpPatience } from './request-wait.ts';
 import type { ModelAccess } from '../../ports/models.ts';
 import { lightestEffort, modelPricingSignature } from '../../shared/models.ts';
 import type { MemoryCurator } from '../../ports/memory-curator.ts';
@@ -105,7 +106,10 @@ export function createPiMemoryCurator(options: {
       );
     if (access)
       return {
-        ...(await createPiModelRuntime(access, { automatic })),
+        ...(await createPiModelRuntime(access, {
+          automatic,
+          ...(options.retry === false ? { patience: backedUpPatience } : {}),
+        })),
         effort: access.effort,
         subscription: access.method === 'subscription',
       };

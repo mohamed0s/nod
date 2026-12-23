@@ -1470,6 +1470,13 @@ export function createAgentRuntime(dependencies: {
             );
             void pendingReplies.catch(() => {});
           }
+          if (event.type === 'waiting' && !stopped) {
+            const wait = `${event.model} is at its request limit, trying again in ${event.seconds} ${event.seconds === 1 ? 'second' : 'seconds'}`;
+            pendingReplies = pendingReplies.then(() =>
+              context.emit('retry', wait, { execution }).catch(() => {}),
+            );
+            void pendingReplies.catch(() => {});
+          }
           if (event.type === 'fallback' && event.to !== fallbackNoted) {
             fallbackNoted = event.to;
             const note = `${event.from} failed, so this used ${event.to}.`;

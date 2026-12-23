@@ -37,6 +37,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createPiModelRuntime } from './models.ts';
 import { createTurnFallback, modelKey } from './fallback.ts';
+import { backedUpPatience } from './request-wait.ts';
 import { modelContext } from './context.ts';
 import { createContextOutput, toolOutputReference } from './context-output.ts';
 import { audioContext, audioEntries, audioMessage, readsNativeAudio } from './audio.ts';
@@ -535,6 +536,8 @@ export function createPiAgent(options: {
       const traces = options.traces;
       const runtimeOptions: Parameters<typeof createPiModelRuntime>[1] = {
         automatic: input.automatic,
+        waiting: (model, ms) =>
+          input.onEvent({ type: 'waiting', model, seconds: Math.ceil(ms / 1000) }),
         trace:
           traces &&
           ((call) =>
@@ -567,7 +570,11 @@ export function createPiAgent(options: {
           }),
       };
       const connection = access
-        ? await createPiModelRuntime(access, { ...runtimeOptions, readAudio: input.readAudio })
+        ? await createPiModelRuntime(access, {
+            ...runtimeOptions,
+            ...(backups.length ? { patience: backedUpPatience } : {}),
+            readAudio: input.readAudio,
+          })
         : undefined;
       const runtime = connection
         ? connection.runtime
@@ -701,7 +708,11 @@ export function createPiAgent(options: {
               backups,
               start,
               automatic: Boolean(input.automatic),
-              connect: (backup) => createPiModelRuntime(backup, runtimeOptions),
+              connect: (backup) =>
+                createPiModelRuntime(backup, {
+                  ...runtimeOptions,
+                  ...(backup === backups.at(-1) ? {} : { patience: backedUpPatience }),
+                }),
               shared,
               switched: (at) => turnModels.set(input.turnId, modelKey(chain[at]!)),
               retrying: () => {
