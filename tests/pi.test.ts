@@ -13152,7 +13152,12 @@ test('model HTTP failures keep their response status within each request and ret
   assert.ok(reports.every(({ status }) => status === 'failed'));
 });
 
-async function fallbackServer(t: TestContext, answer: (model: string) => number) {
+async function fallbackServer(
+  t: TestContext,
+  answer: (
+    model: string,
+  ) => number | { status: number; message: string; headers?: Record<string, string> },
+) {
   const { createServer } = await import('node:http');
   const requests: string[] = [];
   const server = createServer((request, response) => {
@@ -13161,10 +13166,17 @@ async function fallbackServer(t: TestContext, answer: (model: string) => number)
     request.on('end', () => {
       const { model } = JSON.parse(Buffer.concat(parts).toString()) as { model: string };
       requests.push(model);
-      const status = answer(model);
+      const answered = answer(model);
+      const {
+        status,
+        message,
+        headers = {},
+      } = typeof answered === 'number'
+        ? { status: answered, message: 'Synthetic failure.' }
+        : answered;
       if (status !== 200) {
-        response.writeHead(status, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: { message: 'Synthetic failure.' } }));
+        response.writeHead(status, { 'content-type': 'application/json', ...headers });
+        response.end(JSON.stringify({ error: { message } }));
         return;
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -13258,6 +13270,71 @@ test('a busy work model gets one retry, then the same request continues on a bac
   await helper.dispose();
   await main.dispose();
   assert.deepEqual(requests, ['fixture-backup']);
+});
+
+test('a request waits as long as the provider says at a rate limit, and holds the next ones too', async (t) => {
+  let limited = 0;
+  let refusal: { status: number; message: string; headers?: Record<string, string> } = {
+    status: 429,
+    message: "Model 'fixture' is at capacity. Please retry in 0.3 seconds.",
+  };
+  const { requests, access } = await fallbackServer(t, () => (limited-- > 0 ? refusal : 200));
+  const waits: string[] = [];
+  const open = async (id: string) => {
+    const { runtime, model } = await createPiModelRuntime(access(id), {
+      waiting: (name) => waits.push(name),
+    });
+    return (options?: { maxRetries?: number; signal?: AbortSignal }) =>
+      runtime
+        .streamSimple(
+          model,
+          { messages: [{ role: 'user', content: 'Synthetic question.', timestamp: Date.now() }] },
+          options,
+        )
+        .result();
+  };
+  const ask = await open('fixture-limited');
+
+  limited = 1;
+  const started = Date.now();
+  const first = ask();
+  while (!requests.length || !waits.length) await setTimeout(5);
+  const second = await ask();
+  assert.ok(Date.now() - started >= 300);
+  assert.equal((await first).stopReason, 'stop');
+  assert.equal(second.stopReason, 'stop');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(waits, ['fixture-limited', 'fixture-limited']);
+
+  limited = 1;
+  refusal = { status: 429, message: 'Too many requests.', headers: { 'retry-after-ms': '40' } };
+  requests.length = 0;
+  assert.equal((await ask()).stopReason, 'stop');
+  assert.equal(requests.length, 2);
+
+  for (const [id, message, options] of [
+    ['fixture-long', 'Rate limit reached. Please try again in 7m12s.', undefined],
+    ['fixture-day', 'Reached 1000 requests per day. Please retry in 1 seconds.', undefined],
+    ['fixture-unstated', 'Too many requests.', undefined],
+    ['fixture-quick', 'Rate limit reached. Please retry in 1 seconds.', { maxRetries: 0 }],
+  ] as const) {
+    limited = 1;
+    refusal = { status: 429, message };
+    requests.length = 0;
+    assert.equal((await (await open(id))(options)).stopReason, 'error', message);
+    assert.equal(requests.length, 1, message);
+  }
+
+  limited = 1;
+  refusal = { status: 429, message: 'Rate limit reached. Please retry in 30 seconds.' };
+  requests.length = 0;
+  waits.length = 0;
+  const stop = new AbortController();
+  const stopped = (await open('fixture-stopped'))({ signal: stop.signal });
+  while (!waits.length) await setTimeout(5);
+  stop.abort();
+  assert.equal((await stopped).stopReason, 'aborted');
+  assert.equal(requests.length, 1);
 });
 
 test('a turn fallback moves on after Pi gives up or at once on request errors, never after output, on a refusal, a Stop or the selected model overflowing, and sends a backup no primary credentials', async () => {
