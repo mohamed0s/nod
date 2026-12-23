@@ -579,7 +579,7 @@ export function createMemoryRecall(options: {
       (context.background && !context.taskContext)
     )
       return;
-    const view = await options.memory.view();
+    const view = await options.memory.view(context.bot?.id ?? null);
     const today = new Date().toISOString().slice(0, 10);
     const notes = view.notes.filter(
       (note) => (!note.expires || note.expires >= today) && !unsafe(note.text),

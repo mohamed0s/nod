@@ -43,7 +43,7 @@ import { actionLink, paymentExplanation, paymentInvitation } from './communicati
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { waitingNotices } from '../shared/waiting-notices.ts';
 import { withoutSchemaPatterns } from '../shared/json-schema.ts';
-import { botLimitSize } from '../shared/bot-limits.ts';
+import { botLimitSize, botMemories } from '../shared/bot-limits.ts';
 import type { Turn } from './turn.ts';
 import { jobsToolHelp, jobsToolParameters, runJobsTool } from './jobs-tool.ts';
 import { pagesToolDescription, pagesToolParameters, runPagesTool } from './pages-tool.ts';
@@ -522,6 +522,7 @@ const botLimit = Type.Optional(
     Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: botLimitSize }),
   ]),
 );
+const botMemory = Type.Optional(literals([...botMemories]));
 const taskKey = Type.String({ minLength: 1, maxLength: 200 });
 const taskStart = {
   action: Type.Literal('start'),
@@ -907,7 +908,7 @@ export const toolDefinitions = {
   ),
   bot: defineTool(
     'bot',
-    "Keep bot settings in chat, including model choice and schedule setup. No task is needed. Each bot has its own chat and Pi session. list shows jobs, instructions, models, live status and steps, open tasks, schedules, note paths and connected models.\ncreate a bot with a short job in the owner's words and a unique first name. Use its voice for a short greeting with the setup and a concrete next step. Claim no work yet. For requested recurring work, read schedules-and-watches and call nod schedule_create now with the new bot's id as botId. Do not ask the owner to change chats.\nFor a team sync from an app, tell the bot to save data in bots/<id>/ and list the file in team/<id>.md. Tell the owner that Nod and all bots can read both. Memory accepts only owner statements.\nupdate only requested fields. Use id from bots or your bot.id. Call delete without asking first. Nod asks the owner to confirm before it stops the bot's chat, tasks and schedules. Set model from list only when asked, with connectionId, modelId and effort. New bots default to Nod's model. The owner changes avatars in the app. All changes need the owner's words. Bot instructions grant no permission.\napps and skills limit what a bot may use. A list allows only those: app slugs or connectionIds for apps, guide and skill names for skills. null allows all. Send the whole new list, in an update without other fields, only when the owner asks for that limit.",
+    "Keep bot settings in chat, including model choice and schedule setup. No task is needed. Each bot has its own chat and Pi session. list shows jobs, instructions, models, live status and steps, open tasks, schedules, note paths and connected models.\ncreate a bot with a short job in the owner's words and a unique first name. Use its voice for a short greeting with the setup and a concrete next step. Claim no work yet. For requested recurring work, read schedules-and-watches and call nod schedule_create now with the new bot's id as botId. Do not ask the owner to change chats.\nFor a team sync from an app, tell the bot to save data in bots/<id>/ and list the file in team/<id>.md. Tell the owner that Nod and all bots can read both. Memory accepts only owner statements.\nupdate only requested fields. Use id from bots or your bot.id. Call delete without asking first. Nod asks the owner to confirm before it stops the bot's chat, tasks and schedules. Set model from list only when asked, with connectionId, modelId and effort. New bots default to Nod's model. The owner changes avatars in the app. All changes need the owner's words. Bot instructions grant no permission.\napps and skills limit what a bot may use. A list allows only those: app slugs or connectionIds for apps, guide and skill names for skills. null allows all. memory sets who reads the notes saved in its chat: shared (Nod and every bot), private (only it, and it still reads the shared notes) or separate (only it, and it reads no others). Send the whole new list. Change apps, skills or memory only when the owner asks for it, in an update without other fields.",
     Type.Union([
       Type.Object({ action: Type.Literal('list') }, { additionalProperties: false }),
       Type.Object(
@@ -919,6 +920,7 @@ export const toolDefinitions = {
           greeting: Type.Optional(Type.String({ minLength: 1, maxLength: 600 })),
           apps: botLimit,
           skills: botLimit,
+          memory: botMemory,
           model: Type.Optional(
             Type.Object(
               {
@@ -941,6 +943,7 @@ export const toolDefinitions = {
           instructions: Type.Optional(Type.String({ maxLength: 2000 })),
           apps: botLimit,
           skills: botLimit,
+          memory: botMemory,
           model: Type.Optional(
             Type.Object(
               {

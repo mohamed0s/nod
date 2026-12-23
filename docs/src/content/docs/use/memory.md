@@ -9,6 +9,8 @@ Nod remembers lasting facts and preferences about you, so you don't have to repe
 
 You can see everything Nod remembers, where it learned it, and change or forget it in **Settings → Memory**.
 
+Nod and your [bots](/use/bots/) share one memory. You can [keep one bot's notes private](/use/bots/#keep-a-bots-memory-private), so only that bot and you read them.
+
 ## What Nod remembers
 
 | Kind            | For example                                  |
@@ -83,7 +85,7 @@ Open **Settings → Memory**. The **Save memories from chats** and **Include sen
 
 Notes Nod isn't sure about are marked **Not sure**. Nod asks about them one at a time above the list: select **Yes, keep it**, **Edit**, **Forget** or **Later**. **Later** skips a note until you open Memory again. When Nod has archived notes, the **Archived** row at the bottom lists them.
 
-Open a note to see its status, when it was last updated and its source. Going back, on the page or in your browser, returns you to the same place in the list. **View message** opens a note’s source in the current chat. **Back to Memory** restores the selected note and search. A source from a reset conversation remains an excerpt instead of a link. Missing messages are marked unavailable.
+Open a note to see its status, when it was last updated and its source. A note of a bot with private memory also says **Only** and the bot's name, in the list and under **Read by**. Going back, on the page or in your browser, returns you to the same place in the list. **View message** opens a note’s source in the current chat. **Back to Memory** restores the selected note and search. A source from a reset conversation remains an excerpt instead of a link. Missing messages are marked unavailable.
 
 Note edits appear in the Settings save review. Save or discard them before selecting another memory item. Saving preserves any further edits you make while the request finishes.
 
@@ -104,7 +106,7 @@ You can also tell Nod in chat, for example "forget my old address" or "stop reme
 
 ## Check memory from Telegram or WhatsApp
 
-Send `/memory` (or `/context`) for a short summary written by your selected model. That model call counts toward usage. Telegram and the WhatsApp QR connection also receive the full export as a document. With the WhatsApp Cloud API, open Nod to get it.
+Send `/memory` (or `/context`) for a short summary written by your selected model. That model call counts toward usage. Telegram and the WhatsApp QR connection also receive the full export as a document. With the WhatsApp Cloud API, open Nod to get it. The summary and the export sent there leave out the notes of bots with private memory. **Download** in **Settings → Memory** includes them.
 
 ## Memory is context, not permission
 

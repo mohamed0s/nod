@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import { logFailure } from './failure-log.ts';
-import { learnableText, sensitiveTopics } from './memory-learning.ts';
+import { sharedText, sensitiveTopics } from './memory-learning.ts';
 import { unsafe } from './memory-tree.ts';
 
 type ScheduleIdea = { title: string; when: string; app?: string; sensitive?: true };
@@ -101,7 +101,7 @@ export function createScheduleIdeas(options: {
     const memory = await options.memory();
     if (!memory.enabled || (await options.limitReached())) return;
     const { rows } = await pool.query<{ text: string; at: string }>(
-      `${learnableText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
+      `${sharedText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
       [ownerId],
     );
     const newest = rows[0]?.at;

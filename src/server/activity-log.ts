@@ -4,6 +4,7 @@ import type { TrustEntry, TrustSource, TrustStep } from '../shared/trust.ts';
 import { actionText, becauseText } from '../shared/trust.ts';
 import type { VaultActivityEntry } from '../shared/contracts.ts';
 import { vaultActivityTitle, vaultReasons } from '../shared/vault-activity.ts';
+import type { Reader } from './bot-memory.ts';
 import { activityRange, type ActivityRange } from './ledger.ts';
 
 const sources: Record<TrustSource, string> = {
@@ -51,6 +52,7 @@ interface Sources {
   within(
     range: ActivityRange,
     limit: number,
+    reader?: Reader,
   ): Promise<Span & { entries: TrustEntry[]; complete: boolean }>;
   chunk(
     span: Span,
@@ -61,6 +63,7 @@ interface Sources {
     start: Date | string | null,
     end: Date | string | null,
     limit: number | null,
+    reader?: Reader,
   ): Promise<{ entries: VaultActivityEntry[]; complete: boolean }>;
   vaultPage(
     start: Date | string | null,
@@ -125,12 +128,12 @@ const cell = (value: string | number | undefined) => {
 const line = (row: Array<string | number | undefined>) => `${row.map(cell).join(',')}\r\n`;
 
 export function createActivityLog(log: Sources) {
-  async function read(input: unknown, limit: number) {
+  async function read(input: unknown, limit: number, reader?: Reader) {
     const range = activityRange.parse(input ?? {});
-    const requests = await log.within(range, limit);
+    const requests = await log.within(range, limit, reader);
     const vault = range.session
       ? { entries: [], complete: true }
-      : await log.vault(requests.start, requests.end, limit);
+      : await log.vault(requests.start, requests.end, limit, reader);
     const merged = [
       ...requests.entries.map(fromRequest),
       ...vault.entries.map((entry) => fromVault(entry, requests.locale)),

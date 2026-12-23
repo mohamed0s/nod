@@ -27,8 +27,18 @@ export function limitedLibrary(
 }
 
 export function limitsNote({ limits }: Pick<RuntimeContext, 'limits'>) {
-  const limited = [limits?.apps && 'connected apps', limits?.skills && 'skills'].filter(Boolean);
-  return limited.length
-    ? `The owner limited which ${limited.join(' and ')} this bot may use. The lists you see hold only those, and Nod refuses the others. When the work needs another one, name it and say that the owner can allow it in this bot's settings. Never work around the limit.\n`
-    : '';
+  if (!limits) return '';
+  const limited = [limits.apps && 'connected apps', limits.skills && 'skills'].filter(Boolean);
+  return [
+    limited.length &&
+      `The owner limited which ${limited.join(' and ')} this bot may use. The lists you see hold only those, and Nod refuses the others. When the work needs another one, name it and say that the owner can allow it in this bot's settings. Never work around the limit.`,
+    limits.memory &&
+      `The owner made your memory private. Only you and the owner can read the notes saved in this chat, and only you find this chat in history_search. Nod and the other bots can still read files and team/, so keep what those notes and this chat say out of them unless the owner asks you to share it. In your team note, keep Asked and Found general.${limits.memory === 'separate' ? " Your memory is also separate: you don't read Nod's or other bots' notes and chats." : ''}`,
+    limits.closed?.length &&
+      limits.memory !== 'separate' &&
+      `${limits.closed.map((name) => JSON.stringify(name)).join(', ')} ${limits.closed.length === 1 ? 'keeps its' : 'keep their'} memory private, so you can't read those notes or chats. Say so when the owner asks about them.`,
+  ]
+    .filter(Boolean)
+    .map((line) => `${line}\n`)
+    .join('');
 }

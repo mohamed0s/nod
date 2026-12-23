@@ -301,7 +301,7 @@ export async function loadConversationLanguage(
 export function createCommunication(options: {
   pool: Pool;
   ownerId: string;
-  preferences?: () => Promise<string[]>;
+  preferences?: (turnId?: string) => Promise<string[]>;
   review: ModelReview;
 }) {
   function privateLinks(value: unknown): unknown {
@@ -314,7 +314,7 @@ export function createCommunication(options: {
   }
 
   async function languageContext(threadId: string | null, turnId?: string) {
-    const rememberedPreferences = ((await options.preferences?.()) ?? []).map(languageText);
+    const rememberedPreferences = ((await options.preferences?.(turnId)) ?? []).map(languageText);
     if (!threadId)
       return { userMessages: [] as Array<{ at: string; text: string }>, rememberedPreferences };
     const chat = await taskChat(options.pool, options.ownerId, turnId);

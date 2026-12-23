@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
+import { readableChatSql } from './bot-memory.ts';
 import { taskStatus } from './tasks.ts';
 
+const readable = `(t.main_message_id IS NOT NULL OR ${readableChatSql('t', null)})`;
 const taskStatusSelect = `COALESCE((SELECT r.status FROM turns r WHERE r.owner_id=t.owner_id AND r.session_id=t.session_id AND r.status='running'),u.status) AS turn_status,
   EXISTS(SELECT 1 FROM turns n WHERE n.owner_id=u.owner_id AND n.thread_id=u.thread_id
     AND n.session_id=u.session_id AND n.parent_turn_id=u.id) AS answered`;
@@ -25,7 +27,7 @@ export function createTaskObservations(
               AND n.session_id=u.session_id AND n.parent_turn_id=u.id)
           ) ORDER BY t.id) AS state
           FROM tasks t LEFT JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
-          WHERE t.owner_id=$1`,
+          WHERE t.owner_id=$1 AND ${readable}`,
           [ownerId],
         )
       ).rows[0];
@@ -65,7 +67,7 @@ export function createTaskObservations(
           ${taskStatusSelect},
           (extract(epoch FROM t.updated_at)*1000000)::bigint AS position
           FROM tasks t LEFT JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
-          WHERE t.owner_id=$1 AND
+          WHERE t.owner_id=$1 AND ${readable} AND
       CASE WHEN $2::uuid[] IS NOT NULL THEN t.id=ANY($2) ELSE t.updated_at<=$3::timestamptz AND ($4::timestamptz IS NULL OR t.updated_at>=$4::timestamptz)
         AND ($5::bigint IS NULL OR ((extract(epoch FROM t.updated_at)*1000000)::bigint,t.id)<($5::bigint,$6::uuid)) END
       ORDER BY t.updated_at DESC,t.id DESC LIMIT 21`,

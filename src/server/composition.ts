@@ -244,6 +244,7 @@ import {
   stopThread,
   stopThreadWorkers,
   sweepTurns,
+  turnChat,
   turnStreamedReply,
   turnWorkspaceDir,
   withTurnLock,
@@ -259,6 +260,7 @@ import { chatWaiting } from './jobs-shared.ts';
 import { createPages } from './pages.ts';
 import { botAction, botChange, botCreate, botDelete, createBots } from './bots.ts';
 import { createBotLimits } from './bot-limits.ts';
+import { privateBots, readableBy } from './bot-memory.ts';
 import { createActivity, createActivityLine } from './activity.ts';
 import {
   checkedKeyStore,
@@ -1232,6 +1234,7 @@ async function initializeApplication(
     ownerId,
     store: memoryStore,
     analytics: captureAnalytics,
+    privacy: (client = pool) => privateBots(client, ownerId),
   });
   const onboardingProfile = createOnboardingProfile({
     memory,
@@ -1297,8 +1300,8 @@ async function initializeApplication(
     pool,
     ownerId,
     review,
-    preferences: async () =>
-      (await memory.load()).entries
+    preferences: async (turnId) =>
+      (await memory.visible(await turnChat(turnId))).entries
         .filter(
           (entry) =>
             entry.area === 'preferences' &&
@@ -3152,6 +3155,7 @@ async function initializeApplication(
             const team = {
               bots: await (async () => {
                 const [owned, live] = await Promise.all([bots.work(), activity.current()]);
+                const readable = readableBy(await memory.privacy(), turn.chat ?? null);
                 return (await bots.list()).map(
                   ({ avatar: _avatar, latestReply: _latest, lastMessage: _last, ...bot }) => {
                     const now = live.find((item) => item.botId === bot.id && !item.background);
@@ -3160,6 +3164,7 @@ async function initializeApplication(
                       now: now?.step ?? now?.title ?? null,
                       note: `team/${bot.id}.md`,
                       ...owned(bot.id),
+                      ...(readable({ bot: bot.id }) ? {} : { question: null, now: null }),
                     };
                   },
                 );
@@ -3923,7 +3928,7 @@ async function initializeApplication(
             };
           };
         }
-        const view = await personal.memoryView();
+        const view = await personal.memoryView(null);
         const markdown = Buffer.from(memoryMarkdown(view, now));
         const name = memoryFileName(now);
         return async (client, threadId) => {

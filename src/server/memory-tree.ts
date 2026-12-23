@@ -144,6 +144,7 @@ export interface Tree {
   archive: Archived[];
   skills: Skill[];
   skillArchive: ArchivedSkill[];
+  hidden?: Entry[];
 }
 
 export const emptyTree = (): Tree => ({
@@ -198,7 +199,11 @@ export const statusOf = (entry: Entry) =>
       : 'tentative';
 
 export function freeSlug(tree: Tree, target: Area, base: string) {
-  const taken = new Set(tree.entries.filter((entry) => entry.area === target).map((e) => e.slug));
+  const taken = new Set(
+    [...tree.entries, ...(tree.hidden ?? [])]
+      .filter((entry) => entry.area === target)
+      .map((e) => e.slug),
+  );
   let value = base;
   for (let n = 2; taken.has(value); n++)
     value = `${base.slice(0, 47 - String(n).length).replace(/-+$/, '')}-${n}`;
@@ -302,7 +307,7 @@ function write(tree: Tree, archive: Archived[], skillArchive: ArchivedSkill[]) {
         reflected: tree.reflected,
         generation: tree.generation,
         retries: tree.retries,
-        entries: tree.entries.toSorted(
+        entries: [...tree.entries, ...(tree.hidden ?? [])].toSorted(
           (a, b) => areas.indexOf(a.area) - areas.indexOf(b.area) || bySlug(a, b),
         ),
         archive,
@@ -428,6 +433,7 @@ export function view(
   tree: Tree,
   source: (id: string) => MemorySource,
   task: (turn: string | undefined) => string | null = () => null,
+  onlyFor: (entry: Entry) => string | undefined = () => undefined,
 ): Omit<MemoryView, 'addedSkills'> {
   const sources = (entry: Entry) =>
     entry.sources.map((id) => {
@@ -436,6 +442,10 @@ export function view(
         ? { ...found, quote: entry.quote }
         : found;
     });
+  const reader = (entry: Entry) => {
+    const name = onlyFor(entry);
+    return name ? { onlyFor: name } : {};
+  };
   return {
     saving: tree.enabled,
     sensitive: tree.sensitive,
@@ -453,6 +463,7 @@ export function view(
         sources: sources(entry),
         ...(entry.fact ? { fact: entry.fact } : {}),
         ...(entry.bot ? { bot: entry.bot } : {}),
+        ...reader(entry),
       })),
     archive: tree.archive.toReversed().map((entry) => ({
       path: pathOf(entry),
@@ -463,6 +474,7 @@ export function view(
       archived: entry.archived,
       sources: sources(entry),
       ...(entry.fact ? { fact: entry.fact } : {}),
+      ...reader(entry),
     })),
     skills: tree.skills
       .toSorted((a, b) => b.updated.localeCompare(a.updated) || a.name.localeCompare(b.name))

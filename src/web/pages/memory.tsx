@@ -525,6 +525,7 @@ function NoteDetail({
           <Fact label="Note">
             <p className="memory-text">{note.text}</p>
           </Fact>
+          {note.onlyFor && <Fact label="Read by">Only {note.onlyFor} and you</Fact>}
           <Fact label="Status">
             <div className="memory-fact-status">
               {stageLabel[note.status]}
@@ -644,6 +645,7 @@ function ArchivedDetail({
           <Fact label="Note">
             <p className="memory-text">{item.text}</p>
           </Fact>
+          {item.onlyFor && <Fact label="Read by">Only {item.onlyFor} and you</Fact>}
           <Fact label="Reason">{reasons[item.reason]}</Fact>
         </MemoryDetails>
       )}
@@ -1934,6 +1936,7 @@ export function Memory({
     >
       <span className="memory-row-text">{item.text}</span>
       <span className="memory-row-meta">
+        {item.onlyFor && `Only ${item.onlyFor} · `}
         {item.status === 'tentative' ? (
           <span className="memory-unsure">{stageLabel.tentative}</span>
         ) : item.expires ? (
@@ -2041,7 +2044,8 @@ export function Memory({
       startEditing={editing === note.path}
       onDirtyChange={detailDirty}
       history={(view?.archive ?? []).filter(
-        (item) => item.path === note.path || item.by === note.path,
+        (item) =>
+          (item.path === note.path || item.by === note.path) && item.onlyFor === note.onlyFor,
       )}
       onBack={back}
       onChange={async (body) => {

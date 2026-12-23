@@ -28,7 +28,8 @@ export function RemoveBotDialog({ bot, onClose }: { bot: Bot; onClose(): void })
       <DialogContent className="delete-plan-dialog">
         <DialogTitle>Remove {bot.name}?</DialogTitle>
         <DialogDescription>
-          Stops its chat and work, and deletes its schedules. Its files and the notes it saved stay.
+          Stops its chat and work, and deletes its schedules. Its files and the notes it saved stay
+          {bot.memory && bot.memory !== 'shared' ? ', and only you can read those notes' : ''}.
         </DialogDescription>
         {error && <Notice kind="error">{error}</Notice>}
         <div className="delete-plan-actions">

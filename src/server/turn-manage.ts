@@ -317,7 +317,9 @@ export function createTurnManage(options: {
       return untrustedBlock(
         'usage',
         JSON.stringify(
-          Object.keys(args).length ? await activityLog.read(args, 200) : await ledger.read(),
+          Object.keys(args).length
+            ? await activityLog.read(args, 200, turn.chat ?? null)
+            : await ledger.read(turn.chat ?? null),
         ),
       );
     const source = { ...provenance, turnId: turn.turnId };

@@ -12,6 +12,7 @@ import type { TrustCheck } from '../shared/trust.ts';
 import { becauseOf, type TrustBasis } from './trust-basis.ts';
 import type { TurnRef } from './thread.ts';
 import { turnOrigin } from './approvals.ts';
+import { readableChatSql, type Reader } from './bot-memory.ts';
 import { turnChainSql } from './turn-chain.ts';
 import { credentialOrigin, VaultError } from './vault.ts';
 import { shorten } from '../shared/text.ts';
@@ -231,13 +232,19 @@ export async function createVaultAccess(
     start: Date | string | null,
     end: Date | string | null,
     limit: number | null,
+    reader?: Reader,
   ) {
     const { rows } = await pool.query<Omit<Row, 'cursor'>>(
       `SELECT id,at,action,origin,item_id,item_kind,amount_minor,currency,task,reason,basis,
        EXISTS(SELECT 1 FROM messages m WHERE a.basis->>'kind' IN ('message','schedule')
          AND m.owner_id=$1 AND m.id=(a.basis->>'messageId')::uuid) AS said
        FROM vault_activity a
-       WHERE owner_id=$1 AND ($2::timestamptz IS NULL OR at>=$2) AND ($3::timestamptz IS NULL OR at<$3)
+       WHERE owner_id=$1 AND ($2::timestamptz IS NULL OR at>=$2) AND ($3::timestamptz IS NULL OR at<$3)${
+         reader === undefined
+           ? ''
+           : ` AND NOT EXISTS (SELECT 1 FROM messages pm WHERE a.basis->>'kind' IN ('message','schedule')
+             AND pm.owner_id=$1 AND pm.id=(a.basis->>'messageId')::uuid AND NOT ${readableChatSql('pm', reader)})`
+       }
        ORDER BY at DESC,id DESC LIMIT $4`,
       [ownerId, start, end, limit === null ? null : limit + 1],
     );

@@ -8,9 +8,13 @@ export const guideTools = (
   name: string,
 ): readonly string[] => [...(library.tools?.(name) ?? []), ...(ownTools[name] ?? [])];
 
+export const botMemories = ['shared', 'private', 'separate'] as const;
+export type BotMemory = (typeof botMemories)[number];
+
 export interface BotLimits {
   apps?: string[] | null;
   skills?: string[] | null;
+  memory?: BotMemory;
 }
 
 export interface BotChoices {

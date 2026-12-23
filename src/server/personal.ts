@@ -193,12 +193,13 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       if (!provenance.sourceMessageId || !provenance.ownerRooted)
         throw new Error('Only a request from the owner can forget a note.');
       const { path } = forgetInput.parse(args);
-      const note = await memory.note(path, await turnChat(provenance.turnId));
+      const chat = await turnChat(provenance.turnId);
+      const note = await memory.note(path, chat);
       if (note === undefined)
         throw new Error(
-          (await memory.note(path)) === undefined
-            ? 'This note is no longer in memory.'
-            : 'This note was saved in another chat. You can forget only your own notes.',
+          (await memory.sees(path, chat))
+            ? 'This note was saved in another chat. You can forget only your own notes.'
+            : 'This note is no longer in memory.',
         );
       return { path, note };
     }
@@ -332,11 +333,11 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       );
     if (action === 'memory_find') {
       if (!memory) throw new Error('Memory is unavailable.');
-      return memory.find(args);
+      return memory.find(args, await turnChat(provenance?.turnId, options?.client ?? pool));
     }
     if (action === 'memory_read') {
       if (!memory) throw new Error('Memory is unavailable.');
-      return memory.read(args);
+      return memory.read(args, await turnChat(provenance?.turnId, options?.client ?? pool));
     }
     if (action === 'memory_control') {
       if (!memory) throw new Error('Memory is unavailable.');
@@ -409,9 +410,9 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     }>;
   }
 
-  async function memoryView(): Promise<MemoryView> {
+  async function memoryView(reader?: string | null): Promise<MemoryView> {
     if (!memory) throw Object.assign(new Error('Memory is unavailable.'), { statusCode: 404 });
-    return { ...(await memory.view()), addedSkills: (await addedSkills?.list()) ?? [] };
+    return { ...(await memory.view(reader)), addedSkills: (await addedSkills?.list()) ?? [] };
   }
 
   function registerRoutes(app: FastifyInstance) {
@@ -428,7 +429,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       const { area, slug } = params as { area: string; slug: string };
       return `${area}/${slug}`;
     };
-    app.get('/api/memory', memoryView);
+    app.get('/api/memory', () => memoryView());
     app.get('/api/memory/export', async (_request, reply) => {
       const now = new Date();
       return reply

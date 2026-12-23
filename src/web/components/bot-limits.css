@@ -58,6 +58,38 @@
 .bot-limit-choice.is-nested {
   padding-left: 28px;
 }
+.bot-memory-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.bot-memory-choice {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+.bot-memory-choice input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+.bot-memory-choice > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bot-memory-choice strong {
+  font-weight: 500;
+}
+.bot-memory-choice small {
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+}
 .bot-limit-every {
   align-self: flex-start;
   margin-top: 8px;

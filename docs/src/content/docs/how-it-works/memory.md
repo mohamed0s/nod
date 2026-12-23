@@ -15,6 +15,15 @@ Memory is one JSON document, `memory/MEMORY.md`, in Nod's private object store i
 
 With [bots](/use/bots/), there is still one memory. A note saved from a bot's chat carries that bot's ID as `bot`. Every chat reads every note, and the index marks the notes bots saved. A chat changes only notes saved in it: the write step in [`src/server/memory.ts`](https://github.com/n8n-io/nod/blob/main/src/server/memory.ts) puts back any other chat's note a change touched and stamps new notes with the chat. Hourly learning works from your own messages in every chat, so it can update or archive any chat's note to keep facts consistent, and it stamps each new note with the chat of the message it came from. Removing a bot keeps its notes in memory; you can remove them in **Settings > Memory** or ask Nod or another bot to forget them. The owner can change any note in Settings.
 
+The owner can close a bot's notes with its [memory setting](/use/bots/#keep-a-bots-memory-private), stored in `bots.memory_mode` as `shared`, `private` or `separate`. Notes keep only the bot's ID, so who may read one is worked out from that setting each time memory is read, in [`src/server/bot-memory.ts`](https://github.com/n8n-io/nod/blob/main/src/server/bot-memory.ts). Changing the setting moves or copies no note. The reader is the bot of the turn, or Nod, and the same rule covers:
+
+- the index in the prompt, `memory_find`, `memory_read` and recall;
+- `history_search`, also with `chats: all` and `around`, and `usage_get`, by the chat of each message or turn;
+- what the memory model sees when it saves a note, and the language preferences used for approval questions;
+- `/memory` from a chat app, [schedule ideas](/use/schedules/#ideas-from-your-messages), a [new bot's first ideas](/use/bots/#add-a-bot) and the open tasks Nod checks in the background, which all read as Nod.
+
+A change made from a chat works on the notes that chat can read. The others are set aside and put back unchanged, and a new note whose address is taken by a hidden one gets a number at the end. Hourly learning runs apart for each private bot: one model call for its messages and its notes, and one for everyone else's. If the setting changes during that call, the batch is left for the next hour. A removed bot keeps its setting, so its private notes stay readable only by the owner.
+
 Each entry has an address, `area/slug`, a text of up to 4,000 characters and an optional one-line abstract. Notes keep their line breaks in memory, in the note card and in the index; summaries such as the note list and the Markdown export show them on one line. Notes the memory model writes, and their support quotes, may keep the owner's line breaks too. There are five areas:
 
 | Area          | Holds                               |
@@ -50,7 +59,7 @@ flowchart TD
 
 ### Earlier conversation
 
-Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads the messages of the active thread, the owner's and Nod's, in the chat the turn belongs to: **Main**, one of Nod's task chats, or a bot's chat. In a [bot's](/use/bots/) chat it reads that bot's messages, its tasks included. With `chats: all` it reads every chat. Each message names its chat: `Nod` for **Main**, the bot's name, or the task's title. Reading `around` a message from another chat returns that chat's messages, named the same way. Memory recall searches only the current chat.
+Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads the messages of the active thread, the owner's and Nod's, in the chat the turn belongs to: **Main**, one of Nod's task chats, or a bot's chat. In a [bot's](/use/bots/) chat it reads that bot's messages, its tasks included. With `chats: all` it reads every chat the reader may read. Each message names its chat: `Nod` for **Main**, the bot's name, or the task's title. Reading `around` a message from another chat returns that chat's messages, named the same way. Memory recall searches only the current chat.
 
 - A query matches any of its words, in any word form ("properties" finds "property"), and the best matches come first, each with its date and the message before and after it.
 - `from` and `to` set the start and end of a search. Use calendar dates in the owner's time zone or ISO timestamps with a UTC offset. Both limits are inclusive. Without a query, Nod lists the messages in that period.
@@ -163,7 +172,7 @@ Completed events and other structured facts do not expire only because they were
 
 Reflection reads owner messages written since the last batch, 40 at a time, until it has caught up. It skips assistant text, tool results, attachments, messages over 4,000 characters, messages under 10 minutes old, messages with secrets, messages of a [withdrawn turn](/how-it-works/threads-and-turns/#stop-and-failures), and task-card titles the owner tapped, which are Nod's wording. [Schedule ideas](/use/schedules/#ideas-from-your-messages) and a [new bot's first ideas](/use/bots/#add-a-bot) read their messages through the same filter.
 
-- A small model from the selected connection proposes operations: add an entry, or archive an inferred one that a newer message replaces or says is wrong. An add that would overflow the file is skipped.
+- A small model from the selected connection, asked once for shared notes and once for each bot with private memory in the batch, proposes operations: add an entry, or archive an inferred one that a newer message replaces or says is wrong. An add that would overflow the file is skipped.
 - It records what the owner says about their life, including what a request reveals: people, places, possessions, events, plans, numbers, interests and preferences, one fact per entry. Each message comes with the time it was sent, so an entry about an event starts with its date, with words like "yesterday" resolved.
 - Each operation cites messages and a verbatim quote. Unlike an explicit save, an operation whose quote isn't in a cited message is dropped, and only cited messages that contain the quote count as evidence.
 - An add with the same text as an inferred entry adds evidence to it. Reflection never changes a stated entry.

@@ -188,7 +188,9 @@ export async function extendBots(pool: Pool, ownerId: string) {
       "SELECT 1 FROM pg_attribute WHERE attrelid='bots'::regclass AND attname='app_limit' AND NOT attisdropped",
     );
     await client.query(`ALTER TABLE bots ADD COLUMN IF NOT EXISTS app_limit text[],
-      ADD COLUMN IF NOT EXISTS skill_limit text[]`);
+      ADD COLUMN IF NOT EXISTS skill_limit text[],
+      ADD COLUMN IF NOT EXISTS memory_mode text NOT NULL DEFAULT 'shared'
+        CHECK (memory_mode IN ('shared','private','separate'))`);
     if (known.rowCount || !(await present(client, 'agents'))) return;
     const list = (name: string) =>
       `NULLIF(ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(a)->'${name}','[]'))),'{}')`;

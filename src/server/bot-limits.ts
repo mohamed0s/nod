@@ -7,12 +7,15 @@ import type { ConnectedApp } from '../ports/integrations.ts';
 import {
   basicGuides,
   botLimitSize,
+  botMemories,
   guideTools,
   type BotChoices,
   type BotLimits,
+  type BotMemory,
 } from '../shared/bot-limits.ts';
 import { skillTitle } from '../shared/memory.ts';
 import type { ApprovalPresentation } from './approvals.ts';
+import { privateBots, readableBy } from './bot-memory.ts';
 import { isChromeAction } from './chrome-browser.ts';
 import { plainMarkdown } from './communication.ts';
 import { isComputerAction } from './computer-use.ts';
@@ -32,11 +35,26 @@ type Connections = [
   connectionId?: string,
 ];
 
-export const botLimitInput = z
+const listed = z
   .array(z.string().trim().min(1).max(200))
   .max(botLimitSize)
   .transform((values) => [...new Set(values)])
-  .nullable();
+  .nullable()
+  .optional();
+export const botLimitFields = {
+  apps: listed,
+  skills: listed,
+  memory: z.enum(botMemories).optional(),
+};
+export const botLimitColumns =
+  'b.app_limit AS apps,b.skill_limit AS skills,b.memory_mode AS memory';
+type Saved = { name: string; apps: string[] | null; skills: string[] | null; memory: BotMemory };
+
+const memoryNames: Record<BotMemory, string> = {
+  shared: 'shared with Nod and every bot',
+  private: 'only this bot reads its notes, and it still reads the shared ones',
+  separate: 'only this bot reads its notes, and it reads no others',
+};
 
 export async function saveBotLimits(
   client: Pick<PoolClient, 'query'>,
@@ -44,10 +62,11 @@ export async function saveBotLimits(
   id: string,
   change: BotLimits,
 ) {
-  if (change.apps === undefined && change.skills === undefined) return;
+  if ([change.apps, change.skills, change.memory].every((value) => value === undefined)) return;
   await client.query(
     `UPDATE bots SET app_limit=CASE WHEN $3 THEN $4::text[] ELSE app_limit END,
-       skill_limit=CASE WHEN $5 THEN $6::text[] ELSE skill_limit END,updated_at=now()
+       skill_limit=CASE WHEN $5 THEN $6::text[] ELSE skill_limit END,
+       memory_mode=COALESCE($7,memory_mode),updated_at=now()
      WHERE id=$1 AND owner_id=$2`,
     [
       id,
@@ -56,6 +75,7 @@ export async function saveBotLimits(
       change.apps ?? null,
       change.skills !== undefined,
       change.skills ?? null,
+      change.memory ?? null,
     ],
   );
 }
@@ -85,9 +105,8 @@ export function createBotLimits(options: {
 
   async function scope(turnId: string) {
     return (
-      await pool.query<{ name: string; apps: string[] | null; skills: string[] | null }>(
-        `SELECT b.name,b.app_limit AS apps,b.skill_limit AS skills
-         FROM bots b JOIN turns cur ON cur.id=$1 AND cur.owner_id=b.owner_id ${workOriginSql('cur')}
+      await pool.query<Saved>(
+        `SELECT b.name,${botLimitColumns} FROM bots b JOIN turns cur ON cur.id=$1 AND cur.owner_id=b.owner_id ${workOriginSql('cur')}
          WHERE b.owner_id=$2 AND (b.app_limit IS NOT NULL OR b.skill_limit IS NOT NULL)
            AND (b.id=cur.bot_id OR (cur.bot_id IS NULL AND b.archived_at IS NULL
              AND b.id::text=to_jsonb(work_schedule)->>'guide_bot_id'))`,
@@ -163,22 +182,22 @@ export function createBotLimits(options: {
 
   async function currentOf(id: string) {
     return (
-      await pool.query<{ name: string; apps: string[] | null; skills: string[] | null }>(
-        'SELECT name,app_limit AS apps,skill_limit AS skills FROM bots WHERE id=$1 AND owner_id=$2',
+      await pool.query<Saved>(
+        `SELECT b.name,${botLimitColumns} FROM bots b WHERE b.id=$1 AND b.owner_id=$2`,
         [id, ownerId],
       )
     ).rows[0];
   }
 
   async function review(
-    { id, apps, skills, ...rest }: BotLimits & { id?: string } & Record<string, unknown>,
+    { id, apps, skills, memory, ...rest }: BotLimits & { id?: string } & Record<string, unknown>,
     create = false,
   ): Promise<{ check: Record<string, unknown>; presentation?: ApprovalPresentation } | undefined> {
-    if (apps === undefined && skills === undefined) return undefined;
+    if ([apps, skills, memory].every((value) => value === undefined)) return undefined;
     if (!create && Object.values(rest).some((value) => value !== undefined))
       throw Object.assign(
         new Error(
-          'Change what a bot may use in an update of its own, so the owner sees exactly that change.',
+          'Change apps, skills or memory in an update of their own, so the owner sees exactly that change.',
         ),
         { statusCode: 400, notRun: true },
       );
@@ -206,13 +225,22 @@ export function createBotLimits(options: {
               now: skillNames(current?.skills ?? null),
             },
           ]),
+      ...(memory === undefined
+        ? []
+        : [
+            {
+              label: 'Memory',
+              after: memoryNames[memory],
+              now: memoryNames[current?.memory ?? 'shared'],
+            },
+          ]),
     ];
     return {
       check: {
         limits: Object.fromEntries(
           lines.map(({ label, after, now }) => [
             label.toLowerCase(),
-            create ? { mayUse: after } : { mayUse: after, mayUseNow: now },
+            create ? { set: after } : { set: after, now },
           ]),
         ),
       },
@@ -221,7 +249,7 @@ export function createBotLimits(options: {
         : {
             presentation: {
               question: [
-                `Change what **${plainMarkdown(current?.name ?? 'this bot')}** may use?`,
+                `Change these settings of **${plainMarkdown(current?.name ?? 'this bot')}**?`,
                 ...lines.map(
                   ({ label, after, now }) =>
                     `${label}: ${plainMarkdown(after)}. Now: ${plainMarkdown(now)}.`,
@@ -374,12 +402,23 @@ export function createBotLimits(options: {
   }
 
   async function narrow(context: RuntimeContext): Promise<RuntimeContext> {
-    const bot = await scope(context.turnId);
-    if (!bot) return context;
-    const { apps, skills } = bot;
+    const [bot, privacy] = await Promise.all([scope(context.turnId), privateBots(pool, ownerId)]);
+    const reader = context.bot?.id ?? null;
+    const memory = reader ? privacy.get(reader)?.mode : undefined;
+    const readable = readableBy(privacy, reader);
+    const closed = [...privacy].flatMap(([id, { name, removed }]) =>
+      removed || readable({ bot: id }) ? [] : [name],
+    );
+    const { apps, skills } = bot ?? {};
+    if (!apps && !skills && !memory && !closed.length) return context;
     return {
       ...context,
-      limits: { ...(apps ? { apps } : {}), ...(skills ? { skills } : {}) },
+      limits: {
+        ...(apps ? { apps } : {}),
+        ...(skills ? { skills } : {}),
+        ...(memory ? { memory } : {}),
+        ...(closed.length ? { closed } : {}),
+      },
       ...(apps && context.connectedApps
         ? { connectedApps: context.connectedApps.filter((app) => permits(apps, app)) }
         : {}),

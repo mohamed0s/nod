@@ -15,7 +15,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<string>;
 type Act = (call: Call, options: AgentSessionOptions) => Promise<string | void>;
 
 test(
-  'what an owner limits for a bot holds on the server',
+  'what an owner limits or keeps private for a bot holds on the server',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 240_000 },
   async (t) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
@@ -39,6 +39,7 @@ test(
     const { createApplication } = await import('../src/server/composition.ts');
     const { pool } = await import('../src/server/db.ts');
     const { dataRoot, port, ownerId } = await import('../src/server/config.ts');
+    const { createMemoryLearning } = await import('../src/server/memory-learning.ts');
 
     const acts = new Map<string, Act>();
     const seen = new Map<string, { data: any; owner: string; tools: string[]; text: string }>();
@@ -46,6 +47,8 @@ test(
     const checks: Array<Record<string, any>> = [];
     const executed: Array<{ action: string; accountId?: string }> = [];
     let mailReads = 0;
+    const curated: Array<{ task: string; input: string }> = [];
+    let learn: (task: string, input: any) => unknown = () => ({ themes: [] });
     const tool = (description: string) => ({
       description,
       parameters: { type: 'object', properties: {} },
@@ -124,7 +127,10 @@ test(
           id: 'fixture',
           configured: true,
           curate: async ({ task, input }) => {
-            if (task !== 'review') return {};
+            if (task !== 'review') {
+              curated.push({ task, input: JSON.stringify(input) });
+              return learn(task, input);
+            }
             if ('purpose' in input)
               return { text: 'Synthetic question?', question: 'Go on?', action: 'Go on' };
             if ('reply' in input)
@@ -400,13 +406,13 @@ test(
           assert.match(question.text, /\*\*Scout\*\*/);
           assert.match(question.text, /Apps: all connected apps\. Now: Google Calendar\./);
           assert.deepEqual(checks.at(-1)!.action.arguments.limits, {
-            apps: { mayUse: 'all connected apps', mayUseNow: 'Google Calendar' },
+            apps: { set: 'all connected apps', now: 'Google Calendar' },
           });
           await say(scout, 'No', undefined, { replyToMessageId: question.id });
           assert.deepEqual((await limitOf(scout)).apps, ['googlecalendar']);
           assert.match(
             (await heard(scout, 'bot', { ...widen, job: 'Read mail' }, { covers: true })).result,
-            /in an update of its own/,
+            /in an update of their own/,
           );
           assert.match(
             (await heard(scout, 'bot', { ...widen, apps: ['nonsense'] }, { covers: true })).result,
@@ -474,6 +480,194 @@ test(
             ['googlecalendar', 1],
           ],
         );
+      });
+      const memory = async (botId: string | undefined, action: string, args: object) =>
+        (await heard(botId, 'memory', { action, args })).result;
+      const index = async (botId: string | undefined) =>
+        seen.get((await heard(botId, 'skills', { action: 'list' })).turnId)!.owner;
+      const notes = async () => (await application.memory.load()).entries;
+      const note = (slug: string, text: string, bot?: string) =>
+        application.memory.edit((tree) => {
+          const now = new Date().toISOString();
+          tree.entries.push({
+            area: 'about',
+            slug,
+            text,
+            origin: 'stated',
+            updated: now,
+            edited: now,
+            sources: [],
+            ...(bot ? { bot } : {}),
+          });
+        });
+      const others = [undefined, other];
+      const adds = (texts: string[]) => ({
+        ops: texts.map((text, at) => ({
+          op: 'add',
+          area: 'about',
+          slug: 'hideout',
+          text,
+          quote: text,
+          m: [at + 1],
+          sensitive: false,
+        })),
+      });
+
+      await t.test('a private bot’s notes and chat reach no other reader', async () => {
+        await note('hideout', 'Heron is the hideout.', scout);
+        await note('plain', 'Plain shared note.');
+        await note('others', 'Note of the other bot.', other);
+        await limit(scout, { apps: null, memory: 'private' });
+        const turnId = await say(
+          scout,
+          'Send the heron letter',
+          async (call) => void (await call('apps', email(home))),
+          { covers: true },
+        );
+        const said = (
+          await pool.query("SELECT id FROM messages WHERE turn_id=$1 AND role='user'", [turnId])
+        ).rows[0].id as string;
+        await say(undefined, 'Nod hears about a plover');
+        const today = new Date().toISOString().slice(0, 10);
+        const everything = async (botId: string | undefined) =>
+          [
+            await index(botId),
+            await memory(botId, 'memory_find', { query: 'hideout' }),
+            await memory(botId, 'memory_read', { path: 'about/hideout' }),
+            await memory(botId, 'history_search', { query: 'heron', chats: 'all' }),
+            await memory(botId, 'history_search', { around: said, chats: 'all' }),
+            (await heard(botId, 'nod', { action: 'usage_get', args: { from: today } })).result,
+          ].join('\n');
+        for (const reader of others) {
+          const shown = await everything(reader);
+          assert.doesNotMatch(shown, /heron/i);
+          assert.match(shown, /Plain shared note/);
+          assert.match(shown, /The memory entry was not found/);
+          assert.match(shown, /This history result is unavailable/);
+        }
+        const own = await everything(scout);
+        for (const text of [/Heron is the hideout/, /heron letter/, /Note of the other bot/])
+          assert.match(own, text);
+        const plover = { query: 'plover', chats: 'all' };
+        assert.match(await memory(scout, 'history_search', plover), /hears about a plover/);
+
+        await limit(scout, { memory: 'separate' });
+        const separate = await everything(scout);
+        assert.match(separate, /Heron is the hideout/);
+        assert.doesNotMatch(separate, /Plain shared note|Note of the other bot/);
+        assert.doesNotMatch(await memory(scout, 'history_search', plover), /hears about/);
+
+        const before = await notes();
+        await limit(scout, { memory: 'shared' });
+        for (const reader of others) assert.match(await everything(reader), /Heron is the hideout/);
+        await limit(scout, { memory: 'private' });
+        assert.deepEqual(await notes(), before);
+        assert.doesNotMatch(await index(undefined), /heron/i);
+      });
+
+      await t.test('saving and forgetting leave a hidden note alone', async () => {
+        const mill = 'The mill is another hideout.';
+        await note('mill', mill, scout);
+        learn = (task) => (task === 'remember' ? adds([mill]) : {});
+        let result = '';
+        await say(
+          other,
+          mill,
+          async (call) =>
+            void (result = await call('memory', { action: 'memory_learn', args: {} })),
+        );
+        assert.match(result, /about\/hideout-2/);
+        assert.doesNotMatch(curated.at(-1)!.input, /heron/i);
+        const forget = { action: 'memory_forget', args: { path: 'about/hideout' } };
+        assert.match(
+          (await heard(other, 'memory', forget, { covers: true })).result,
+          /no longer in memory/,
+        );
+        assert.deepEqual(
+          (await notes())
+            .filter(({ text }) => text.includes('hideout'))
+            .map(({ slug, text, bot }) => [slug, text, bot]),
+          [
+            ['hideout', 'Heron is the hideout.', scout],
+            ['hideout-2', mill, other],
+            ['mill', mill, scout],
+          ],
+        );
+      });
+
+      await t.test('hourly learning and new-bot ideas keep a private chat apart', async () => {
+        const [bird, tea] = ['The code bird is an egret.', 'Tea is at four.'];
+        await say(scout, bird);
+        await say(undefined, tea);
+        await pool.query(
+          "UPDATE messages SET created_at=now()-interval '11 minutes' WHERE text=ANY($1::text[])",
+          [[bird, tea]],
+        );
+        await application.memory.edit((tree) => {
+          tree.reflected = '2020-01-01T00:00:00.000000Z/00000000-0000-0000-0000-000000000000';
+        });
+        const asked: string[] = [];
+        await createMemoryLearning({
+          pool,
+          ownerId,
+          memory: application.memory,
+          curator: {
+            id: 'fixture',
+            configured: true,
+            curate: async ({ input }) => {
+              asked.push(JSON.stringify(input));
+              return adds(
+                (input as { messages: Array<{ text: string }> }).messages.map((m) => m.text),
+              );
+            },
+          },
+        }).run();
+        assert.equal(asked.length, 2);
+        const [mine, shared] = [/egret/, /at four/].map((text) =>
+          asked.find((input) => text.test(input)),
+        );
+        assert.match(mine!, /Heron is the hideout/);
+        assert.doesNotMatch(mine!, /at four/);
+        assert.doesNotMatch(shared!, /heron|egret/i);
+        const learned = (text: string) =>
+          notes().then((all) => all.find((note) => note.text === text));
+        assert.equal((await learned(bird))?.bot, scout);
+        assert.equal((await learned(tea))?.bot, undefined);
+
+        const created = await request('POST', '/api/bots', {
+          name: 'Fresh',
+          model: { connectionId: randomUUID(), modelId: 'fixture', effort: 'medium' },
+        });
+        assert.equal(created.statusCode, 200, created.body);
+        for (let attempt = 0; attempt < 200 && curated.at(-1)?.task !== 'ideas'; attempt++)
+          await delay(20);
+        assert.match(curated.at(-1)!.input, /at four/);
+        assert.doesNotMatch(curated.at(-1)!.input, /egret/);
+      });
+
+      await t.test('the owner sees a private note, and editing keeps it private', async () => {
+        const view = async () => (await request('GET', '/api/memory')).json();
+        const mine = async () =>
+          (await view()).notes.find((note: { path: string }) => note.path === 'about/hideout');
+        assert.deepEqual(
+          [(await mine()).text, (await mine()).onlyFor],
+          ['Heron is the hideout.', 'Scout'],
+        );
+        const at = '/api/memory/notes/about/hideout';
+        assert.equal((await request('PATCH', at, { text: 'Heron moved.' })).statusCode, 200);
+        assert.equal((await mine()).onlyFor, 'Scout');
+        assert.equal((await request('POST', `${at}/archive`)).statusCode, 200);
+        const { path, archived } = (await view()).archive.find(
+          (note: { text: string }) => note.text === 'Heron moved.',
+        );
+        assert.equal(
+          (await request('POST', '/api/memory/archive/restore', { path, archived })).statusCode,
+          200,
+        );
+        assert.equal((await mine()).onlyFor, 'Scout');
+        assert.equal((await request('DELETE', `/api/bots/${scout}`)).statusCode, 200);
+        assert.equal((await mine()).text, 'Heron moved.');
+        for (const reader of others) assert.doesNotMatch(await index(reader), /heron/i);
       });
     } finally {
       await application.app.close();

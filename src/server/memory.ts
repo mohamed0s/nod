@@ -5,6 +5,15 @@ import { z } from 'zod';
 import { ObjectStoreConflict, type PrivateObjectStore } from '../ports/object-storage.ts';
 import { snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
 import { captureSettingChanges } from './analytics-settings.ts';
+import {
+  audienceOf,
+  editWithin,
+  learnWithin,
+  readableBy,
+  visibleTree,
+  type Privacy,
+  type Reader,
+} from './bot-memory.ts';
 import { activeThreadSql } from './history.ts';
 import {
   archive,
@@ -87,7 +96,9 @@ export function createMemoryService(options: {
   ownerId: string;
   store: PrivateObjectStore & { forClient?(client: Pick<Pool, 'query'>): PrivateObjectStore };
   analytics?: CaptureAnalytics;
+  privacy?: (client?: Pick<Pool, 'query'>) => Promise<Privacy>;
 }) {
+  const privacy = options.privacy ?? (async (): Promise<Privacy> => new Map());
   const storeFor = (client?: Pick<Pool, 'query'>) =>
     client && options.store.forClient ? options.store.forClient(client) : options.store;
   let cached: { version: string; bytes: Uint8Array; tree: Tree } | undefined;
@@ -105,6 +116,9 @@ export function createMemoryService(options: {
     return { tree, bytes: object.bytes, version: object.version };
   }
 
+  const visible = async (reader: Reader, client?: Pick<Pool, 'query'>) =>
+    visibleTree((await load(client)).tree, await privacy(client), reader);
+
   async function edit<T>(
     change: (tree: Tree) => T,
     {
@@ -120,11 +134,14 @@ export function createMemoryService(options: {
     } = {},
   ): Promise<T> {
     const activeStore = storeFor(client);
+    const readable = chat === undefined ? undefined : readableBy(await privacy(client), chat);
     for (let attempt = 0; ; attempt++) {
       const current = await load(client, true);
       if (!current.tree.enabled && !allowDisabled) throw new Error('Memory is turned off.');
       const result =
-        chat === undefined ? change(current.tree) : within(current.tree, chat, change, retired);
+        chat === undefined || !readable
+          ? change(current.tree)
+          : editWithin(current.tree, readable, (tree) => within(tree, chat, change, retired));
       const bytes = render(current.tree);
       if (current.bytes ? Buffer.from(current.bytes).equals(bytes) : isEmpty(current.tree))
         return result;
@@ -184,8 +201,8 @@ export function createMemoryService(options: {
     return result;
   }
 
-  async function context() {
-    const { tree } = await load();
+  async function context(reader: Reader = null) {
+    const tree = await visible(reader);
     return [
       ...(tree.enabled ? [] : ['savingEnabled: false']),
       ...(tree.sensitive ? ['sensitiveTopics: allowed'] : []),
@@ -273,7 +290,8 @@ export function createMemoryService(options: {
   ) {
     const target = path.parse(raw);
     const retired = chat === undefined ? new Set<string>() : await archivedBots(client);
-    return edit(
+    return editNote(
+      { path: target },
       (tree) => {
         if (
           noteText(tree, target) !== undefined &&
@@ -300,8 +318,36 @@ export function createMemoryService(options: {
     );
   }
 
+  async function editNote<T>(
+    at: { path: string; archived?: string } | undefined,
+    change: (tree: Tree) => T,
+    scope: NonNullable<Parameters<typeof edit>[1]>,
+  ) {
+    if (scope.chat !== undefined) return edit(change, scope);
+    const modes = await privacy(scope.client);
+    return edit((tree) => {
+      const note = [...(at?.archived ? [] : tree.entries), ...tree.archive].find(
+        (entry) =>
+          pathOf(entry) === at?.path &&
+          (!at.archived || ('archived' in entry && entry.archived === at.archived)),
+      );
+      return learnWithin(tree, modes, audienceOf(modes, note), change);
+    }, scope);
+  }
+
   function owned<T>(change: (tree: Tree, now: string) => T, chat?: string | null) {
-    return edit((tree) => change(tree, new Date().toISOString()), { allowDisabled: true, chat });
+    return ownedNote(undefined, change, chat);
+  }
+
+  function ownedNote<T>(
+    at: Parameters<typeof editNote>[0],
+    change: (tree: Tree, now: string) => T,
+    chat?: string | null,
+  ) {
+    return editNote(at, (tree) => change(tree, new Date().toISOString()), {
+      allowDisabled: true,
+      chat,
+    });
   }
 
   function safe(text: string | undefined) {
@@ -423,7 +469,7 @@ export function createMemoryService(options: {
     const at = path.parse(target);
     const input = changeInput.parse(raw);
     safe(input.text);
-    return owned((tree, now) => {
+    return ownedNote({ path: at }, (tree, now) => {
       const entry = locate(tree, at) ?? fail('This note is no longer in memory.', 404);
       const text = input.text ?? entry.text;
       const expires = input.expires === undefined ? entry.expires : (input.expires ?? undefined);
@@ -442,6 +488,7 @@ export function createMemoryService(options: {
           ...(!rewritten && entry.abstract ? { abstract: entry.abstract } : {}),
           ...(!rewritten && entry.fact ? { fact: entry.fact } : {}),
           ...(!rewritten && entry.quote ? { quote: entry.quote } : {}),
+          ...(entry.bot ? { bot: entry.bot } : {}),
           origin: rewritten || input.confirm ? 'stated' : entry.origin,
           updated: now,
           edited: now,
@@ -455,7 +502,7 @@ export function createMemoryService(options: {
 
   async function archiveNote(raw: unknown) {
     const target = path.parse(raw);
-    await owned((tree, now) => {
+    await ownedNote({ path: target }, (tree, now) => {
       const entry = locate(tree, target) ?? fail('This note is no longer in memory.', 404);
       archive(tree, entry, 'manual', now);
     });
@@ -463,7 +510,7 @@ export function createMemoryService(options: {
 
   async function restore(raw: unknown) {
     const input = archivedInput.parse(raw);
-    return owned((tree, now) => {
+    return ownedNote(input, (tree, now) => {
       const item =
         tree.archive.find(
           (entry) => pathOf(entry) === input.path && entry.archived === input.archived,
@@ -481,6 +528,7 @@ export function createMemoryService(options: {
         ...(item.abstract ? { abstract: item.abstract } : {}),
         ...(item.fact ? { fact: item.fact } : {}),
         ...(item.quote ? { quote: item.quote } : {}),
+        ...(item.bot ? { bot: item.bot } : {}),
         origin: 'stated',
         updated: now,
         edited: now,
@@ -494,7 +542,7 @@ export function createMemoryService(options: {
 
   async function forgetArchived(raw: unknown) {
     const input = archivedInput.parse(raw);
-    await owned((tree) => {
+    await ownedNote(input, (tree) => {
       const removed = tree.archive.find(
         (entry) => pathOf(entry) === input.path && entry.archived === input.archived,
       );
@@ -558,8 +606,10 @@ export function createMemoryService(options: {
     );
   }
 
-  async function view() {
-    const { tree } = await load();
+  async function view(reader?: Reader) {
+    const modes = await privacy();
+    const all = (await load()).tree;
+    const tree = reader === undefined ? all : visibleTree(all, modes, reader);
     const ids = [...new Set([...tree.entries, ...tree.archive].flatMap((entry) => entry.sources))];
     const found = await sources(ids);
     const learnedIn = tree.skills.flatMap((skill) => skill.turn ?? []);
@@ -577,6 +627,7 @@ export function createMemoryService(options: {
       tree,
       (source) => found.get(source) ?? { id: source, text: null, at: null, channel: null },
       (turn) => (turn && turns.get(turn)) || null,
+      (entry) => (entry.bot ? modes.get(entry.bot)?.name : undefined),
     );
   }
 
@@ -599,12 +650,16 @@ export function createMemoryService(options: {
     settings,
     view,
     load: async () => (await load()).tree,
-    find: async (raw: unknown) => {
+    visible,
+    privacy,
+    sees: async (raw: unknown, reader: Reader) =>
+      noteText(await visible(reader), path.parse(raw)) !== undefined,
+    find: async (raw: unknown, reader: Reader = null) => {
       const input = findInput.parse(raw);
-      return find((await load()).tree, input.query, input.area);
+      return find(await visible(reader), input.query, input.area);
     },
-    read: async (raw: unknown) => {
-      const { tree } = await load();
+    read: async (raw: unknown, reader: Reader = null) => {
+      const tree = await visible(reader);
       const result = open(tree, readInput.parse(raw).path);
       if (!('sources' in result)) return result;
       const quote = locate(tree, result.path)?.quote;
@@ -625,7 +680,8 @@ export function createMemoryService(options: {
     },
     note: async (raw: unknown, chat?: string | null, client?: Pick<Pool, 'query'>) => {
       const retired = chat === undefined ? new Set<string>() : await archivedBots(client);
-      return noteText((await load(client)).tree, path.parse(raw), chat, retired);
+      const tree = chat === undefined ? (await load(client)).tree : await visible(chat, client);
+      return noteText(tree, path.parse(raw), chat, retired);
     },
   };
 }

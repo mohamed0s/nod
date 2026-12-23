@@ -54,6 +54,7 @@ export interface MemoryNote {
   sources: MemorySource[];
   fact?: MemoryFact;
   bot?: string;
+  onlyFor?: string;
 }
 
 export interface MemoryArchived {
@@ -65,6 +66,7 @@ export interface MemoryArchived {
   archived: string;
   sources: MemorySource[];
   fact?: MemoryFact;
+  onlyFor?: string;
 }
 
 export interface LearnedSkillVersion {

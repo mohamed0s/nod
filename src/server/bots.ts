@@ -28,12 +28,10 @@ import { refresh } from './events.ts';
 import { localArtifacts } from './artifacts.ts';
 import { logFailure } from './failure-log.ts';
 import { snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
-import { botLimitInput, saveBotLimits } from './bot-limits.ts';
+import { botLimitColumns, botLimitFields, saveBotLimits } from './bot-limits.ts';
 import type { BotLimits } from '../shared/bot-limits.ts';
 
 type Queryable = Pick<PoolClient, 'query'>;
-
-const limits = { apps: botLimitInput.optional(), skills: botLimitInput.optional() };
 
 export const botChange = z
   .object({
@@ -42,7 +40,7 @@ export const botChange = z
     instructions: z.string().trim().max(botInstructionsLimit).optional(),
     avatar: botAvatarSchema.optional(),
     model: modelSelectionInput.optional(),
-    ...limits,
+    ...botLimitFields,
   })
   .strict();
 
@@ -53,7 +51,7 @@ export const botAction = z
     job: z.string().trim().max(botJobLimit).optional(),
     instructions: z.string().trim().max(botInstructionsLimit).optional(),
     model: modelSelectionInput.optional(),
-    ...limits,
+    ...botLimitFields,
   })
   .strict();
 
@@ -64,7 +62,7 @@ export const botCreate = z
     instructions: z.string().trim().max(botInstructionsLimit).optional(),
     greeting: z.string().trim().min(1).max(botGreetingLimit).optional(),
     model: modelSelectionInput.optional(),
-    ...limits,
+    ...botLimitFields,
   })
   .strict();
 
@@ -145,8 +143,9 @@ export function createBots(options: {
       latest_at: Date | null;
       apps: string[] | null;
       skills: string[] | null;
+      memory: BotLimits['memory'];
     }>(
-      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,b.app_limit AS apps,b.skill_limit AS skills,t.status,q.text AS question,
+      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,${botLimitColumns},t.status,q.text AS question,
          last.role AS last_role,last.text AS last_text,last.created_at AS last_at,latest.id AS latest_id,latest.created_at AS latest_at
        FROM bots b
        LEFT JOIN LATERAL (SELECT u.id,u.status FROM turns u WHERE u.owner_id=b.owner_id AND u.bot_id=b.id
@@ -176,6 +175,7 @@ export function createBots(options: {
         model: row.model,
         apps: row.apps,
         skills: row.skills,
+        memory: row.memory,
         createdAt: row.created_at.toISOString(),
         status,
         question: status === 'needs_you' && row.question ? line(row.question, 400) : null,

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { BotChoices, BotLimits } from '../../shared/bot-limits';
+import type { BotChoices, BotLimits, BotMemory } from '../../shared/bot-limits';
 import { usePageData } from '../hooks/use-page-data';
 import { errorMessage } from '../lib/api';
 import type { Bot } from '../lib/bots';
@@ -220,11 +220,107 @@ function LimitRow({ bot, kind, onSave }: { bot: Bot; kind: Kind; onSave: Save })
   );
 }
 
+const memories: Array<{ id: BotMemory; label: string; hint(name: string): string }> = [
+  {
+    id: 'shared',
+    label: 'Shared',
+    hint: (name) => `Nod and every bot read the notes ${name} saves, and it reads theirs.`,
+  },
+  {
+    id: 'private',
+    label: 'Private',
+    hint: (name) => `Only ${name} reads its notes. It still reads the shared ones.`,
+  },
+  {
+    id: 'separate',
+    label: 'Separate',
+    hint: (name) => `Only ${name} reads its notes, and it reads no others.`,
+  },
+];
+
+function MemoryDialog({ bot, onSave, onClose }: { bot: Bot; onSave: Save; onClose(): void }) {
+  const saved = bot.memory ?? 'shared';
+  const [memory, setMemory] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function save() {
+    setBusy(true);
+    setError('');
+    try {
+      await onSave({ memory });
+      onClose();
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent className="bot-limit-dialog">
+        <DialogTitle>{bot.name}’s memory</DialogTitle>
+        <DialogDescription>
+          You see and change every note in Settings, under Memory. A private bot’s chat stays out of
+          the others’ history search too. Files and team notes stay readable by all.
+        </DialogDescription>
+        <div className="bot-memory-choices" role="radiogroup" aria-label="Memory">
+          {memories.map(({ id, label, hint }) => (
+            <label key={id} className="bot-memory-choice">
+              <input
+                type="radio"
+                name="bot-memory"
+                value={id}
+                checked={memory === id}
+                disabled={busy}
+                onChange={() => setMemory(id)}
+              />
+              <span>
+                <strong>{label}</strong>
+                <small>{hint(bot.name)}</small>
+              </span>
+            </label>
+          ))}
+        </div>
+        {error && <Notice kind="error">{error}</Notice>}
+        <div className="bot-limit-actions">
+          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" disabled={busy || memory === saved} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MemoryRow({ bot, onSave }: { bot: Bot; onSave: Save }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="panel-row">
+      <button
+        type="button"
+        className="panel-row-head"
+        aria-label={`Choose who reads ${bot.name}’s memory`}
+        onClick={() => setOpen(true)}
+      >
+        <span>Memory</span>
+        <span className="panel-row-value">
+          {memories.find(({ id }) => id === (bot.memory ?? 'shared'))?.label}
+        </span>
+        <ChevronRight size={14} aria-hidden="true" className="panel-row-icon" />
+      </button>
+      {open && <MemoryDialog bot={bot} onSave={onSave} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
 export function BotLimitRows({ bot, onSave }: { bot: Bot; onSave: Save }) {
   return (
     <>
       <LimitRow bot={bot} kind="apps" onSave={onSave} />
       <LimitRow bot={bot} kind="skills" onSave={onSave} />
+      <MemoryRow bot={bot} onSave={onSave} />
     </>
   );
 }

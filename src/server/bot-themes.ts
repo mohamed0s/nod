@@ -5,7 +5,7 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { TaskSuggestions } from '../shared/onboarding.ts';
 import { refresh } from './events.ts';
 import { logFailure } from './failure-log.ts';
-import { learnableText, sensitiveTopics } from './memory-learning.ts';
+import { sharedText, sensitiveTopics } from './memory-learning.ts';
 import { unsafe } from './memory-tree.ts';
 
 const instructions = (sensitive: boolean) =>
@@ -67,7 +67,7 @@ export function createBotThemes(options: {
     if (options.signal?.aborted || !memory.enabled || (await options.limitReached())) return;
     const [recent, helpers, bot] = await Promise.all([
       pool.query<{ text: string }>(
-        `${learnableText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
+        `${sharedText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
         [ownerId],
       ),
       pool.query<{ name: string; job: string }>(

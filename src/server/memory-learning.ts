@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { logFailure } from './failure-log.ts';
 import type { Pool } from 'pg';
 import type { PgBoss } from 'pg-boss';
@@ -9,6 +10,13 @@ import { localTimestamp } from '../shared/date-locale.ts';
 import { indexLayout, pathOf, unsafe } from './memory-tree.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { chatsReady, messageChatSql } from './chat-scope.ts';
+import {
+  byAudience,
+  eachAudience,
+  learnWithin,
+  readableChatSql,
+  visibleTree,
+} from './bot-memory.ts';
 import type { MemoryService } from './memory.ts';
 import type { WorkConsumers } from './work-admission.ts';
 import type { CaptureAnalytics } from './analytics.ts';
@@ -28,6 +36,7 @@ const ownerText = `SELECT m.id,m.text,m.bot_id,${utc('m.created_at')} AS at,(SEL
 export const learnableText = `${ownerText} AND m.attachments='[]'::jsonb AND NOT ${withdrawnSql('m')}
   AND m.created_at<=now()-interval '10 minutes'
   AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.owner_id=m.owner_id AND a.source_message_id=m.id AND a.action='NOD_memory_save')`;
+export const sharedText = `${learnableText} AND ${readableChatSql('m', null)}`;
 type OwnerText = {
   id: string;
   text: string;
@@ -127,12 +136,15 @@ export function createMemoryLearning(options: {
     );
     if (!rows.length) return;
     const mark = `${rows.at(-1).at}/${rows.at(-1).id}`;
-    const messages: OwnerText[] = rows.filter((row) => !unsafe(row.text));
-    let ops: unknown[] = [];
-    if (messages.length) {
+    const learnable: OwnerText[] = rows.filter((row) => !unsafe(row.text));
+    const privacy = await options.memory.privacy();
+    const proposals: Array<{ reader: string | null; messages: OwnerText[]; ops: unknown[] }> = [];
+    for (const { reader, messages } of byAudience(privacy, learnable)) {
       const proposed = await ask(reflectInstructions(tree.sensitive), {
         today: new Date().toISOString().slice(0, 10),
-        memory: JSON.stringify(indexLayout(tree, { tentative: true })),
+        memory: JSON.stringify(
+          indexLayout(visibleTree(tree, privacy, reader), { tentative: true }),
+        ),
         messages: numbered(messages),
       });
       if (!proposed) {
@@ -146,17 +158,23 @@ export function createMemoryLearning(options: {
         });
         return;
       }
-      ops = proposed;
+      proposals.push({ reader, messages, ops: proposed });
     }
+    if (!isDeepStrictEqual(await options.memory.privacy(), privacy)) return;
     const result = await options.memory.edit((fresh) => {
       if (fresh.reflected !== tree.reflected) return;
-      const known = new Set(fresh.entries.map(pathOf));
-      const { applied: operations } = applyOps(fresh, ops, messages, new Date().toISOString());
-      const chats = new Map(messages.map((message) => [message.id, message.bot_id]));
-      for (const entry of fresh.entries) {
-        const bot = known.has(pathOf(entry)) ? undefined : chats.get(entry.sources[0] ?? '');
-        if (bot) entry.bot = bot;
-      }
+      const operations = proposals.flatMap(({ reader, messages, ops }) =>
+        learnWithin(fresh, privacy, reader, (mine) => {
+          const known = new Set(mine.entries.map(pathOf));
+          const { applied } = applyOps(mine, ops, messages, new Date().toISOString());
+          const chats = new Map(messages.map((message) => [message.id, message.bot_id]));
+          for (const entry of mine.entries) {
+            const bot = known.has(pathOf(entry)) ? undefined : chats.get(entry.sources[0] ?? '');
+            if (bot) entry.bot = bot;
+          }
+          return applied;
+        }),
+      );
       fresh.reflected = mark;
       fresh.retries = 0;
       return { operations, applied: operations.length, more: rows.length === batchSize };
@@ -177,7 +195,7 @@ export function createMemoryLearning(options: {
     const input = rememberInput.parse(raw);
     if (!sourceMessageId) throw new Error('Only a message from the owner can save to memory.');
     if (!options.curator.configured) throw new Error('Saving to memory needs the memory model.');
-    const tree = await options.memory.load();
+    const tree = await options.memory.visible(chat);
     if (!tree.enabled) throw new Error('Memory is turned off.');
     const named = [...new Set(input.messages ?? [])].filter((id) => id !== sourceMessageId);
     const ids = named.filter((id) => z.uuid().safeParse(id).success);
@@ -276,7 +294,10 @@ export function createMemoryLearning(options: {
 
   async function run() {
     if (!(await options.memory.enabled())) return;
-    await options.memory.edit((tree) => repair(tree, new Date()));
+    const privacy = await options.memory.privacy();
+    await options.memory.edit((tree) =>
+      eachAudience(tree, privacy, (mine) => repair(mine, new Date())),
+    );
     await reflect();
   }
 
