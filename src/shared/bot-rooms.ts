@@ -1,5 +1,5 @@
 export const roomLimits = { members: 8, hops: 4, turnsPerHour: 60 } as const;
-export const roomAvatar = '👥';
+export const roomAvatar = '🏠';
 export const nodSeat = 'nod';
 
 export interface RoomMember {
