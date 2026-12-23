@@ -259,7 +259,7 @@ n8n's own release workflow runs only in n8n's repository: it needs their paid bu
 1. **Each n8n release starts it.** n8n marks a release by changing `desktop/release.json`. When `scripts\windows\update.ps1` pushes a merge that changes it to `mine`, the workflow builds a release from `mine`. If the fork already has a release for that n8n version, it builds nothing and says which release covers it.
 2. **Versions follow n8n's, a step above them.** n8n's 0.9.1 becomes 0.9.200, and another build of it 0.9.201. n8n's 0.9.2 becomes 0.9.300, and n8n's 0.10.0 becomes 0.10.100. A version is never one of n8n's own, and the run stops with an error if it can't pick one.
 3. **It builds and checks the installer** on GitHub's machines, then publishes `nod-v<version>` as the fork's latest release. The runtime, about 1.5 GB, is rebuilt when its inputs change and by the first build of each week (from Monday, UTC). Otherwise it's copied from an earlier release, so installed apps download only the new installer. If the copied runtime fails its checks, the run builds a fresh one.
-4. **To build one by hand**, open **Actions → Fork Windows release → Run workflow**. It runs only on `mine`. Leave the version empty to number it as above, or enter one in the same range for the current n8n version (0.9.200 to 0.9.299 for n8n's 0.9.1) that's higher than every `nod-v` tag on the fork.
+4. **To build one by hand**, open **Actions → Fork Windows release → Run workflow** on `mine`. To try a build first, turn **Publish the release** off: it then runs from any branch and keeps the files on the run's page instead of publishing them. Leave the version empty to number it as above, or enter one in the same range for the current n8n version (0.9.200 to 0.9.299 for n8n's 0.9.1) that's higher than every `nod-v` tag on the fork.
 
 **Fork Linux release** runs after each successful Windows run. It builds the Flatpak and its runtime from the release's own commit, checks them, and adds them to that release. To add them to another release, open **Actions → Fork Linux release → Run workflow** and enter its tag.
 
@@ -280,5 +280,7 @@ The installers aren't code-signed, so installed apps trust this fork's GitHub re
 Nod is made by [n8n](https://n8n.io) and licensed under the [Apache License 2.0](https://github.com/mohamed0s/nod/blob/mine/LICENSE). This fork's changes use the same license. Bundled third-party terms are in [NOTICE](https://github.com/mohamed0s/nod/blob/mine/NOTICE).
 
 The job search uses [career-ops](https://github.com/career-ops-hq/career-ops) by Santiago Fernández de Valderrama and contributors, under the MIT license. The workspace image installs a pinned commit (`abefa6dbdb57fd2971c0d24ec563f24de57477ca`, version 1.39.0) and checks its SHA-256; see [`install-career-ops.sh`](https://github.com/mohamed0s/nod/blob/mine/jobs/workspace/install-career-ops.sh).
+
+Four ideas come from Amr Ahmed's own rewrite, [amr-ahmed-exe/nod](https://github.com/amr-ahmed-exe/nod): waiting out a model's request limit, a section that says whether Nod can apply by itself, adding a careers page by its link, and listing accepts that Nod couldn't match to a person. This fork wrote its own code for them.
 
 This fork isn't affiliated with or endorsed by n8n GmbH.
