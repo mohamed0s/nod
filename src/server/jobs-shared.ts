@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { JobPosting } from '../shared/job-postings.ts';
 
 export type Query = Pick<PoolClient, 'query'>;
-export type TurnRef = { threadId: string; turnId: string };
+export type TurnRef = { threadId: string; turnId: string; workspaceDir?: string };
 export type Lineage = 'owner' | 'schedule' | 'other';
 
 export const mostListed = 100_000;

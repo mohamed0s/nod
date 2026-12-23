@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
-import { posix } from 'node:path';
 import { z } from 'zod';
 import { fileName } from '../shared/files.ts';
 import { pageBytes, pageTitle } from '../shared/pages.ts';
@@ -10,10 +9,10 @@ import type { Workspace } from '../ports/computer.ts';
 import { artifactView, type ArtifactService } from './artifacts.ts';
 import { lockKey } from './locks.ts';
 import { afterCommit, transaction } from './transaction.ts';
-import { markTurnChanged } from './turn-work.ts';
+import { markTurnChanged, turnFile } from './turn-work.ts';
 
 type Query = Pick<PoolClient, 'query'>;
-type TurnRef = { threadId: string; turnId: string; signal?: AbortSignal };
+type TurnRef = { threadId: string; turnId: string; workspaceDir?: string; signal?: AbortSignal };
 
 interface PageRow {
   id: string;
@@ -46,13 +45,11 @@ function failure(message: string, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-function workspacePath(threadId: string, value: string) {
-  const base = `/workspace/${threadId}`;
-  const path = posix.resolve(base, value);
-  if (value.includes('\0') || value.includes('\\') || !path.startsWith(`${base}/`))
-    throw failure(`Use a file inside this workspace (${base}).`);
-  if (!/\.html?$/i.test(path)) throw failure('A page is one .html file.');
-  return path;
+function pageFile(turn: TurnRef, value: string) {
+  const file = turnFile(turn, value);
+  if (!file) throw failure(`Use a file inside this workspace (/workspace/${turn.threadId}).`);
+  if (!/\.html?$/i.test(file)) throw failure('A page is one .html file.');
+  return file;
 }
 
 function checkPage(bytes: Buffer, where: string) {
@@ -164,12 +161,12 @@ export function createPages(options: {
     const { workspace, withTurnLock } = options;
     if (!workspace || !withTurnLock) throw failure('The workspace is unavailable.', 503);
     await allowed(pool, turn);
-    const path = workspacePath(turn.threadId, input.workspaceFile);
-    const relative = posix.relative(`/workspace/${turn.threadId}`, path);
+    const file = pageFile(turn, input.workspaceFile);
+    const path = `/workspace/${turn.threadId}/${file}`;
     let bytes: Buffer;
     try {
       bytes = Buffer.from(
-        await workspace.readArtifact(turn.threadId, relative, pageBytes, 'publication'),
+        await workspace.readArtifact(turn.threadId, file, pageBytes, 'publication'),
       );
     } catch (error) {
       throw failure(

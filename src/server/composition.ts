@@ -246,7 +246,6 @@ import {
   sweepTurns,
   turnStreamedReply,
   turnWorkspaceDir,
-  turnSignal,
   withTurnLock,
   workOrigin,
   type TurnRef,

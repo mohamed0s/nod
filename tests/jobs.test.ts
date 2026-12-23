@@ -1458,6 +1458,34 @@ test(
         },
       );
 
+      await t.test('a task imports from its own folder and from the shared one', async () => {
+        const side = owner('synthetic-owner-folders');
+        const place = await turn(side, 'user');
+        const folder = `tasks/${randomUUID()}`;
+        const task = { ...place, workspaceDir: `/workspace/${place.threadId}/${folder}` };
+        const board = (title: string) => [
+          {
+            url: `https://jobs.example.test/${title.toLowerCase().replaceAll(' ', '-')}`,
+            title,
+            company: `${title} Co`,
+            location: 'Example City',
+          },
+        ];
+        const imported = async (workspaceFile: string) =>
+          records(
+            await side.jobs.execute(task, { action: 'import', workspaceFile, source: 'web' }),
+          ).postings.map((posting: { title: string }) => posting.title);
+        put(place.threadId, 'results.json', board('Main analyst'));
+        await assert.rejects(imported('results.json'), /couldn't read results\.json/);
+        put(place.threadId, `${folder}/results.json`, board('Task analyst'));
+        assert.deepEqual(await imported('results.json'), ['Task analyst']);
+        put(place.threadId, 'shared/boards.json', board('Shared analyst'));
+        assert.deepEqual(await imported('shared/boards.json'), ['Shared analyst']);
+        put(place.threadId, `${folder}/shared/boards.json`, board('Private analyst'));
+        assert.deepEqual(await imported('shared/boards.json'), ['Private analyst']);
+        await assert.rejects(imported('../../../elsewhere/boards.json'), /outside this workspace/);
+      });
+
       await t.test('schedules may import and check postings; other work may not', async () => {
         const event = await turn(a, 'event');
         const started = await turn(a, 'task', { message: false, parent: event.turnId });
