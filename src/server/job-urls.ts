@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isPublicHttpUrl } from '../shared/public-address.ts';
 
 const tracking =
   /^(?:utm_.*|gh_src|fbclid|gclid|yclid|mc_cid|mc_eid|igshid|_hsenc|_hsmi|trk|trkinfo|trackingid|refid|ref|referrer|src|source|lever-origin|lever-source|rltr|language|lang|locale|campaign|eid|midtoken|midsig|lipi)$/i;
@@ -40,15 +41,10 @@ const legalForms = new Set([
 ]);
 
 function parsed(raw: string) {
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    if (url.username || url.password) return null;
-    url.hostname = url.hostname.toLowerCase().replace(/\.$/, '');
-    return url;
-  } catch {
-    return null;
-  }
+  const checked = isPublicHttpUrl(raw.trim());
+  if (!checked.ok) return null;
+  checked.url.hostname = checked.host;
+  return checked.url;
 }
 
 function linkedInJob(url: URL) {

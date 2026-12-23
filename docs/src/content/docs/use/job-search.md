@@ -73,6 +73,8 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 | Job-alert emails                    | When your Gmail is connected, Nod reads recent job alerts and takes the title, company, place and link from each one, without reading the email out to the model                                   |
 | Boards without an API               | Nod's own browser, on search result pages only, without signing in                                                                                                                                 |
 
+Nod saves only links to public `http` and `https` addresses. A posting saved earlier with a link to this computer or a private network shows without it.
+
 The same job from two sources shows once, with both sources: Nod matches postings by their link and by company, title and place.
 
 When a posting's link is on a site your rules tell Nod to avoid, Nod doesn't open it. It looks for the same job on the company's own careers page instead, and otherwise scores it from what the alert says.

@@ -304,14 +304,16 @@ type Created = {
   excerpt: string;
 };
 
+const shownUrl = (url: string) => (jobUrl(url) ? url : '');
+
 function view(row: PostingRow): JobPosting {
   return {
     id: row.id,
     title: row.title,
     company: row.company,
     location: row.location,
-    url: row.url,
-    sources: row.sources,
+    url: shownUrl(row.url),
+    sources: row.sources.map((source) => ({ ...source, url: shownUrl(source.url) })),
     postedAt: row.posted_at?.toISOString() ?? null,
     score: row.score,
     scoreKind: row.score_kind,

@@ -5925,6 +5925,57 @@ test(
           );
         });
 
+        await t.test('links to private addresses are never saved or shown as links', async () => {
+          const here = await turn(p, 'user');
+          const bring = async (urls: string[]) => {
+            put(
+              here.threadId,
+              'links.json',
+              urls.map((url, index) => ({ url, title: `Role ${index}`, company: 'Link Example' })),
+            );
+            return records(
+              await p.jobs.execute(here, {
+                action: 'import',
+                workspaceFile: 'links.json',
+                source: 'web',
+              }),
+            );
+          };
+          const refused = await bring([
+            'http://127.0.0.1:4310/api/state',
+            'http://localhost/jobs/1',
+            'http://2130706433/jobs/1',
+            'http://10.0.0.8/jobs/1',
+            'http://169.254.169.254/latest',
+            'http://[::1]/jobs/1',
+            'http://nas.local/jobs/1',
+            'javascript:alert(1)',
+          ]);
+          assert.deepEqual([refused.new, refused.skipped], [0, 8]);
+          assert.equal((await bring(['https://careers.example.test/jobs/1'])).new, 1);
+          const old = 'http://127.0.0.1:4310/old';
+          await db.pool.query('UPDATE job_postings SET url=$2 WHERE owner_id=$1', [p.ownerId, old]);
+          await db.pool.query('UPDATE job_posting_links SET url=$2 WHERE owner_id=$1', [
+            p.ownerId,
+            old,
+          ]);
+          const [shown] = (await body('GET', '/api/jobs/postings')).postings;
+          assert.deepEqual([shown.url, shown.sources[0].url], ['', '']);
+          await db.pool.query(
+            `UPDATE job_profile SET data=jsonb_set(data,'{links}',$2) WHERE owner_id=$1`,
+            [
+              p.ownerId,
+              JSON.stringify([
+                { label: 'Old', url: 'javascript:alert(1)' },
+                { label: 'Portfolio', url: 'https://example.com/sam' },
+              ]),
+            ],
+          );
+          const { profile } = await body('GET', '/api/jobs/profile');
+          assert.equal(profile.name, 'Sam Example');
+          assert.deepEqual(profile.links, [{ label: 'Portfolio', url: 'https://example.com/sam' }]);
+        });
+
         const pings: string[] = [];
         const q = owner('synthetic-owner-q', false, {
           notify: async (_client, notice) => {
