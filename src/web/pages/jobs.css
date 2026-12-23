@@ -273,6 +273,11 @@
   font-weight: 500;
   cursor: pointer;
 }
+.jobs-merge {
+  display: grid;
+  gap: 8px;
+  flex: 1 1 100%;
+}
 .jobs-company-section {
   display: grid;
   gap: 12px;

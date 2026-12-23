@@ -187,7 +187,7 @@ type Person = {
 type Eligible = {
   id: string;
   name: string;
-  key: string;
+  keys: string[];
   domains: string[];
   boards: Set<string>;
   postings: Array<{ id: string; title: string; status: string; keys: string[] }>;
@@ -763,9 +763,11 @@ export function createJobMail(options: {
       name: string;
       key: string;
       careers_url: string | null;
+      aliases: string[];
       postings: Array<{ id: string; title: string; status: string; url: string; keys: string[] }>;
     }>(
       `SELECT c.id,c.name,c.key,c.careers_url,
+         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'') AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,'url',j.url,
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
@@ -781,11 +783,14 @@ export function createJobMail(options: {
       const urls = [row.careers_url ?? '', ...row.postings.map((posting) => posting.url)].filter(
         Boolean,
       );
+      const keys = [row.key, ...row.aliases];
       return {
         id: row.id,
         name: row.name,
-        key: row.key,
-        domains: [...new Set(urls.flatMap((url) => careersDomain(url, row.key) ?? []))],
+        keys,
+        domains: [
+          ...new Set(urls.flatMap((url) => keys.flatMap((key) => careersDomain(url, key) ?? []))),
+        ],
         boards: new Set(urls.flatMap((url) => atsBoard(url) ?? [])),
         postings: row.postings.map(({ id, title, status, keys }) => ({ id, title, status, keys })),
       };
@@ -802,7 +807,7 @@ export function createJobMail(options: {
     const linked = (company: Eligible) =>
       company.postings.find((posting) => posting.keys.some((key) => keys.has(key))) ?? null;
     const named = (company: Eligible) =>
-      company.key.length >= 3 && words.includes(` ${company.key} `);
+      company.keys.some((key) => key.length >= 3 && words.includes(` ${key} `));
     const titled = (company: Eligible) =>
       company.postings.some((posting) => {
         const title = nameKey(posting.title);

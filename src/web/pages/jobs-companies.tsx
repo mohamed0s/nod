@@ -34,6 +34,7 @@ import { PostingCard } from './jobs-postings';
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 type Limits = JobCompaniesView['limits'];
 
+const everyCompany = '/api/jobs/companies?limit=5000';
 let listPath = '';
 let companyPath = '';
 
@@ -233,7 +234,7 @@ function AddPersonForm({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const known = usePageData<JobCompaniesView>('/api/jobs/companies?limit=1000');
+  const known = usePageData<JobCompaniesView>(everyCompany);
   return (
     <form
       className="saved-plan form-stack jobs-add-person"
@@ -764,6 +765,60 @@ function PersonCard({
   );
 }
 
+function MergeCompany({
+  company,
+  busy,
+  onMerge,
+}: {
+  company: JobCompany;
+  busy: boolean;
+  onMerge(from: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState('');
+  const known = usePageData<JobCompaniesView>(everyCompany);
+  if (!open)
+    return (
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
+        Merge
+      </Button>
+    );
+  const others = (known.data?.companies ?? [])
+    .filter((entry) => entry.id !== company.id)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const other = others.find((entry) => entry.id === from);
+  return (
+    <div className="jobs-merge">
+      <Field
+        label="The same company, saved under another name"
+        hint="Its people, postings and apply chat move here, and its name is kept as another name of this one. This can’t be undone."
+      >
+        <select className="input" value={from} onChange={(event) => setFrom(event.target.value)}>
+          <option value="">Choose a company</option>
+          {others.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <div className="jobs-actions">
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={busy || !other}
+          onClick={() => onMerge(from)}
+        >
+          {other ? `Merge ${other.name} into ${company.name}` : 'Merge'}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function noLuckText(
   company: JobCompany,
   limits: Limits,
@@ -865,6 +920,20 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       setBusy(false);
     }
   };
+  const merge = async (from: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const merged = await post<JobCompanyView>(`${path}/merge`, { from });
+      data.update(() => merged);
+      setMessage({ kind: 'success', text: 'Merged. Everything is on this page now.' });
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
   const back = (
     <div>
       <Button size="sm" variant="ghost" onClick={onBack}>
@@ -901,6 +970,11 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           <NoLuckBadge company={company} />
           <ReplyBadges company={company} />
         </div>
+        {company.aliases.length > 0 && (
+          <p className="jobs-meta" dir="auto">
+            Also saved as {company.aliases.join(' · ')}
+          </p>
+        )}
         {company.outcome && (
           <p className="jobs-meta">
             Its last email, on {formatDateTime(company.outcome.at, format)}, was{' '}
@@ -967,6 +1041,12 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               Let Nod decide
             </Button>
           )}
+          <MergeCompany
+            key={company.revision}
+            company={company}
+            busy={busy}
+            onMerge={(from) => void merge(from)}
+          />
           <DeleteButton
             confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings`}
             disabled={busy}

@@ -37,7 +37,12 @@ import {
 import type { ArtifactService } from './artifacts.ts';
 import { logFailure } from './failure-log.ts';
 import { createJobApply, entryStep, jobApplyTables, type Automatic } from './job-apply.ts';
-import { createJobCompanies, jobCompanyTables, linkPostings } from './job-companies.ts';
+import {
+  aliasCompanies,
+  createJobCompanies,
+  jobCompanyTables,
+  linkPostings,
+} from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
 import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } from './job-mail.ts';
@@ -1411,7 +1416,10 @@ export function createJobs(options: {
         .catch((error: unknown) => logFailure('job_drafts_resume_failed', error));
       let linked = 0;
       try {
-        linked = await owned((client) => linkPostings(client, ownerId));
+        linked = await owned(async (client) => {
+          await aliasCompanies(client, ownerId);
+          return linkPostings(client, ownerId);
+        });
       } catch (error) {
         logFailure('job_postings_link_failed', error);
       }

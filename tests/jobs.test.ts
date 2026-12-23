@@ -6409,6 +6409,90 @@ test(
             ['Undo Example'],
           );
         });
+
+        await t.test('a company under two names is one company', async () => {
+          const at = async (slug: string, company: string) =>
+            (await logged(person(slug, company, 'invited'))).companyId;
+          const names = async (search: string) =>
+            (await body('GET', `/api/jobs/companies?search=${search}`, undefined, q)).companies.map(
+              (entry: { name: string; aliases: string[] }) => [entry.name, ...entry.aliases],
+            );
+          const known = await at('alias-one', 'Alias Example');
+          assert.equal(await at('alias-two', 'ALIAS EXAMPLE, now Renamed Example'), known);
+          assert.equal(await at('alias-three', 'Alias Example (Zedland)'), known);
+          assert.notEqual(await at('alias-four', 'Alias Example Labs'), known);
+          assert.deepEqual(await names('renamed'), [
+            ['Alias Example', 'ALIAS EXAMPLE, now Renamed Example', 'Alias Example (Zedland)'],
+          ]);
+          const long = await at('later-one', 'Later Example, formerly Older Example');
+          assert.equal(await at('later-two', 'Later Example, Inc.'), long);
+          const old = randomUUID();
+          await db.pool.query(
+            `INSERT INTO job_companies(id,owner_id,name,key) VALUES($1,$2,'Backfill Example (Zedland)','backfill example zedland')`,
+            [old, q.ownerId],
+          );
+          await q.jobs.initialize();
+          assert.equal(await at('backfill-one', 'Backfill Example'), old);
+        });
+
+        await t.test('the owner merges a company saved twice', async () => {
+          const keep = (await logged(person('merge-one', 'Merge Example', 'invited', ago(3 * day))))
+            .companyId;
+          const two = await logged(person('merge-two', 'Second Example', 'asked'));
+          const drop = two.companyId;
+          const job = randomUUID();
+          await posting(q, drop, { id: job, title: 'Analyst' });
+          const [chat, other] = [randomUUID(), randomUUID()];
+          for (const id of [chat, other])
+            await db.pool.query(
+              `INSERT INTO tasks(id,owner_id,title,done_when,now_text) VALUES($1,$2,'Synthetic','','')`,
+              [id, q.ownerId],
+            );
+          await db.pool.query(
+            `UPDATE job_companies SET apply_session_id=$2,apply_by='rule',linkedin_slug='second-example',
+               apply_origins='{https://careers.example.test}' WHERE id=$1`,
+            [drop, chat],
+          );
+          await db.pool.query(
+            `INSERT INTO job_events(id,owner_id,kind,source,source_ref) VALUES($1,$2,'apply_started','apply-auto',$3)`,
+            [randomUUID(), q.ownerId, drop],
+          );
+          await db.pool.query('UPDATE job_companies SET apply_session_id=$2 WHERE id=$1', [
+            keep,
+            other,
+          ]);
+          const path = `/api/jobs/companies/${keep}/merge`;
+          assert.equal((await request(p, 'POST', path, { from: drop })).statusCode, 404);
+          assert.equal((await request(q, 'POST', path, { from: keep })).statusCode, 400);
+          assert.equal((await request(q, 'POST', path, { from: drop })).statusCode, 409);
+          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [other]);
+          const merged = await body('POST', path, { from: drop }, q);
+          assert.deepEqual(
+            merged.people.map((entry: { profileKey: string }) => entry.profileKey).sort(),
+            ['merge-one', 'merge-two'],
+          );
+          assert.deepEqual(
+            [merged.postings.map((entry: { id: string }) => entry.id), merged.applyChat.id],
+            [[job], chat],
+          );
+          assert.deepEqual(
+            [merged.aliases, merged.waves.invited, merged.linkedinUrl],
+            [['Second Example'], 2, 'https://www.linkedin.com/company/second-example/'],
+          );
+          assert.equal((await request(q, 'GET', `/api/jobs/companies/${drop}`)).statusCode, 404);
+          const again = await logged(person('merge-two', 'Second Example', 'replied'));
+          assert.deepEqual([again.id, again.companyId], [two.id, keep]);
+          assert.deepEqual(
+            (
+              await db.pool.query(
+                `SELECT apply_origins,(SELECT count(*)::int FROM job_events e WHERE e.source='apply-auto'
+                   AND e.source_ref=c.id::text) AS started FROM job_companies c WHERE id=$1`,
+                [keep],
+              )
+            ).rows,
+            [{ apply_origins: ['https://careers.example.test'], started: 1 }],
+          );
+        });
       }
     } finally {
       await Promise.allSettled([a, b, c].map((side) => side.app.close()));
