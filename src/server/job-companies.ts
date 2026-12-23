@@ -1312,7 +1312,8 @@ export function createJobCompanies(options: {
       throw failure('New chats are unavailable on this server.', 503);
     let resume: string | null = null;
     let waiting = false;
-    const start = await options.owned(async (client) => {
+    let closed = false;
+    let start = await options.owned(async (client) => {
       const row = (
         await client.query<{
           id: string;
@@ -1362,6 +1363,7 @@ export function createJobCompanies(options: {
             [ownerId, row.id],
           );
           resume = row.apply_session_id;
+          closed = row.chat_state !== 'open';
         }
       }
       if (choice !== true || row.apply_state === 'open' || row.apply_state === 'starting')
@@ -1381,6 +1383,14 @@ export function createJobCompanies(options: {
         const outcome = await options.continueChat(applyRequest(id), chat);
         sent = outcome === 'sent';
         if (outcome !== 'empty') apply = { state: sent ? 'resumed' : 'needs_you' };
+        else if (closed) {
+          const { rowCount } = await pool.query(
+            `UPDATE job_companies SET apply_session_id=$4,apply_started_at=now(),apply_by='owner',apply_resume_at=NULL
+             WHERE owner_id=$1 AND id=$2 AND apply_session_id=$3`,
+            [ownerId, id, chat, sessionId],
+          );
+          if (rowCount) start = id;
+        }
       } catch (error) {
         apply = { state: 'failed', error: error instanceof Error ? error.message : String(error) };
       }

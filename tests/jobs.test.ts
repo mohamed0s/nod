@@ -5006,6 +5006,10 @@ test(
           assert.deepEqual((await tick()).json().apply, { state: 'resumed' });
           assert.equal(continued.length, count + 1);
           assert.equal(chats.length, before);
+          outcome = 'empty';
+          assert.deepEqual((await tick()).json().apply, { state: 'started' });
+          assert.equal(chats.length, before + 1);
+          assert.notEqual((await chatOf(tau.id)).apply_session_id, session);
           await ticker.app.close();
         },
       );
