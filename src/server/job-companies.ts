@@ -358,12 +358,15 @@ function shortName(name: string) {
 
 const slugKey = (slug: string) => `linkedin:${slug}`;
 
-async function companyNamed(client: Query, ownerId: string, key: string, shortKey?: string) {
+async function companyNamed(client: Query, ownerId: string, name: string, slug?: string) {
+  const key = keyOf(name);
   const { rows } = await client.query<{ id: string; exact: boolean }>(
-    `SELECT id,key=$2 AS exact FROM (SELECT id,key FROM job_companies WHERE owner_id=$1 AND key=ANY($3::text[])
-       UNION ALL SELECT company_id,key FROM job_company_aliases WHERE owner_id=$1 AND key=ANY($3::text[])) known
-     ORDER BY key=$2 DESC LIMIT 1`,
-    [ownerId, key, [key, ...(shortKey ? [shortKey] : [])]],
+    `SELECT c.id,k.key=$2 AS exact FROM (SELECT id,key,true AS own FROM job_companies WHERE owner_id=$1 AND key=ANY($3::text[])
+       UNION ALL SELECT company_id,key,false FROM job_company_aliases WHERE owner_id=$1 AND key=ANY($3::text[])) k
+     JOIN job_companies c ON c.id=k.id
+     WHERE (k.own AND k.key=$2) OR $4::text IS NULL OR c.linkedin_slug IS NULL OR c.linkedin_slug=$4
+     ORDER BY k.key=$2 DESC,k.own DESC LIMIT 1`,
+    [ownerId, key, [key, shortName(name)?.key ?? key], slug ?? null],
   );
   return rows[0];
 }
@@ -384,7 +387,7 @@ async function addAlias(
 export const usableCompany = keyOf;
 
 export async function knownCompanyName(client: Query, ownerId: string, name: string) {
-  const known = await companyNamed(client, ownerId, keyOf(name), shortName(name)?.key);
+  const known = await companyNamed(client, ownerId, name);
   if (!known) return undefined;
   return (
     await client.query<{ name: string }>(
@@ -394,12 +397,12 @@ export async function knownCompanyName(client: Query, ownerId: string, name: str
   ).rows[0]?.name;
 }
 
-export async function ensureCompany(client: Query, ownerId: string, name: string) {
+export async function ensureCompany(client: Query, ownerId: string, name: string, slug?: string) {
   const display = clean(name, 160);
   const key = keyOf(display);
   if (!key) return null;
   const short = shortName(display);
-  const known = await companyNamed(client, ownerId, key, short?.key);
+  const known = await companyNamed(client, ownerId, display, slug);
   if (known) {
     if (!known.exact) await addAlias(client, ownerId, known.id, { name: display, key });
     return known.id;
@@ -409,7 +412,11 @@ export async function ensureCompany(client: Query, ownerId: string, name: string
      ON CONFLICT (owner_id,key) DO NOTHING RETURNING id`,
     [randomUUID(), ownerId, display, key],
   );
-  const id = added.rows[0]?.id ?? (await companyNamed(client, ownerId, key))?.id ?? null;
+  const id = added.rows[0]?.id ?? (await companyNamed(client, ownerId, display, slug))?.id ?? null;
+  await client.query('DELETE FROM job_company_aliases WHERE owner_id=$1 AND key=$2', [
+    ownerId,
+    key,
+  ]);
   if (id && short) await addAlias(client, ownerId, id, short);
   return id;
 }
@@ -1519,17 +1526,19 @@ export function createJobCompanies(options: {
       name: string;
       key: string;
       linkedin_slug: string | null;
-      busy: boolean;
+      chat: number;
     }>(
-      `SELECT c.id,c.name,c.key,c.linkedin_slug,COALESCE(${applyState}='starting',false) OR EXISTS (SELECT 1 FROM tasks t
-         WHERE t.owner_id=c.owner_id AND t.id=c.apply_session_id AND t.state='open') AS busy
+      `SELECT c.id,c.name,c.key,c.linkedin_slug,CASE WHEN c.apply_session_id IS NULL THEN 0
+         WHEN ${applyState}='starting' THEN 3 WHEN ${applyState}='lost' THEN 1
+         ELSE (SELECT CASE WHEN t.state='open' THEN 3 ELSE 2 END FROM tasks t
+           WHERE t.owner_id=c.owner_id AND t.id=c.apply_session_id) END AS chat
        FROM job_companies c WHERE c.owner_id=$1 AND c.id=ANY($2::uuid[]) ORDER BY c.id FOR UPDATE`,
       [ownerId, ids],
     );
     const keep = rows.find((row) => row.id === ids[0]);
     const drop = rows.find((row) => row.id === ids[1]);
     if (!keep || !drop) throw failure('Company not found.', 404);
-    if (keep.busy && drop.busy)
+    if (keep.chat === 3 && drop.chat === 3)
       throw failure(
         'Both companies have an open apply chat. Tell Nod in one of them to stop, then merge.',
         409,
@@ -1543,17 +1552,15 @@ export function createJobCompanies(options: {
          AND NOT EXISTS (SELECT 1 FROM job_events WHERE owner_id=$1 AND source='apply-auto' AND source_ref=$2::uuid::text)`,
     );
     await move('UPDATE job_company_aliases SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
-    const chat = drop.busy ? 'd' : keep.busy ? 'k' : null;
-    const chatOf = (column: string) =>
-      chat
-        ? `${column}=${chat}.${column}`
-        : `${column}=CASE WHEN k.apply_session_id IS NULL THEN d.${column} ELSE k.${column} END`;
+    const chat = drop.chat > keep.chat ? 'd' : 'k';
     await move(`WITH d AS (DELETE FROM job_companies WHERE owner_id=$1 AND id=$3 RETURNING *)
       UPDATE job_companies k SET careers_url=COALESCE(k.careers_url,d.careers_url),
         status=CASE WHEN k.status='auto' THEN d.status ELSE k.status END,
         no_luck_at=CASE WHEN k.status='auto' THEN d.no_luck_at ELSE k.no_luck_at END,
         no_luck_by=CASE WHEN k.status='auto' THEN d.no_luck_by ELSE k.no_luck_by END,
-        ${['apply_session_id', 'apply_started_at', 'apply_by', 'apply_resume_at'].map(chatOf).join(',')},
+        ${['apply_session_id', 'apply_started_at', 'apply_by', 'apply_resume_at']
+          .map((column) => `${column}=${chat}.${column}`)
+          .join(',')},
         apply_origins=ARRAY(SELECT DISTINCT unnest(k.apply_origins||d.apply_origins)),
         outcome=CASE WHEN d.outcome_at>k.outcome_at OR k.outcome_at IS NULL THEN d.outcome ELSE k.outcome END,
         outcome_at=GREATEST(k.outcome_at,d.outcome_at),revision=k.revision+1,updated_at=now()
@@ -1600,17 +1607,17 @@ export function createJobCompanies(options: {
 
   async function onLinkedIn(client: Query, page: LinkedInCompany) {
     const bySlug = page.slug
-      ? ((
+      ? (
           await client.query<{ id: string }>(
-            'SELECT id FROM job_companies WHERE owner_id=$1 AND linkedin_slug=$2',
-            [ownerId, page.slug],
+            `SELECT id FROM job_companies WHERE owner_id=$1 AND linkedin_slug=$2
+             UNION ALL SELECT company_id FROM job_company_aliases WHERE owner_id=$1 AND key=$3 LIMIT 1`,
+            [ownerId, page.slug, slugKey(page.slug)],
           )
-        ).rows[0] ?? (await companyNamed(client, ownerId, slugKey(page.slug))))
+        ).rows[0]
       : undefined;
     if (bySlug) return bySlug.id;
-    const key = page.name ? keyOf(page.name) : '';
-    if (!page.name || !key) return null;
-    return (await companyNamed(client, ownerId, key, shortName(page.name)?.key))?.id ?? null;
+    if (!page.name || !keyOf(page.name)) return null;
+    return (await companyNamed(client, ownerId, page.name, page.slug))?.id ?? null;
   }
 
   async function pageCompany(client: Query, page: LinkedInCompany) {
@@ -1626,7 +1633,8 @@ export function createJobCompanies(options: {
     people: SeenPerson[],
   ) {
     const companyId =
-      (await onLinkedIn(client, page)) ?? (await ensureCompany(client, ownerId, page.name));
+      (await onLinkedIn(client, page)) ??
+      (await ensureCompany(client, ownerId, page.name, page.slug));
     if (!companyId)
       throw failure(`"${page.name}" isn't a company name Nod can use, so the invite wasn't saved.`);
     if (page.slug)

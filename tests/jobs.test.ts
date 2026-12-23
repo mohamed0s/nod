@@ -6510,14 +6510,23 @@ test(
             await s.jobs.execute(here, {
               action: 'source_update',
               pages: {
-                add: [{ url: 'https://fourth.example.net/jobs', company: 'Fourth Example' }],
+                add: [
+                  { url: 'https://fourth.example.net/jobs', company: 'Fourth Example' },
+                  { url: 'https://careers.pages-example.com/jobs' },
+                ],
                 remove: ['https://example.org/careers'],
               },
             }),
           );
           assert.deepEqual(
-            listed.pages.map((entry: { company: string }) => entry.company),
-            ['Fourth Example', 'Pages Example'],
+            listed.pages.map((entry: { company: string; enabled: boolean }) => [
+              entry.company,
+              entry.enabled,
+            ]),
+            [
+              ['Fourth Example', true],
+              ['Pages Example', true],
+            ],
           );
           assert.equal((await pageOf(companyId, s)).careersUrl, null);
           await assert.rejects(
@@ -6714,6 +6723,17 @@ test(
           assert.deepEqual(await names('renamed'), [
             ['Alias Example', 'ALIAS EXAMPLE, now Renamed Example', 'Alias Example (Zedland)'],
           ]);
+          const { ensureCompany } = await import('../src/server/job-companies.ts');
+          const page = (name: string, slug: string) =>
+            ensureCompany(db.pool, q.ownerId, name, slug);
+          await db.pool.query(
+            "UPDATE job_companies SET linkedin_slug='alias-example' WHERE id=$1",
+            [known],
+          );
+          assert.equal(await page('Alias Example (Global)', 'alias-example'), known);
+          const other = await page('Alias Example (Elsewhere)', 'alias-elsewhere');
+          assert.ok(other && other !== known);
+          assert.equal(await page('Alias Example', 'alias-example'), known);
           const long = await at('later-one', 'Later Example, formerly Older Example');
           assert.equal(await at('later-two', 'Later Example, Inc.'), long);
           const old = randomUUID();
@@ -6765,6 +6785,18 @@ test(
             [merged.postings.map((entry: { id: string }) => entry.id), merged.applyChat.id],
             [[job], chat],
           );
+          await db.pool.query('DELETE FROM tasks WHERE id=$1', [chat]);
+          const third = (await logged(person('merge-three', 'Third Name Example', 'invited')))
+            .companyId;
+          await db.pool.query('UPDATE job_companies SET apply_session_id=$2 WHERE id=$1', [
+            third,
+            other,
+          ]);
+          await db.pool.query(
+            "UPDATE job_companies SET apply_started_at=now()-interval '1 hour' WHERE id=$1",
+            [keep],
+          );
+          assert.equal((await body('POST', path, { from: third }, q)).applyChat.id, other);
           assert.deepEqual(
             [merged.aliases, merged.waves.invited, merged.linkedinUrl],
             [['Second Example'], 2, 'https://www.linkedin.com/company/second-example/'],

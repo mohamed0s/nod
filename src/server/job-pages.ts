@@ -65,7 +65,8 @@ export function createCareersPages(options: { pool: Pool; ownerId: string }) {
       );
     const { rowCount } = await client.query(
       `INSERT INTO job_career_pages(id,owner_id,url,url_key,company,company_key) VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (owner_id,url_key) DO NOTHING`,
+       ON CONFLICT (owner_id,url_key) DO UPDATE SET enabled=true,revision=job_career_pages.revision+1,updated_at=now()
+         WHERE NOT job_career_pages.enabled`,
       [
         randomUUID(),
         ownerId,
