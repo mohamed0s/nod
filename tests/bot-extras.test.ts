@@ -41,11 +41,15 @@ test(
     const { dataRoot, port, ownerId } = await import('../src/server/config.ts');
     const { createMemoryLearning } = await import('../src/server/memory-learning.ts');
     const { createVaultAccess } = await import('../src/server/vault-access.ts');
+    const { createLedger } = await import('../src/server/ledger.ts');
+    const { createPersonalService } = await import('../src/server/personal.ts');
+    const { createTaskObservations } = await import('../src/server/task-observations.ts');
 
     const acts = new Map<string, Act>();
     const seen = new Map<string, { data: any; owner: string; tools: string[]; text: string }>();
     const asked = new Set<string>();
     const checks: Array<Record<string, any>> = [];
+    const questions: string[] = [];
     const executed: Array<{ action: string; accountId?: string }> = [];
     let mailReads = 0;
     const curated: Array<{ task: string; input: string }> = [];
@@ -132,8 +136,10 @@ test(
               curated.push({ task, input: JSON.stringify(input) });
               return learn(task, input);
             }
-            if ('purpose' in input)
+            if ('purpose' in input) {
+              questions.push(JSON.stringify(input));
               return { text: 'Synthetic question?', question: 'Go on?', action: 'Go on' };
+            }
             if ('reply' in input)
               return {
                 answer: input.reply === 'Yes' ? 'yes' : input.reply === 'No' ? 'no' : 'other',
@@ -246,6 +252,22 @@ test(
         body: 'Hi',
       },
     });
+    const notes = async () => (await application.memory.load()).entries;
+    const note = (slug: string, text: string, bot?: string, extra: object = {}) =>
+      application.memory.edit((tree) => {
+        const now = new Date().toISOString();
+        tree.entries.push({
+          area: 'about',
+          slug,
+          text,
+          origin: 'stated',
+          updated: now,
+          edited: now,
+          sources: [],
+          ...(bot ? { bot } : {}),
+          ...extra,
+        });
+      });
     const limitOf = async (id: string) =>
       (
         await pool.query('SELECT app_limit AS apps,skill_limit AS skills FROM bots WHERE id=$1', [
@@ -254,13 +276,36 @@ test(
       ).rows[0];
 
     try {
+      const scout = await addBot('Scout', 100_001);
+      const other = await addBot('Other', 100_002);
+
+      await t.test('first-task ideas leave out what only a private bot was told', async () => {
+        await limit(scout, { memory: 'private' });
+        await note('onboarding', 'I bake bread.');
+        await note('onboarding', 'I race pigeons.', scout, { area: 'people' });
+        assert.equal((await notes()).length, 2);
+        await pool.query(
+          'INSERT INTO account_settings(owner_id,onboarding_completed,usage_data,traces) VALUES($1,true,false,false) ON CONFLICT(owner_id) DO UPDATE SET onboarding_completed=true',
+          [ownerId],
+        );
+        const welcomed = await request('POST', '/api/account/welcome', {});
+        assert.equal(welcomed.statusCode, 200, welcomed.body);
+        const posted = async () =>
+          (await pool.query('SELECT 1 FROM onboarding_suggestions WHERE posted_at IS NOT NULL'))
+            .rowCount;
+        for (let attempt = 0; attempt < 500 && !(await posted()); attempt++) await delay(20);
+        const ideas = curated.map(({ input }) => input).join();
+        assert.match(ideas, /I bake bread/);
+        assert.doesNotMatch(ideas, /pigeons/);
+        await application.memory.edit((tree) => void (tree.entries = []));
+        await limit(scout, { memory: 'shared' });
+      });
+
       const [work, home, calendar] = [
         await connect('gmail', 'work'),
         await connect('gmail', 'home'),
         await connect('googlecalendar', 'events'),
       ];
-      const scout = await addBot('Scout', 100_001);
-      const other = await addBot('Other', 100_002);
 
       await t.test('an app outside the limit is refused, for that bot only', async () => {
         await limit(scout, { apps: ['googlecalendar'] });
@@ -502,21 +547,6 @@ test(
         (await heard(botId, 'memory', { action, args })).result;
       const index = async (botId: string | undefined) =>
         seen.get((await heard(botId, 'skills', { action: 'list' })).turnId)!.owner;
-      const notes = async () => (await application.memory.load()).entries;
-      const note = (slug: string, text: string, bot?: string, sources: string[] = []) =>
-        application.memory.edit((tree) => {
-          const now = new Date().toISOString();
-          tree.entries.push({
-            area: 'about',
-            slug,
-            text,
-            origin: 'stated',
-            updated: now,
-            edited: now,
-            sources,
-            ...(bot ? { bot } : {}),
-          });
-        });
       const hourly = (curate: (request: { input: object }) => Promise<unknown>) =>
         createMemoryLearning({
           pool,
@@ -583,7 +613,10 @@ test(
 
         await note('pond', 'The pond is deep.', scout);
         await note('pond-2', 'The pond is deep.');
-        await note('source', 'Letters go out on Monday.', undefined, [said]);
+        await note('source', 'Letters go out on Monday.', undefined, {
+          sources: [said],
+          quote: 'Send the heron letter',
+        });
         const before = await notes();
         await limit(scout, { memory: 'shared' });
         for (const reader of others) assert.match(await everything(reader), /Heron is the hideout/);
@@ -591,11 +624,23 @@ test(
         await limit(scout, { memory: 'private' });
         assert.deepEqual(await notes(), before);
 
+        const skill = { description: 'Use when folding a card.', body: 'Fold it twice.' };
+        learn = (task) => (task === 'skill' ? { skill } : {});
+        await say(
+          scout,
+          'Fold the heron card',
+          async (call) =>
+            void (await call('skills', { action: 'save', name: 'card-folding', ...skill })),
+        );
         const sourced = async (reader?: null) =>
           JSON.stringify(await application.memory.view(reader));
-        assert.match(await sourced(), /heron letter/);
+        for (const text of [/Send the heron letter/, /Fold the heron card/])
+          assert.match(await sourced(), text);
+        assert.match(await sourced(null), /card-folding/);
         assert.doesNotMatch(await sourced(null), /heron/i);
-        const read = await memory(undefined, 'memory_read', { path: 'about/source' });
+        const source = { path: 'about/source' };
+        assert.match(await memory(scout, 'memory_read', source), /Send the heron letter/);
+        const read = await memory(undefined, 'memory_read', source);
         assert.match(read, /Letters go out on Monday/);
         assert.doesNotMatch(read, /heron/i);
         assert.doesNotMatch(await index(undefined), /heron/i);
@@ -719,24 +764,105 @@ test(
            SELECT $1,owner_id,action,'https://old.example.test',task,reason FROM vault_activity WHERE task LIKE '%heron club%'`,
           [randomUUID()],
         );
+        const earlier = new Set(seen.keys());
         const nod = async (tool: string, args: Record<string, unknown>) =>
           (await heard(undefined, tool, args, { covers: true })).result;
         const from = new Date().toISOString().slice(0, 10);
         const list = { action: 'schedule_list', args: { botId: scout } };
-        for (const [tool, args, shows] of [
+        const pause = { action: 'schedule_pause', args: { id: schedule } };
+        const change = (args: object) => ({
+          action: 'schedule_update',
+          args: { id: schedule, ...args },
+        });
+        const closed = async (calls: Array<[string, Record<string, unknown>, string]>) => {
+          for (const [tool, args, shows] of calls) {
+            const result = await nod(tool, args);
+            assert.ok(result.includes(shows), `${args.action}: ${result}`);
+            assert.doesNotMatch(result, /heron|club/i, `${args.action}`);
+          }
+        };
+        await closed([
           ['nod', { action: 'usage_get', args: { from } }, 'old.example.test'],
           ['nod', list, `"id":"${schedule}"`],
-          ['nod', { action: 'schedule_pause', args: { id: schedule } }, '"enabled":false'],
+          ['nod', change({ cron: '0 10 * * *' }), '"cron":"0 10 * * *"'],
+          ['nod', change({ prompt: 'Report' }), "can't read the instruction of Scout's schedule"],
+        ]);
+        const stored = await pool.query('SELECT prompt FROM schedules WHERE id=$1', [schedule]);
+        assert.equal(stored.rows[0].prompt, prompt);
+        const { turnId: asking } = await heard(undefined, 'nod', pause, { status: 'waiting' });
+        assert.match(questions.at(-1)!, /Scout/);
+        assert.doesNotMatch(questions.at(-1)!, /heron/i);
+        const question = (
+          await pool.query('SELECT confirmation_message_id AS id FROM approvals WHERE turn_id=$1', [
+            asking,
+          ])
+        ).rows[0].id;
+        await say(undefined, 'Yes', undefined, { replyToMessageId: question });
+        await closed([
+          ['nod', pause, '"enabled":false'],
+          ['nod', { action: 'usage_get', args: { from } }, '(private)'],
           ['bot', { action: 'list' }, '"openTasks":1'],
           ['bot', { action: 'update', id: scout, job: 'Birds' }, '"job":"Birds"'],
           ['task', { action: 'stop', id: task }, `"id":"${task}"`],
-        ] as const) {
-          const result = await nod(tool, args);
-          assert.ok(result.includes(shows), `${args.action}: ${result}`);
-          assert.doesNotMatch(result, /heron|club/i, args.action);
-        }
+        ]);
+        const { rows: mine } = await pool.query(
+          'SELECT id FROM turns WHERE bot_id IS NULL AND id=ANY($1::uuid[])',
+          [[...seen.keys()].filter((id) => !earlier.has(id))],
+        );
+        const told = mine.map(({ id }) => `${seen.get(id)!.owner}\n${seen.get(id)!.text}`).join();
+        assert.match(told, /executed once by the trusted worker/);
+        assert.doesNotMatch(told, /heron|club/i);
         assert.match((await heard(scout, 'nod', list)).result, /Two herons today/);
         assert.match((await request('GET', '/api/schedules')).body, /Two herons today/);
+
+        const { report } = createLedger({ pool, ownerId });
+        const [all, open] = [(await report()).entries, (await report(null)).entries];
+        assert.match(JSON.stringify(all), /Send the heron letter/);
+        assert.equal(open.length, all.length);
+        assert.doesNotMatch(JSON.stringify(open), /heron/i);
+        const letter = all.find(({ title }) => title.startsWith('Send the heron letter'))!;
+        assert.ok(letter.actions[0]?.target);
+        const { title, actions } = open.find(({ id }) => id === letter.id)!;
+        assert.deepEqual([title, actions[0]?.target], ['(private)', undefined]);
+
+        await pool.query(
+          `UPDATE tasks SET state='open',main_message_id=(SELECT id FROM messages WHERE bot_id IS NULL LIMIT 1) WHERE id=$1`,
+          [task],
+        );
+        const observed = async (reports: boolean) => {
+          await pool.query('UPDATE tasks SET report_main=$2 WHERE id=$1', [task, reports]);
+          const work = createTaskObservations(pool, ownerId, (value) => value);
+          return JSON.stringify(await work.read('tasks', {}, AbortSignal.timeout(10_000)));
+        };
+        assert.match(await observed(true), /Count herons/);
+        assert.doesNotMatch(await observed(false), /heron/i);
+
+        const model = { connectionId: randomUUID(), modelId: 'fixture', effort: 'medium' };
+        await pool.query('UPDATE schedules SET model=$2 WHERE id=$1', [schedule, model]);
+        const models = async (turnId: string) =>
+          JSON.stringify(
+            await createPersonalService({
+              pool,
+              ownerId,
+              models: { view: () => ({ connections: [] }) },
+              taskModels: { list: async () => [{ id: task, title: 'Count herons', botId: scout }] },
+            } as never).manage('models_get', {}, { sourceMessageId: null, turnId }),
+          );
+        const hidden = await models(asking);
+        for (const id of [schedule, task]) assert.ok(hidden.includes(id));
+        assert.doesNotMatch(hidden, /heron/i);
+        assert.match(await models(run.json().turnId), /Heron report.*Count herons/);
+
+        await pool.query('UPDATE schedules SET enabled=true WHERE id=$1', [schedule]);
+        const same = {
+          title: 'Heron report',
+          prompt: 'Report',
+          kind: 'recurring',
+          cron: '0 10 * * *',
+          timeZone: 'UTC',
+          botId: scout,
+        };
+        await closed([['nod', { action: 'schedule_create', args: same }, '"existing":true']]);
 
         await limit(scout, { memory: 'shared' });
         assert.match(await nod('nod', list), /Two herons today/);

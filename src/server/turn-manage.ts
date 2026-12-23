@@ -147,8 +147,10 @@ export function createTurnManage(options: {
       const input: Record<string, unknown> =
         prepared?.input ?? (await personal.validateReview(action, args));
       const current = prepared?.before ?? undefined;
-      if (action === 'schedule_pause' && current?.enabled === false)
-        return personal.getSchedule(String(input.id));
+      const shown = current && (await personal.readSchedule(String(input.id), turn.turnId));
+      if (action === 'schedule_pause' && current?.enabled === false) return shown;
+      if (action === 'schedule_update' && input.prompt !== undefined)
+        await personal.assertInstructionOpen(String(input.id), turn.turnId, prepared?.botName);
       const preferences =
         action === 'notification_preferences_update' ? await triage.getPreferences() : undefined;
       const rule = 'notificationRule' in input ? preferences?.notificationRule : undefined;
@@ -203,7 +205,9 @@ export function createTurnManage(options: {
           ...(prepared?.botName ? { botName: prepared.botName } : {}),
           ...(targetModel ? { targetModel } : {}),
           ...(verdict.confirm ? askedBecause(verdict) : {}),
-          ...(current ? { schedule: current } : {}),
+          ...(current
+            ? { schedule: { ...current, title: shown!.title, prompt: shown!.prompt } }
+            : {}),
           ...(rule === undefined ? {} : { currentNotificationRule: rule }),
           ...(rules === undefined ? {} : { currentRules: rules }),
         },

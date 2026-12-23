@@ -1688,7 +1688,7 @@ async function initializeApplication(
     const work =
       scope === 'schedule'
         ? id
-          ? `the schedule "${(await personal.getSchedule(id)).title}"`
+          ? `the schedule "${(await personal.readSchedule(id, turnId)).title}"`
           : 'the schedule being created'
         : scope === 'task'
           ? id
@@ -3918,7 +3918,7 @@ async function initializeApplication(
       commandReply: async (command) => {
         const now = new Date();
         if (command === 'usage') {
-          const report = await ledger.report();
+          const report = await ledger.report(null);
           const pdf = usagePdf(report, now);
           const name = usageFileName(now);
           return async (client, threadId) => {

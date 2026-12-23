@@ -69,7 +69,7 @@ export const closedTask = (task: Task): Task => ({
   steps: [],
 });
 
-export const closedSchedule = (schedule: Schedule): Schedule => ({
+export const closedSchedule = <T extends Schedule>(schedule: T): T => ({
   ...schedule,
   title: closedTitle,
   prompt: '',

@@ -614,16 +614,19 @@ export function createMemoryService(options: {
     const all = (await load()).tree;
     const tree = reader === undefined ? all : visibleTree(all, modes, reader);
     const ids = [...new Set([...tree.entries, ...tree.archive].flatMap((entry) => entry.sources))];
-    const found = await sources(ids, reader === undefined ? undefined : readableBy(modes, reader));
+    const readable = reader === undefined ? undefined : readableBy(modes, reader);
+    const found = await sources(ids, readable);
     const learnedIn = tree.skills.flatMap((skill) => skill.turn ?? []);
     const turns = new Map(
       learnedIn.length
         ? (
             await options.pool.query(
-              'SELECT id,left(prompt,200) AS prompt FROM turns WHERE owner_id=$1 AND id=ANY($2::uuid[])',
+              'SELECT id,bot_id,left(prompt,200) AS prompt FROM turns WHERE owner_id=$1 AND id=ANY($2::uuid[])',
               [options.ownerId, learnedIn],
             )
-          ).rows.map((row) => [row.id as string, String(row.prompt)])
+          ).rows
+            .filter((row) => !readable || readable({ bot: row.bot_id ?? undefined }))
+            .map((row) => [row.id as string, String(row.prompt)])
         : [],
     );
     return memoryView(

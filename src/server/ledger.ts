@@ -27,7 +27,7 @@ import { becauseOf, type TrustBasis } from './trust-basis.ts';
 import { workKindSql, workOriginSql } from './turn-chain.ts';
 import { recordedAction, toolTitle } from './action-presentation.ts';
 import { workspaceCommandsSql, workspaceCommand } from './workspace-commands.ts';
-import { readableChatSql, type Reader } from './bot-memory.ts';
+import { closedTitle, readableChatSql, type Reader } from './bot-memory.ts';
 import { createTimeZoneFunction, ownerTimeZoneSql as zone } from './preferences.ts';
 import { formattingLocale, localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { UsageReport } from './usage-report.ts';
@@ -1091,6 +1091,7 @@ export function createLedger({
     end,
     limit,
     reader,
+    masked = false,
   }: {
     before?: { at: string; id: string };
     after?: { at: string; id: string } | null;
@@ -1099,9 +1100,11 @@ export function createLedger({
     end?: Date | null;
     limit: number | null;
     reader?: Reader;
+    masked?: boolean;
   }) {
+    const readable = reader === undefined ? 'true' : readableChatSql('u', reader);
     const { rows } = await pool.query(
-      `SELECT u.id,u.source,u.source_id,u.channel,u.status,u.error,u.created_at,
+      `SELECT ${masked ? `NOT ${readable}` : 'false'} AS closed,u.id,u.source,u.source_id,u.channel,u.status,u.error,u.created_at,
          to_char(u.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor,
          (SELECT m.id FROM messages m JOIN threads th ON th.id=m.thread_id
            WHERE m.owner_id=$1 AND th.owner_id=$1 AND th.archived_at IS NULL AND m.hidden_at IS NULL
@@ -1126,7 +1129,7 @@ export function createLedger({
              'billing',CASE WHEN cost_usd IS NULL AND details ? 'estimateUsd' THEN 'plan' ELSE 'api' END)) AS models
          FROM model_usage WHERE turn_id=u.id AND owner_id=$1) c ON true
        WHERE u.owner_id=$1 AND ($2::timestamptz IS NULL OR (u.created_at,u.id)<($2,$3::uuid))
-         AND ($4::uuid IS NULL OR u.session_id=$4)${reader === undefined ? '' : ` AND ${readableChatSql('u', reader)}`}
+         AND ($4::uuid IS NULL OR u.session_id=$4) AND ${masked ? 'true' : readable}
          AND ($5::timestamptz IS NULL OR u.created_at>=$5) AND ($6::timestamptz IS NULL OR u.created_at<$6)
          AND ($8::timestamptz IS NULL OR (u.created_at,u.id)>($8,$9::uuid))
          AND (c.used>0 OR EXISTS(SELECT 1 FROM app_actions a WHERE a.turn_id=u.id AND a.owner_id=$1))
@@ -1149,8 +1152,9 @@ export function createLedger({
       messageId: row.message_id ?? null,
       at: row.created_at.toISOString(),
       ...describe(row),
+      ...(row.closed ? { title: closedTitle } : {}),
       channel: String(row.channel).split(':')[0]!,
-      error: row.status === 'failed' ? row.error : null,
+      error: row.status === 'failed' && !row.closed ? row.error : null,
       costUsd: row.cost > 0 ? row.cost : null,
       ...(row.cost > 0
         ? {}
@@ -1173,9 +1177,9 @@ export function createLedger({
           said: boolean;
           whole: boolean | null;
         }): TrustAction => {
-          const because = reasonOf(item.basis, item.said, item.whole);
+          const because = row.closed ? undefined : reasonOf(item.basis, item.said, item.whole);
           return {
-            ...recordedAction(item.action, item.target),
+            ...recordedAction(item.action, row.closed ? null : item.target),
             ...(because ? { because } : {}),
             ...(item.basis?.kind === 'read' ? { read: true as const } : {}),
           };
@@ -1185,12 +1189,18 @@ export function createLedger({
     return { entries, cursors };
   }
 
-  async function entries(before?: { at: string; id: string }, session?: string, reader?: Reader) {
+  async function entries(
+    before?: { at: string; id: string },
+    session?: string,
+    reader?: Reader,
+    masked = false,
+  ) {
     const { entries: rows, cursors } = await select({
       before,
       session,
       limit: pageSize + 1,
       reader,
+      masked,
     });
     const page = rows.slice(0, pageSize);
     return {
@@ -1296,7 +1306,7 @@ export function createLedger({
     return { entries, next: cursors.at(-1) ?? null };
   }
 
-  async function read(reader?: Reader): Promise<TrustView> {
+  async function read(reader?: Reader, masked = false): Promise<TrustView> {
     const [summary, daily, page, current, preparation] = await Promise.all([
       pool.query(
         `WITH usage_window AS (
@@ -1333,7 +1343,7 @@ export function createLedger({
          FROM model_usage WHERE owner_id=$1 AND created_at>=${monthStart} GROUP BY 1`,
         [ownerId],
       ),
-      entries(undefined, undefined, reader),
+      entries(undefined, undefined, reader, masked),
       limits(),
       preparationLimit(),
     ]);
@@ -1368,13 +1378,13 @@ export function createLedger({
     };
   }
 
-  async function report(): Promise<UsageReport> {
-    const view = await read();
+  async function report(reader?: Reader): Promise<UsageReport> {
+    const view = await read(reader, true);
     const start = Date.parse(view.month.start);
     const items = [...view.entries];
     let next = view.next;
     while (next && Date.parse(next.at) >= start) {
-      const page = await entries(next);
+      const page = await entries(next, undefined, reader, true);
       items.push(...page.entries);
       next = page.next;
     }

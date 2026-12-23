@@ -148,7 +148,7 @@ Nod finishes an action that has already started before it checks in. If the mode
 
 ## Check usage from Telegram or WhatsApp
 
-Send `/usage` for a summary written by your selected model. That model call counts toward usage. Telegram and the WhatsApp QR connection also receive this month's statement as a PDF. With the WhatsApp Cloud API, open Nod to get it.
+Send `/usage` for a summary written by your selected model. That model call counts toward usage. Telegram and the WhatsApp QR connection also receive this month's statement as a PDF. Nod can read that file, so it lists what you asked a bot with [private memory](/use/bots/#keep-a-bots-memory-private) as **(private)**. **Settings > Usage** shows the full list. With the WhatsApp Cloud API, open Nod to get it.
 
 ## Ask Nod
 

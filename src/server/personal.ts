@@ -215,6 +215,33 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     return input;
   }
 
+  async function readerOf(
+    turnId?: string,
+    client?: PoolClient,
+  ): Promise<Awaited<ReturnType<typeof chatReader>>> {
+    if (!turnId) return () => true;
+    return chatReader(client ?? pool, ownerId, await turnChat(turnId, client ?? pool));
+  }
+
+  async function shownSchedules(items: Schedule[], turnId?: string, client?: PoolClient) {
+    const readable = await readerOf(turnId, client);
+    return items.map((item) => (readable(item.botId) ? item : closedSchedule(item)));
+  }
+
+  async function readSchedule(id: string, turnId?: string) {
+    return (await shownSchedules([await schedules.get(id)], turnId))[0]!;
+  }
+
+  async function assertInstructionOpen(id: string, turnId: string, owner = 'Nod') {
+    if ((await readerOf(turnId))((await schedules.get(id)).botId)) return;
+    throw Object.assign(
+      new Error(
+        `This chat can't read the instruction of ${owner}'s schedule, because its memory is private. A new instruction would replace it unseen, so nothing was changed. The owner can ask for the change in ${owner}'s own chat, or edit the schedule on the Scheduled page.`,
+      ),
+      { statusCode: 403, notRun: true },
+    );
+  }
+
   async function manage(
     action: string,
     args: Record<string, unknown>,
@@ -226,15 +253,8 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     },
     options?: { expectedRules?: string; expectedNotificationRule?: string; client?: PoolClient },
   ) {
-    const open = async (): Promise<Awaited<ReturnType<typeof chatReader>>> => {
-      if (!provenance?.turnId) return () => true;
-      const database = options?.client ?? pool;
-      return chatReader(database, ownerId, await turnChat(provenance.turnId, database));
-    };
-    const shown = async (items: Schedule[]) => {
-      const readable = await open();
-      return items.map((item) => (readable(item.botId) ? item : closedSchedule(item)));
-    };
+    const open = () => readerOf(provenance?.turnId, options?.client);
+    const shown = (items: Schedule[]) => shownSchedules(items, provenance?.turnId, options?.client);
     const saved = async (item: Schedule) =>
       savedSchedule((await shown([item]))[0]!, provenance?.turnId, options?.client);
     if (action === 'notification_preferences_get') return preferences.get();
@@ -325,12 +345,12 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     }
     if (action === 'schedule_record_observation')
       return schedules.recordObservation(provenance?.turnId ?? '', args, options?.client);
-    if (action === 'schedule_create')
-      return savedSchedule(
-        await schedules.create(args, provenance, options?.client),
-        provenance?.turnId,
-        options?.client,
-      );
+    if (action === 'schedule_create') {
+      const made = await schedules.create(args, provenance, options?.client);
+      return 'existing' in made
+        ? saved(made)
+        : savedSchedule(made, provenance?.turnId, options?.client);
+    }
     if (action === 'schedule_update') {
       const { id, ...input } = args;
       return saved(
@@ -543,6 +563,8 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     listSchedules: schedules.list,
     planFirstBrief: schedules.planFirstBrief,
     getSchedule: schedules.get,
+    readSchedule,
+    assertInstructionOpen,
     removeSchedule: schedules.remove,
     manage,
     recall,

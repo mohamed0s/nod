@@ -18,11 +18,11 @@ With [bots](/use/bots/), there is still one memory. A note saved from a bot's ch
 The owner can close a bot's notes with its [memory setting](/use/bots/#keep-a-bots-memory-private), stored in `bots.memory_mode` as `shared`, `private` or `separate`. Notes keep only the bot's ID, so who may read one is worked out from that setting each time memory is read, in [`src/server/bot-memory.ts`](https://github.com/n8n-io/nod/blob/main/src/server/bot-memory.ts). Changing the setting moves or copies no note. The reader is the bot of the turn, or Nod, and the same rule covers:
 
 - the index in the prompt, `memory_find`, `memory_read` and recall;
-- the source messages of a note: one from a chat the reader can't read is given as missing;
+- the source messages of a note and the request a skill was learned from: one from a chat the reader can't read is given as missing;
 - `history_search`, also with `chats: all` and `around`, and `usage_get`, by the chat of each message, turn or sign-in;
-- `schedule_list`, a changed schedule, `models_get`, `bot list` and a stopped task, which keep IDs, status and times but no titles, instructions or results;
+- `schedule_list`, `models_get`, `bot list`, a stopped task and any schedule an action returns, which keep IDs, status and times but no titles, instructions or results. The approval question and the log entry for changing such a schedule leave them out too, and `schedule_update` refuses a new instruction from a chat that can't read the current one;
 - what the memory model sees when it saves a note, and the language preferences used for approval questions;
-- `/memory` from a chat app, [schedule ideas](/use/schedules/#ideas-from-your-messages), a [new bot's first ideas](/use/bots/#add-a-bot) and the open tasks Nod checks in the background, which all read as Nod.
+- `/memory` and the `/usage` statement from a chat app, where a closed chat's requests are listed as `(private)`, and [schedule ideas](/use/schedules/#ideas-from-your-messages), a [new bot's first ideas](/use/bots/#add-a-bot) and the open tasks Nod checks in the background, which all read as Nod.
 
 A change made from a chat works on the notes that chat can read. The others are set aside and put back unchanged, and a new note whose address is taken by a hidden one gets a number at the end. Hourly learning runs apart for each private bot: one model call for its messages and its notes, and one for everyone else's. If the setting changes during that call, the batch is left for the next hour. A removed bot keeps its setting, so its private notes stay readable only by the owner.
 
