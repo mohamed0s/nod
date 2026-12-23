@@ -648,6 +648,7 @@ export function createJobMail(options: {
   ownerId: string;
   companies: Pick<JobCompaniesHelper, 'setStatus' | 'askedAbout'>;
   followUpDays: (client: Query) => Promise<number>;
+  quietUntil?: () => Promise<Date | null>;
   ownProfiles: (client: Query) => Promise<string[]>;
   timeZone: () => Promise<string>;
   mailboxes?: () => Promise<Array<{ id: string; address: string }>>;
@@ -1019,14 +1020,16 @@ export function createJobMail(options: {
   }
 
   async function ping(client: Query, text: string) {
-    if (!options.notify) return;
+    if (!options.notify) return false;
     await client.query('SAVEPOINT job_mail_ping');
     try {
-      await options.notify(client, { text, fallback: text });
+      const sent = await options.notify(client, { text, fallback: text });
       await client.query('RELEASE SAVEPOINT job_mail_ping');
+      return sent;
     } catch (error) {
       await client.query('ROLLBACK TO SAVEPOINT job_mail_ping');
       logFailure('job_mail_ping_failed', error);
+      return false;
     }
   }
 
@@ -1080,8 +1083,9 @@ export function createJobMail(options: {
   async function fresh(client: Query) {
     const { rows } = await client.query<{ fresh: boolean }>(
       `SELECT p.mail_account IS NULL OR s.id IS NULL OR NOT s.enabled OR (p.mail_failure IS NULL
-           AND s.next_run_at>now() AND NOT EXISTS (SELECT 1 FROM schedule_runs r JOIN turns u ON u.id=r.turn_id
-             WHERE r.owner_id=s.owner_id AND r.schedule_id=s.id AND u.status IN ('queued','running','waiting'))) AS fresh
+           AND s.next_run_at>now() AND s.skipped='[]'::jsonb AND NOT EXISTS (SELECT 1 FROM schedule_runs r
+             WHERE r.owner_id=s.owner_id AND r.schedule_id=s.id
+               AND r.created_at>COALESCE((p.mail_run->>'at')::timestamptz,'-infinity'))) AS fresh
        FROM job_profile p LEFT JOIN schedules s ON s.owner_id=p.owner_id AND s.id=p.mail_schedule_id
        WHERE p.owner_id=$1`,
       [ownerId],
@@ -1095,7 +1099,8 @@ export function createJobMail(options: {
       hour: '2-digit',
       hourCycle: 'h23',
     }).format(at);
-    if (Number(hour) < 9 || Number(hour) > 20 || !(await fresh(client))) return;
+    if (Number(hour) < 9 || Number(hour) > 20 || (await options.quietUntil?.())) return;
+    if (!(await fresh(client))) return;
     const recent = await client.query(
       `SELECT 1 FROM job_events WHERE owner_id=$1 AND kind='follow_up_ping'
          AND created_at>now()-interval '20 hours' LIMIT 1`,
@@ -1115,14 +1120,9 @@ export function createJobMail(options: {
        ORDER BY since,p.id LIMIT 20`,
       [ownerId, await options.followUpDays(client)],
     );
-    for (const row of rows)
-      await client.query(
-        `INSERT INTO job_events(id,owner_id,kind,source,source_ref,person_id)
-         VALUES($1,$2,'follow_up_ping','follow-up',$3,$4) ON CONFLICT (owner_id,source,source_ref) DO NOTHING`,
-        [randomUUID(), ownerId, `${row.id}:${Math.floor(row.since.getTime() / 1000)}`, row.id],
-      );
-    if (rows.length)
-      await ping(
+    const sent =
+      rows.length > 0 &&
+      (await ping(
         client,
         [
           'Time to follow up on LinkedIn:',
@@ -1133,6 +1133,12 @@ export function createJobMail(options: {
           '',
           'Write it in your own words, or ask Nod for a draft, then select Followed up on the Jobs page.',
         ].join('\n'),
+      ));
+    for (const row of sent ? rows : [])
+      await client.query(
+        `INSERT INTO job_events(id,owner_id,kind,source,source_ref,person_id)
+         VALUES($1,$2,'follow_up_ping','follow-up',$3,$4) ON CONFLICT (owner_id,source,source_ref) DO NOTHING`,
+        [randomUUID(), ownerId, `${row.id}:${Math.floor(row.since.getTime() / 1000)}`, row.id],
       );
   }
 
@@ -1360,6 +1366,12 @@ export function createJobMail(options: {
         }
         if (found.kind === 'already') {
           await claim(client, mail, 'mail_already', kind, { person: found.person.id });
+          if (isMessage)
+            await client.query(
+              `UPDATE job_people SET replied_at=GREATEST(replied_at,$3::timestamptz),revision=revision+1,updated_at=now()
+               WHERE owner_id=$1 AND id=$2 AND status='replied' AND replied_at<$3::timestamptz`,
+              [ownerId, found.person.id, mail.date],
+            );
           return 'already';
         }
         if (isAccept) {
@@ -1374,6 +1386,10 @@ export function createJobMail(options: {
           return 'done';
         }
         if (found.person.status !== 'asked') {
+          const told = await client.query(
+            "SELECT 1 FROM job_events WHERE owner_id=$1 AND kind='mail_person_first' AND person_id=$2 LIMIT 1",
+            [ownerId, found.person.id],
+          );
           await claim(client, mail, 'mail_person_first', found.by, { person: found.person.id });
           if (found.person.status === 'invited') {
             await options.companies.setStatus(client, found.person.id, 'accepted', mail.date);
@@ -1383,7 +1399,7 @@ export function createJobMail(options: {
               company: found.person.company,
               by: found.by,
             });
-          } else
+          } else if (!told.rowCount)
             await ping(
               client,
               [
@@ -1840,9 +1856,10 @@ export function createJobMail(options: {
         name: string;
         profile_key: string;
         company: string;
-        asked_at: Date;
+        asked_at: Date | null;
+        since: Date;
       }>(
-        `SELECT p.id,p.name,p.profile_key,c.name AS company,p.asked_at FROM job_people p
+        `SELECT p.id,p.name,p.profile_key,c.name AS company,p.asked_at,${followSince} AS since FROM job_people p
          JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
          WHERE p.owner_id=$1 AND ${followDue('$2')}
          ORDER BY ${followSince},p.id LIMIT 100`,
@@ -1919,8 +1936,8 @@ export function createJobMail(options: {
         personId: row.id,
         name: row.name || row.profile_key,
         company: row.company,
-        askedAt: row.asked_at.toISOString(),
-        dueAt: new Date(row.asked_at.getTime() + days * day).toISOString(),
+        askedAt: (row.asked_at ?? row.since).toISOString(),
+        dueAt: new Date(row.since.getTime() + days * day).toISOString(),
       })),
     };
   }

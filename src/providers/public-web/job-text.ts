@@ -100,6 +100,7 @@ export function createJobTexts(
           signal,
           maxBytes: mostBytes,
           metadata: false,
+          purpose: 'download',
         });
         const { hostname } = new URL(address);
         if (response.status === 404 || response.status === 410) return null;

@@ -362,12 +362,7 @@ export function createJobDrafts(options: {
         missing: row.draft_missing,
         editedBy: row.draft_state === 'edited' ? (row.draft_edited_by ?? 'owner') : null,
         at: row.draft_at?.toISOString() ?? null,
-        otherPosition: Boolean(
-          template &&
-          row.draft &&
-          usedPlaceholders(template.body).some((name) => name === 'programme' || name === 'role') &&
-          !namesOpening(row.draft, savedOpening(row.opening)),
-        ),
+        otherPosition: Boolean(row.draft && !namesOpening(row.draft, savedOpening(row.opening))),
       };
     };
   }
@@ -420,7 +415,9 @@ export function createJobDrafts(options: {
       `${plain(row.name) || row.profile_key} accepted your invite at ${plain(row.company_name)}.`,
       ...(opening && draft?.text
         ? [
-            `Asks about: ${plain(openingName(opening))}${opening.by === 'guess' ? " (Nod's pick, change it on their card if it's wrong)" : ''}`,
+            namesOpening(draft.text, opening)
+              ? `Asks about: ${plain(openingName(opening))}${opening.by === 'guess' ? " (Nod's pick, change it on their card if it's wrong)" : ''}`
+              : `The message doesn't mention ${plain(openingName(opening))}, the job saved for them. Check it before you send it.`,
           ]
         : []),
       ...others,
@@ -514,6 +511,7 @@ export function createJobDrafts(options: {
     request: {
       automatic?: boolean;
       inputs?: OpeningInputs;
+      completing?: boolean;
       replace?: boolean;
       moved?: boolean;
     } = {},
@@ -529,7 +527,7 @@ export function createJobDrafts(options: {
     const templates = await options.templates(client);
     const typed = Object.values(request.inputs ?? {}).some(Boolean);
     const opening = typed
-      ? await options.openings.typed(client, row, request.inputs!)
+      ? await options.openings.typed(client, row, request.inputs!, request.completing)
       : await options.openings.forPerson(client, row);
     const before = savedOpening(row.opening);
     const moved =
@@ -550,6 +548,12 @@ export function createJobDrafts(options: {
            WHERE owner_id=$1 AND id=$2`,
           [ownerId, id, missing, opening && JSON.stringify(opening)],
         );
+      else if (row.draft_state !== 'edited')
+        await client.query('UPDATE job_people SET draft_reason=$3 WHERE owner_id=$1 AND id=$2', [
+          ownerId,
+          id,
+          `Nod couldn't make this message again: it needs ${needs(missing)}. So this is still the one from before.`,
+        ]);
       await ready(client, id);
       return { saved: false, missing, state: cleared ? 'missing' : row.draft_state };
     }

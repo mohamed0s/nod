@@ -62,12 +62,15 @@ export function namesOpening(text: string, opening: Named | null) {
 export const drops = (text: string, base: string, words: string[]) =>
   words.some((entry) => fold(base).includes(fold(entry)) && !fold(text).includes(fold(entry)));
 
+const address =
+  /\b(?!(?:asp|vb|ado|ml|socket)\.(?:net|io)\b)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:com|net|org|io|me|co|ly|app|dev|xyz|info|link|site|online|top|ru|cn)\b(?:\/\S*)?/giu;
 const contact =
   /\[([^\]\n]*)\]\([^)\n]*\)|\b[a-z][a-z\d+.-]*:\/\/\S+|\bwww\.\S+|\b(?:tg|mailto|tel|sms|javascript|data):\S+|[\w.+-]+@[\w-]+\.[\w.-]+|(?<![\w@])@\w+|\+?\d(?:[\s().-]?\d){8,}/gi;
 function fromPosting(value: string): string {
   const kept = word(
     value
       .replace(contact, ' $1 ')
+      .replace(address, ' ')
       .replace(/[([][\s,;]*[)\]]|[<>`]/g, ' ')
       .replace(/\s+/g, ' '),
   );
@@ -163,6 +166,16 @@ export function createJobOpenings(options: {
   async function named(client: Query, companyId: string, id: string) {
     const posting = await known(client, companyId, id);
     if (!posting) throw failure("That posting isn't one of this person's company's postings.", 404);
+    if (posting.closed)
+      throw failure(
+        "That job is closed: it's no longer in the company's hiring system. Choose another one.",
+        409,
+      );
+    if (posting.status === 'skipped')
+      await client.query(
+        "UPDATE job_postings SET status='shortlisted',revision=revision+1,updated_at=now() WHERE owner_id=$1 AND id=$2",
+        [ownerId, id],
+      );
     return ofPosting(posting, 'owner');
   }
 
@@ -177,7 +190,15 @@ export function createJobOpenings(options: {
 
   async function usable(client: Query, companyId: string, value: unknown) {
     const opening = savedOpening(value);
-    if (!opening?.postingId) return opening?.by === 'owner' ? opening : null;
+    if (!opening) return null;
+    if (!opening.postingId) {
+      if (opening.by === 'owner') return opening;
+      const { here, role } = await programmes(client, companyId);
+      if (opening.title) return opening.title === role ? null : opening;
+      const entry = here.find((known) => fold(known.name) === fold(opening.programme));
+      const track = entry?.tracks.find((known) => fold(known) === fold(opening.track));
+      return entry ? ofProgramme(entry, 'guess', word(track)) : null;
+    }
     const posting = await known(client, companyId, opening.postingId);
     if (!posting || posting.closed) return null;
     const fits = opening.by === 'owner' ? posting.status !== 'skipped' : worthAsking(posting);
@@ -223,17 +244,21 @@ export function createJobOpenings(options: {
     client: Query,
     person: { company_id: string; opening: unknown },
     inputs: OpeningInputs,
+    completing = false,
   ): Promise<StoredOpening> {
     const role = word(inputs.role);
     const programme = word(inputs.programme);
-    const before = inputs.postingId
-      ? await named(client, person.company_id, inputs.postingId)
-      : both(await options.uses(client)) || !(role || programme)
+    const saved =
+      both(await options.uses(client)) || !(role || programme)
         ? await forPerson(client, person)
         : null;
+    const kept = completing || saved?.by === 'owner' || !(role || programme) ? saved : null;
+    const before = inputs.postingId
+      ? await named(client, person.company_id, inputs.postingId)
+      : kept;
     const moved = programme && before?.programme && fold(before.programme) !== fold(programme);
     return {
-      by: 'owner',
+      by: role || programme || inputs.postingId ? 'owner' : (before?.by ?? 'owner'),
       ...(before?.postingId && (inputs.postingId || !role) ? { postingId: before.postingId } : {}),
       title: role || (before?.title ?? ''),
       programme: programme || (before?.programme ?? ''),
@@ -304,12 +329,32 @@ export function createJobOpenings(options: {
   }
 
   async function adopt(client: Query) {
-    const { rows } = await client.query<{ id: string; company_id: string; draft: string }>(
-      `SELECT id,company_id,draft FROM job_people
-       WHERE owner_id=$1 AND opening IS NULL AND status IN ('invited','accepted')`,
+    const { rows } = await client.query<{
+      id: string;
+      company_id: string;
+      draft: string;
+      inputs: OpeningInputs | null;
+    }>(
+      `SELECT p.id,p.company_id,p.draft,to_jsonb(p)->'draft_inputs' AS inputs FROM job_people p
+       WHERE p.owner_id=$1 AND p.opening IS NULL AND p.status IN ('invited','accepted')`,
       [ownerId],
     );
     for (const row of rows) {
+      const { postingId, ...given } = row.inputs ?? {};
+      const posting = postingId ? await known(client, row.company_id, postingId) : undefined;
+      if (posting || Object.values(given).some(Boolean)) {
+        const opening = await typed(
+          client,
+          { company_id: row.company_id, opening: null },
+          { ...given, ...(posting && !posting.closed ? { postingId } : {}) },
+        );
+        await client.query('UPDATE job_people SET opening=$3 WHERE owner_id=$1 AND id=$2', [
+          ownerId,
+          row.id,
+          JSON.stringify(opening),
+        ]);
+        continue;
+      }
       const best = await forCompany(client, row.company_id);
       const { fitting } = await programmes(client, row.company_id);
       const others = row.draft

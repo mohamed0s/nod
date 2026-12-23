@@ -219,7 +219,8 @@ type PersonState = {
   declined_at: string | null;
   follow_up_at?: string | null;
 };
-type WaveSettings = Pick<JobProfile, 'noLuck' | 'waves' | 'inviteLimits'>;
+type NoLuckRule = Pick<JobProfile, 'noLuck' | 'waves'> & { smallFrom?: number };
+type WaveSettings = NoLuckRule & Pick<JobProfile, 'inviteLimits'>;
 export type CompanySettings = WaveSettings & Pick<JobProfile, 'applyLimits'>;
 
 function chanceEnd(person: PersonState, limits: JobProfile['noLuck']) {
@@ -227,7 +228,7 @@ function chanceEnd(person: PersonState, limits: JobProfile['noLuck']) {
     value ? Date.parse(value) + days * day : Number.NaN;
   if (person.status === 'invited') return after(person.invited_at, limits.noAcceptDays);
   if (person.status === 'asked') return after(person.asked_at, limits.noReplyDays);
-  if (person.status === 'replied')
+  if (person.status === 'replied' && person.asked_at)
     return Math.max(
       after(person.replied_at ?? null, limits.noReplyDays),
       person.follow_up_at ? after(person.follow_up_at, limits.noReplyDays) : 0,
@@ -236,20 +237,18 @@ function chanceEnd(person: PersonState, limits: JobProfile['noLuck']) {
   return Number.NaN;
 }
 
-export function automaticNoLuck(
-  people: PersonState[],
-  limits: Pick<JobProfile, 'noLuck' | 'waves'>,
-  now = Date.now(),
-) {
+export function automaticNoLuck(people: PersonState[], limits: NoLuckRule, now = Date.now()) {
   const since = noLuckFrom(people, limits);
   return since !== null && since <= now ? new Date(since) : null;
 }
 
-function noLuckFrom(people: PersonState[], limits: Pick<JobProfile, 'noLuck' | 'waves'>) {
+function noLuckFrom(people: PersonState[], limits: NoLuckRule) {
   if (!people.length || people.some((person) => person.status === 'referred')) return null;
   const last = Math.max(...people.map((person) => chanceEnd(person, limits.noLuck)));
-  const more = people.length < limits.waves.max ? limits.noLuck.noAcceptDays * day : 0;
-  return Number.isFinite(last) ? last + more : null;
+  if (!Number.isFinite(last)) return null;
+  return people.length < limits.waves.max
+    ? Math.max(last, limits.smallFrom ?? 0) + limits.noLuck.noAcceptDays * day
+    : last;
 }
 
 export function companyWaves(
@@ -779,7 +778,9 @@ export function createJobCompanies(options: {
       const reply = replies.get(row.id);
       const rule = row.status === 'auto' ? automaticNoLuck(row.people, settings, now) : null;
       const noLuck = noLuckOf(row, rule);
-      const waves = companyWaves(row.people, settings, invites, now);
+      const paced = companyWaves(row.people, settings, invites, now);
+      const waves =
+        row.status !== 'auto' && paced.state !== 'waiting' ? { ...paced, until: null } : paced;
       const statuses = new Set(row.people.map((person) => person.status));
       const filters = new Set<JobCompanyFilter>();
       if (row.people.length || row.open || row.status !== 'auto') filters.add('all');
@@ -960,7 +961,7 @@ export function createJobCompanies(options: {
     const opening =
       next.opening !== undefined
         ? next.opening
-        : elsewhere
+        : elsewhere && stage[status] <= stage.accepted
           ? await options.openings.forCompany(client, next.company_id!)
           : savedOpening(current.opening);
     const reopened = openingKey(opening) !== openingKey(current.opening);
@@ -2113,7 +2114,11 @@ export function createJobCompanies(options: {
             409,
           );
         if (name) await change(client, current, { name }, 'The person');
-        const made = await options.drafts.make(client, current.id, { replace: true, inputs });
+        const made = await options.drafts.make(client, current.id, {
+          replace: true,
+          completing: true,
+          inputs,
+        });
         return {
           person: personView(await onePerson(client, current.id), await viewer(client)),
           missing: made.missing,

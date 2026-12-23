@@ -84,6 +84,7 @@ export const jobTables = `
     revision integer NOT NULL DEFAULT 0, templates_revision integer NOT NULL DEFAULT 0,
     synced jsonb NOT NULL DEFAULT '{}', updated_at timestamptz NOT NULL DEFAULT now()
   );
+  ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS small_companies_from timestamptz NOT NULL DEFAULT now();
   CREATE TABLE IF NOT EXISTS job_templates (
     id uuid PRIMARY KEY, owner_id text NOT NULL, language text NOT NULL, body text NOT NULL,
     greetings jsonb NOT NULL DEFAULT '{}', revision integer NOT NULL DEFAULT 1,
@@ -476,7 +477,10 @@ export function createJobs(options: {
   const companies = createJobCompanies({
     pool,
     ownerId,
-    settings: async (client) => liveLimits((await profileState(client)).profile),
+    settings: async (client) => {
+      const { profile, smallFrom } = await profileState(client);
+      return { ...liveLimits(profile), smallFrom };
+    },
     timeZone,
     followUpDays,
     drafts,
@@ -539,6 +543,7 @@ export function createJobs(options: {
       ),
     companies: companies.helper,
     followUpDays,
+    quietUntil: async () => (await options.automatic?.quietUntil?.()) ?? null,
     timeZone,
     ...(options.mailboxes ? { mailboxes: options.mailboxes } : {}),
     ...(options.mail ? { mail: options.mail } : {}),
@@ -655,8 +660,9 @@ export function createJobs(options: {
         revision: number;
         templates_revision: number;
         synced: Synced;
+        small_companies_from: Date;
       }>(
-        'SELECT data,portals,revision,templates_revision,synced FROM job_profile WHERE owner_id=$1',
+        'SELECT data,portals,revision,templates_revision,synced,small_companies_from FROM job_profile WHERE owner_id=$1',
         [ownerId],
       )
     ).rows[0];
@@ -669,6 +675,7 @@ export function createJobs(options: {
       revision: row?.revision ?? 0,
       templatesRevision: row?.templates_revision ?? 0,
       synced: row?.synced ?? {},
+      smallFrom: row?.small_companies_from.getTime() ?? 0,
     };
   }
 

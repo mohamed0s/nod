@@ -29,7 +29,9 @@ export function openingHint({ opening, draftInfo }: Pick<JobPerson, 'opening' | 
         : opening.score < 3
           ? `This job scored ${opening.score.toFixed(1)}, so it may not fit you.`
           : '',
-    draftInfo?.otherPosition ? 'Your message doesn’t mention it: select Remake.' : '',
+    draftInfo?.otherPosition
+      ? 'Your message doesn’t mention it: select Remake, or add {programme} or {role} to your template.'
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
