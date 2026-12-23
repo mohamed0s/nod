@@ -92,7 +92,7 @@ The **Postings** tab lists the jobs Nod found, best score first. Search by title
 
 Select **Shortlist** or **Skip**, or **Back to new**. Select **I applied** when you applied yourself, for example in your own browser. Your choice stays: the Job radar changes the status of new postings only. If a posting changed since you loaded the list, Nod doesn't save your change and asks you to reload.
 
-**Delete** removes a posting for good, after you confirm. A scan, alert or channel never brings that link back, nor the same job (company, title and place) from another link for the next 90 days. To hide a posting but keep it, use **Skip**.
+**Delete** removes a posting for good, after you confirm, with the record of your application when you applied to it. While the company's apply chat is open, it can't be deleted: tell Nod there to stop first. A scan, alert or channel never brings that link back, nor the same job (company, title and place) from another link for the next 90 days. To hide a posting but keep it, use **Skip**.
 
 ## Sources
 

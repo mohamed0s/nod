@@ -6447,6 +6447,22 @@ test(
           assert.equal((await request(p, 'DELETE', path)).statusCode, 404);
           assert.equal((await request(q, 'DELETE', path)).statusCode, 409);
           assert.equal((await pageOf(companyId)).people.length, 2);
+          const [second] = await all();
+          const open = await request(q, 'DELETE', `/api/jobs/postings/${second!.id}`);
+          assert.equal(open.statusCode, 409);
+          assert.match(open.json().message, /apply chat for this company is still open/);
+          await db.pool.query('UPDATE job_companies SET apply_session_id=NULL WHERE id=$1', [
+            companyId,
+          ]);
+          await db.pool.query('UPDATE job_postings SET apply_session_id=$2 WHERE id=$1', [
+            second!.id,
+            chat,
+          ]);
+          assert.equal(
+            (await request(q, 'DELETE', `/api/jobs/postings/${second!.id}`)).statusCode,
+            409,
+          );
+          assert.equal((await all()).length, 1);
           await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
           await body('DELETE', path, undefined, q);
           assert.equal((await request(q, 'GET', path)).statusCode, 404);

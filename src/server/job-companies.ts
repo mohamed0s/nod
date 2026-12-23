@@ -126,6 +126,8 @@ const placeholderCompanies = new Set([
 const applyState = `CASE WHEN c.apply_session_id IS NULL THEN NULL
   WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=c.owner_id AND t.id=c.apply_session_id) THEN 'open'
   WHEN c.apply_started_at>now()-interval '2 minutes' THEN 'starting' ELSE 'lost' END`;
+export const applyOpen = `(COALESCE(${applyState}='starting',false) OR EXISTS (SELECT 1 FROM tasks t
+  WHERE t.owner_id=c.owner_id AND t.id=c.apply_session_id AND t.state='open'))`;
 const applyProgress = `(SELECT CASE WHEN t.state<>'open' THEN 'done'
     WHEN EXISTS (SELECT 1 FROM turns r WHERE r.owner_id=t.owner_id AND r.session_id=t.session_id
       AND r.status IN ('queued','running')) THEN 'working'
@@ -1500,9 +1502,7 @@ export function createJobCompanies(options: {
   async function removeCompany(client: Query, id: string) {
     const row = (
       await client.query<{ id: string; busy: boolean }>(
-        `SELECT c.id,${applyState}='starting' OR EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=c.owner_id
-           AND t.id=c.apply_session_id AND t.state='open') AS busy
-         FROM job_companies c WHERE c.owner_id=$1 AND c.id=$2 FOR UPDATE`,
+        `SELECT c.id,${applyOpen} AS busy FROM job_companies c WHERE c.owner_id=$1 AND c.id=$2 FOR UPDATE`,
         [ownerId, parse(z.uuid(), id, 'The company id')],
       )
     ).rows[0];

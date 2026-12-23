@@ -227,7 +227,11 @@ export function PostingCard({
           </Button>
         )}
         <DeleteButton
-          confirm="Delete this posting; scans won’t bring it back"
+          confirm={
+            applied
+              ? `Delete this posting and the record of your application${posting.appliedAt ? ` on ${formatDateTime(posting.appliedAt, format)}` : ''}`
+              : 'Delete this posting; scans won’t bring it back'
+          }
           disabled={busy}
           onDelete={() => void change('DELETE')}
         />

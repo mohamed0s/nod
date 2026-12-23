@@ -1162,6 +1162,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
     );
   const company = data.data;
   const ticked = company.noLuck.choice === 'no_luck';
+  const applications = company.postings.filter((posting) => posting.status === 'applied').length;
   const chat = company.applyChat;
   return (
     <div className="jobs-panel">
@@ -1257,7 +1258,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
             onMerge={(from) => void merge(from)}
           />
           <DeleteButton
-            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings`}
+            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings${applications ? `, with the record of ${plural(applications, 'application')}` : ''}`}
             disabled={busy}
             onDelete={() => void remove()}
           />
