@@ -46,6 +46,7 @@ import {
   jobCompanyTables,
   linkedInPerson,
   linkPostings,
+  spokenCompany,
 } from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
@@ -448,6 +449,7 @@ export function createJobs(options: {
     profile: async (client) => (await profileState(client)).profile,
     templates: savedTemplates,
     companyId: async (client, name) => (await companyNamed(client, ownerId, name))?.id,
+    spokenCompany,
     timeZone,
     ...(options.curator ? { curator: options.curator } : {}),
     ...(options.notify ? { notify: options.notify } : {}),

@@ -2715,7 +2715,7 @@ test(
         };
         const made = (id: string) => prepare(q, { personId: id });
         const inside = await invite(q, 'rob-example', 'Programme Example');
-        const outside = await invite(q, 'sol-example', 'Elsewhere Example');
+        const outside = await invite(q, 'sol-example', 'Elsewhere Example, now Synthetic Group');
         const unknown = await invite(q, 'tim-example', 'Nowhere Example');
         for (const at of [inside, outside])
           await posting(q, at.companyId, { title: 'Junior Data Analyst', score: 4 });

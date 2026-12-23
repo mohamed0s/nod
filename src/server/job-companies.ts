@@ -358,6 +358,8 @@ function shortName(name: string) {
   return key && key !== keyOf(name) ? { name: short, key } : null;
 }
 
+export const spokenCompany = (name: string) => shortName(name)?.name ?? name;
+
 const slugKey = (slug: string) => `linkedin:${slug}`;
 
 export async function companyNamed(client: Query, ownerId: string, name: string, slug?: string) {

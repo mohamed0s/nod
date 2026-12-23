@@ -261,6 +261,7 @@ export function createJobDrafts(options: {
   profile: (client: Query) => Promise<JobProfile>;
   templates: (client: Query) => Promise<DraftTemplate[]>;
   companyId: (client: Query, name: string) => Promise<string | undefined>;
+  spokenCompany: (name: string) => string;
   timeZone: () => Promise<string>;
   curator?: MemoryCurator;
   notify?: (client: Query, notice: DraftNotice) => Promise<boolean>;
@@ -391,7 +392,7 @@ export function createJobDrafts(options: {
       (tracks.length === 1 ? tracks[0]! : inTitle.length === 1 ? inTitle[0]! : '');
     return {
       first_name: word(row.name).split(/\s+/)[0] ?? '',
-      company: word(row.company_name),
+      company: word(options.spokenCompany(row.company_name)),
       my_name: word(profile.name, 120),
       my_intro: word(profile.intro, 600),
       programme,
