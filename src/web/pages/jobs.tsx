@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Artifact } from '../../shared/contracts';
 import {
+  brokenPlaceholders,
   jobNumbers,
   jobPlaceholders,
   numberNeeded,
@@ -740,6 +741,7 @@ function Templates() {
           .filter((_, position) => position !== index)
           .map((other) => other.language);
         const unknown = unknownPlaceholders(entry.body);
+        const broken = brokenPlaceholders(entry.body);
         return (
           <fieldset key={index} className="saved-plan jobs-template">
             <div className="jobs-numbers">
@@ -801,6 +803,12 @@ function Templates() {
                 </button>
               ))}
             </div>
+            {broken.length > 0 && (
+              <Notice>
+                A brace is missing around {broken.map((text) => `"${text}"`).join(', ')}. Use the
+                fields above.
+              </Notice>
+            )}
             {unknown.length > 0 && (
               <Notice>
                 Nod can&apos;t fill {unknown.map((name) => `{${name}}`).join(', ')}. Use the fields

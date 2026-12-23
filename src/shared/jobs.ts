@@ -41,7 +41,20 @@ export const defaultApplyLimits = { daily: 3, perCompany: 2 };
 export const languageTag = z
   .string()
   .trim()
-  .regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/, 'Use a language tag such as en or fr-CA.');
+  .regex(/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i, 'Use a language tag such as en or fr-CA.')
+  .transform((tag) =>
+    tag
+      .toLowerCase()
+      .split('-')
+      .map((part, index) =>
+        !index || !/^(?:[a-z]{2}|[a-z]{4})$/.test(part)
+          ? part
+          : part.length === 2
+            ? part.toUpperCase()
+            : part[0]!.toUpperCase() + part.slice(1),
+      )
+      .join('-'),
+  );
 
 const followUpDays = count('followUpDays');
 export const jobProfileFields = {
@@ -199,6 +212,15 @@ export function unknownPlaceholders(body: string) {
       [...body.matchAll(/\{([^{}]*)\}/g)]
         .map((match) => match[1]!)
         .filter((name) => !(jobPlaceholders as readonly string[]).includes(name)),
+    ),
+  ];
+}
+
+export function brokenPlaceholders(body: string) {
+  const rest = body.replace(/\{[^{}]*\}/g, '\n');
+  return [
+    ...new Set(
+      [...rest.matchAll(/\{[^{}\n]{0,30}|[^{}\s]{0,30}\}/g)].map((match) => match[0].trim()),
     ),
   ];
 }

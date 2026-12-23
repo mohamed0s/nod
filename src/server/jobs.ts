@@ -18,6 +18,7 @@ import {
   jobPortalsSchema,
   jobProfileFields,
   jobProfilePatch,
+  brokenPlaceholders,
   jobProfileSchema,
   jobTemplateSchema,
   missingProfile,
@@ -641,6 +642,11 @@ export function createJobs(options: {
       if (languages.has(entry.language))
         throw failure(`There are two ${entry.language} templates. Keep one per language.`);
       languages.add(entry.language);
+      const broken = brokenPlaceholders(entry.body);
+      if (broken.length)
+        throw failure(
+          `The ${entry.language} template has a field with a missing brace: ${broken.map((text) => `"${text}"`).join(', ')}. Write each field as {first_name}, with both braces.`,
+        );
       const unknown = unknownPlaceholders(entry.body);
       if (unknown.length)
         throw failure(
@@ -652,6 +658,13 @@ export function createJobs(options: {
       throw failure(
         'The templates changed while you were editing them. Reload them, then make your change again.',
         409,
+      );
+    for (const entry of list)
+      await client.query(
+        `UPDATE job_templates t SET language=$2 WHERE owner_id=$1 AND language<>$2 AND lower(language)=lower($2)
+           AND id=(SELECT id FROM job_templates o WHERE o.owner_id=$1 AND lower(o.language)=lower($2)
+             ORDER BY o.language<>$2,o.updated_at DESC,o.id LIMIT 1)`,
+        [ownerId, entry.language],
       );
     await client.query('DELETE FROM job_templates WHERE owner_id=$1 AND NOT (language=ANY($2))', [
       ownerId,

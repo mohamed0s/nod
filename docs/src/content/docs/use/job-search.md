@@ -55,7 +55,7 @@ A scan needs at least one target role and one region, and a referral message nee
 
 The **Templates** tab has one referral message per language. Pick the language from the list, or **Other language** to type a tag such as `pt-BR`. Arabic and other right-to-left languages are shown right to left.
 
-Nod fills these placeholders for each person: `{greeting}`, `{first_name}`, `{company}`, `{programme}`, `{track}`, `{role}`, `{my_name}` and `{my_intro}`. Select a field under the message to insert it where the cursor is. A template with any other placeholder isn't saved.
+Nod fills these placeholders for each person: `{greeting}`, `{first_name}`, `{company}`, `{programme}`, `{track}`, `{role}`, `{my_name}` and `{my_intro}`. Select a field under the message to insert it where the cursor is. A template with any other placeholder, or with a brace missing around one, isn't saved, and Nod names it. There is one template per language, however the tag is typed: `en-us` is saved as `en-US`.
 
 `{greeting}` comes from the template's greetings, by the time in your time zone when the message is shown: **Morning** from 5:00 to 11:59, **Afternoon** from 12:00 to 16:59 and **Evening** from 17:00 to 4:59, or **Any time** when that one is empty.
 

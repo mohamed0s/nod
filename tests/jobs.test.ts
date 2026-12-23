@@ -6016,6 +6016,33 @@ test(
           },
         );
 
+        await t.test('one template per language, and only with whole fields', async () => {
+          const twice = await saveTemplates([template('en-US', 'Hi'), template('en-us', 'Hello')]);
+          assert.equal(twice.statusCode, 400);
+          assert.match(twice.json().message, /two en-US templates/);
+          for (const [text, named] of [
+            ['{greeting {first_name}, hello', '"{greeting"'],
+            ['{greeting} first_name}, hello', '"first_name}"'],
+            ['{greeting} {surname}', '{surname}'],
+          ] as const) {
+            const refused = await saveTemplates([template('en', text)]);
+            assert.equal(refused.statusCode, 400, text);
+            assert.ok(refused.json().message.includes(named), refused.json().message);
+          }
+          assert.equal((await saveTemplates([template('en', 'Hi')])).statusCode, 200);
+          await db.pool.query(
+            "UPDATE job_templates SET language='en-us',revision=7 WHERE owner_id=$1",
+            [p.ownerId],
+          );
+          assert.equal((await saveTemplates([template('EN-us', 'Hi')])).statusCode, 200);
+          assert.deepEqual(
+            (await body('GET', '/api/jobs/templates')).templates.map(
+              (entry: { language: string; revision: number }) => [entry.language, entry.revision],
+            ),
+            [['en-US', 7]],
+          );
+        });
+
         const pings: string[] = [];
         const q = owner('synthetic-owner-q', false, {
           notify: async (_client, notice) => {
