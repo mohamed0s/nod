@@ -1,18 +1,34 @@
 import type { PoolClient } from 'pg';
 import type { z } from 'zod';
+import type { JobPosting } from '../shared/job-postings.ts';
 
 export type Query = Pick<PoolClient, 'query'>;
 export type TurnRef = { threadId: string; turnId: string };
 export type Lineage = 'owner' | 'schedule' | 'other';
 
+export const mostListed = 100_000;
+
+export const careersUrl = `COALESCE(c.careers_url,(SELECT g.url FROM job_career_pages g WHERE g.owner_id=c.owner_id
+  AND (g.company_key=c.key OR g.company_key IN (SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id))
+  ORDER BY g.created_at,g.id LIMIT 1))`;
+
+export const toolPosting = ({ peopleLink: _people, ...posting }: JobPosting) => posting;
+
 export function failure(message: string, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.output<T> {
+export function parse<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  what: string,
+  explain?: (issue: z.core.$ZodIssue) => string | undefined,
+): z.output<T> {
   const parsed = schema.safeParse(value);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0]!;
+  const plain = explain?.(issue);
+  if (plain) throw failure(plain);
   const path = issue.path.join('.');
   throw failure(`${what}${path ? ` (${path})` : ''}: ${issue.message}`);
 }

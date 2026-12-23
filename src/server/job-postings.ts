@@ -17,7 +17,8 @@ import {
   type JobSwitch,
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
-import { ensureCompany } from './job-companies.ts';
+import { ensureCompany, peopleLink } from './job-companies.ts';
+import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
   alertPostings,
@@ -30,8 +31,10 @@ import {
 import {
   applyChatOf,
   failure,
+  mostListed,
   parse,
   rootedIn,
+  toolPosting,
   type Lineage,
   type Query,
   type TurnRef,
@@ -70,6 +73,12 @@ export const jobPostingTables = `
   CREATE UNIQUE INDEX IF NOT EXISTS job_sources_name ON job_sources(owner_id,kind,lower(name));
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS programme text NOT NULL DEFAULT '';
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS track text NOT NULL DEFAULT '';
+  CREATE TABLE IF NOT EXISTS job_deleted_postings (
+    owner_id text NOT NULL, url_key text NOT NULL, fingerprint text,
+    deleted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (owner_id,url_key)
+  );
+  CREATE INDEX IF NOT EXISTS job_deleted_postings_fingerprint ON job_deleted_postings(owner_id,fingerprint)
+    WHERE fingerprint IS NOT NULL;
 `;
 
 export const postingActions = new Set([
@@ -86,6 +95,7 @@ const historyDays = 30;
 const shown = 50;
 const firstReadDays = 14;
 const morePages = 3;
+const deletedTwinDays = 90;
 const score = z.number().min(0).max(5);
 const statusFilter = z.enum([...jobPostingStatuses, 'all']);
 const appliedTime = z.iso.datetime({ offset: true }).refine(
@@ -158,6 +168,13 @@ const emailFile = z
     }),
   )
   .max(200);
+
+const newCareersPage = z
+  .object({
+    url: z.string().trim().min(1).max(2048),
+    company: z.string().max(1000).optional(),
+  })
+  .strict();
 
 const toolInput = z.discriminatedUnion('action', [
   z
@@ -242,6 +259,13 @@ const toolInput = z.discriminatedUnion('action', [
         })
         .strict()
         .optional(),
+      pages: z
+        .object({
+          add: z.array(newCareersPage).max(30).optional(),
+          remove: z.array(z.string().trim().min(1).max(2048)).max(30).optional(),
+        })
+        .strict()
+        .optional(),
       switches: z
         .object(
           Object.fromEntries(jobSwitches.map((key) => [key, z.boolean().optional()])) as Record<
@@ -253,17 +277,30 @@ const toolInput = z.discriminatedUnion('action', [
         .optional(),
     })
     .strict()
-    .refine((value) => value.telegram !== undefined || value.switches !== undefined, {
-      message: 'source_update needs telegram, switches or both.',
-    }),
+    .refine(
+      (value) =>
+        value.telegram !== undefined || value.pages !== undefined || value.switches !== undefined,
+      { message: 'source_update needs telegram, pages, switches or more than one of them.' },
+    ),
   z.object({ action: z.literal('telegram'), channel: telegramChannel.optional() }).strict(),
 ]);
 
+type PostingFilter = {
+  id?: string;
+  minScore?: number;
+  scored?: 'none' | 'short' | 'full';
+  source?: JobSourceKind;
+  sinceHours?: number;
+  companyId?: string;
+  search?: string;
+};
 type PostingRow = {
   id: string;
   url: string;
   title: string;
   company: string;
+  company_name: string | null;
+  linkedin_slug: string | null;
   location: string;
   posted_at: Date | null;
   excerpt: string;
@@ -304,14 +341,17 @@ type Created = {
   excerpt: string;
 };
 
+const shownUrl = (url: string) => (jobUrl(url) ? url : '');
+
 function view(row: PostingRow): JobPosting {
   return {
     id: row.id,
     title: row.title,
     company: row.company,
+    peopleLink: row.company_name ? peopleLink(row.linkedin_slug, row.company_name) : null,
     location: row.location,
-    url: row.url,
-    sources: row.sources,
+    url: shownUrl(row.url),
+    sources: row.sources.map((source) => ({ ...source, url: shownUrl(source.url) })),
     postedAt: row.posted_at?.toISOString() ?? null,
     score: row.score,
     scoreKind: row.score_kind,
@@ -355,6 +395,7 @@ export function createJobPostings(options: {
   ownerId: string;
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
+  pages: CareersPages;
   scanSummary: (client: Query) => Promise<{ boards: string[]; companies: number }>;
   turnWrite: <T>(
     turn: TurnRef,
@@ -373,42 +414,50 @@ export function createJobPostings(options: {
     return lineage;
   }
 
+  const matching = `p.owner_id=$1 AND ($2::uuid IS NULL OR p.id=$2) AND ($3::real IS NULL OR p.score>=$3)
+    AND ($4::text IS NULL OR ($4='none' AND p.score IS NULL) OR p.score_kind=$4)
+    AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM job_posting_links s WHERE s.owner_id=p.owner_id AND s.posting_id=p.id AND s.source=$5))
+    AND ($6::int IS NULL OR p.first_seen_at>now()-make_interval(hours=>$6))
+    AND ($7::uuid IS NULL OR p.company_id=$7)
+    AND ($8::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($8::text[]) word
+      WHERE strpos(lower(concat_ws(' ',p.title,p.company,p.location)),word)=0))`;
+  const matched = (filter: PostingFilter) => [
+    ownerId,
+    filter.id ?? null,
+    filter.minScore ?? null,
+    filter.scored ?? null,
+    filter.source ?? null,
+    filter.sinceHours ?? null,
+    filter.companyId ?? null,
+    filter.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? null,
+  ];
+
+  async function counted(client: Query, filter: PostingFilter) {
+    const counts = Object.fromEntries(jobPostingStatuses.map((status) => [status, 0])) as Record<
+      JobPosting['status'],
+      number
+    >;
+    const { rows } = await client.query<{ status: JobPosting['status']; count: number }>(
+      `SELECT p.status,count(*)::int AS count FROM job_postings p WHERE ${matching} GROUP BY p.status`,
+      matched(filter),
+    );
+    for (const row of rows) if (row.status in counts) counts[row.status] = row.count;
+    return counts;
+  }
+
   async function postings(
     client: Query,
-    filter: {
-      id?: string;
-      status?: z.infer<typeof statusFilter>;
-      minScore?: number;
-      scored?: 'none' | 'short' | 'full';
-      source?: JobSourceKind;
-      sinceHours?: number;
-      limit?: number;
-      companyId?: string;
-    } = {},
+    filter: PostingFilter & { status?: z.infer<typeof statusFilter>; limit?: number } = {},
   ) {
     const { rows } = await client.query<PostingRow>(
-      `SELECT p.*,a.name AS tailored_cv_name,COALESCE((SELECT json_agg(json_build_object('kind',l.source,'detail',l.source_detail,'url',l.url)
+      `SELECT p.*,a.name AS tailored_cv_name,c.name AS company_name,c.linkedin_slug,COALESCE((SELECT json_agg(json_build_object('kind',l.source,'detail',l.source_detail,'url',l.url)
            ORDER BY l.first_seen_at,l.url_key) FROM job_posting_links l WHERE l.owner_id=p.owner_id AND l.posting_id=p.id),'[]') AS sources
        FROM job_postings p
        LEFT JOIN artifacts a ON a.id=p.tailored_cv_artifact_id AND a.owner_id=p.owner_id AND a.deleting_at IS NULL
-       WHERE p.owner_id=$1 AND ($2::uuid IS NULL OR p.id=$2) AND ($3::text IS NULL OR $3='all' OR p.status=$3)
-         AND ($4::real IS NULL OR p.score>=$4)
-         AND ($5::text IS NULL OR ($5='none' AND p.score IS NULL) OR p.score_kind=$5)
-         AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM job_posting_links s WHERE s.owner_id=p.owner_id AND s.posting_id=p.id AND s.source=$6))
-         AND ($7::int IS NULL OR p.first_seen_at>now()-make_interval(hours=>$7))
-         AND ($9::uuid IS NULL OR p.company_id=$9)
-       ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $8`,
-      [
-        ownerId,
-        filter.id ?? null,
-        filter.status ?? null,
-        filter.minScore ?? null,
-        filter.scored ?? null,
-        filter.source ?? null,
-        filter.sinceHours ?? null,
-        filter.limit ?? 50,
-        filter.companyId ?? null,
-      ],
+       LEFT JOIN job_companies c ON c.id=p.company_id AND c.owner_id=p.owner_id
+       WHERE ${matching} AND ($9::text IS NULL OR $9='all' OR p.status=$9)
+       ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $10`,
+      [...matched(filter), filter.status ?? null, filter.limit ?? 50],
     );
     return rows.map(view);
   }
@@ -423,6 +472,7 @@ export function createJobPostings(options: {
     const counts = { read: rows.length, new: 0, known: 0, merged: 0, skipped: 0 };
     const problems: string[] = [];
     const created: Created[] = [];
+    let deleted = 0;
     const seen = new Set<string>();
     for (const [index, raw] of rows.entries()) {
       const parsed = candidate.safeParse(raw);
@@ -452,6 +502,11 @@ export function createJobPostings(options: {
         continue;
       }
       const fingerprint = jobFingerprint(row.company, row.title, row.location);
+      if (await wasDeleted(client, row.url.key, fingerprint)) {
+        counts.known++;
+        deleted++;
+        continue;
+      }
       const twin =
         fingerprint &&
         (
@@ -507,7 +562,43 @@ export function createJobPostings(options: {
         [ownerId, row.url.key, id, kind, row.detail, row.url.url],
       );
     }
-    return { counts, problems, created };
+    return { counts, problems, created, deleted };
+  }
+
+  async function wasDeleted(client: Query, key: string, fingerprint: string | null) {
+    const { rowCount } = await client.query(
+      `SELECT 1 FROM job_deleted_postings WHERE owner_id=$1 AND (url_key=$2 OR (fingerprint=$3
+         AND deleted_at>now()-make_interval(days=>${deletedTwinDays})
+         AND NOT EXISTS (SELECT 1 FROM job_postings p WHERE p.owner_id=$1 AND p.fingerprint=$3))) LIMIT 1`,
+      [ownerId, key, fingerprint],
+    );
+    return Boolean(rowCount);
+  }
+
+  async function removePostings(client: Query, ids: string[]) {
+    await client.query(
+      `INSERT INTO job_deleted_postings(owner_id,url_key,fingerprint)
+       SELECT p.owner_id,k.url_key,p.fingerprint FROM job_postings p
+       CROSS JOIN LATERAL (SELECT p.url_key UNION SELECT l.url_key FROM job_posting_links l
+         WHERE l.owner_id=p.owner_id AND l.posting_id=p.id) k
+       WHERE p.owner_id=$1 AND p.id=ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
+      [ownerId, ids],
+    );
+    await client.query(
+      `UPDATE job_events SET posting_id=NULL WHERE owner_id=$1 AND posting_id=ANY($2::uuid[])`,
+      [ownerId, ids],
+    );
+    const { rows } = await client.query<{ file: string | null }>(
+      `DELETE FROM job_postings WHERE owner_id=$1 AND id=ANY($2::uuid[]) RETURNING tailored_cv_artifact_id AS file`,
+      [ownerId, ids],
+    );
+    await client.query(
+      `UPDATE artifacts a SET expires_at=clock_timestamp() WHERE a.owner_id=$1 AND a.id=ANY($2::uuid[]) AND a.deleting_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM job_cvs c WHERE c.owner_id=$1 AND (c.artifact_id=a.id OR c.pdf_artifact_id=a.id))
+         AND NOT EXISTS (SELECT 1 FROM job_postings p WHERE p.owner_id=$1 AND p.tailored_cv_artifact_id=a.id)`,
+      [ownerId, rows.flatMap((row) => row.file ?? [])],
+    );
+    return rows.length;
   }
 
   function report(
@@ -516,6 +607,7 @@ export function createJobPostings(options: {
   ) {
     return {
       ...result.counts,
+      ...(result.deleted ? { deletedByOwner: result.deleted } : {}),
       ...extra,
       ...(result.problems.length ? { problems: result.problems } : {}),
       postings: result.created.slice(0, shown),
@@ -658,7 +750,7 @@ export function createJobPostings(options: {
             [turn.turnId, ownerId],
           )
         ).rows[0]?.session_id;
-        const updated: JobPosting[] = [];
+        const updated: Array<ReturnType<typeof toolPosting>> = [];
         const kept: Array<{ id: string; status: string; reason: string }> = [];
         const missing: string[] = [];
         for (const change of changes) {
@@ -732,7 +824,7 @@ export function createJobPostings(options: {
               applying ? (ownChat ? chat!.sessionId : (session ?? null)) : null,
             ],
           );
-          updated.push(await onePosting(client, change.id));
+          updated.push(toolPosting(await onePosting(client, change.id)));
         }
         return {
           updated,
@@ -770,6 +862,7 @@ export function createJobPostings(options: {
     const sweep = switches.find((entry) => entry.key === 'scan:full');
     return {
       channels: rows.filter((row) => row.kind === 'telegram').map(channelView),
+      pages: await options.pages.list(client),
       switches,
       sweepDue: Boolean(
         sweep?.enabled &&
@@ -830,6 +923,7 @@ export function createJobPostings(options: {
     turn: TurnRef,
     request: {
       telegram?: { add?: string[]; remove?: string[] };
+      pages?: { add?: NewCareersPage[]; remove?: string[] };
       switches?: Partial<Record<JobSwitch, boolean>>;
     },
     signal?: AbortSignal,
@@ -847,6 +941,10 @@ export function createJobPostings(options: {
         const removed: string[] = [];
         for (const name of request.telegram?.remove ?? [])
           if (await removeChannel(client, name)) removed.push(name);
+        for (const page of request.pages?.add ?? [])
+          if (await options.pages.add(client, page)) added.push(page.url);
+        for (const address of request.pages?.remove ?? [])
+          if (await options.pages.removeAddress(client, address)) removed.push(address);
         for (const key of jobSwitches) {
           const enabled = request.switches?.[key];
           if (enabled !== undefined) await setSource(client, 'switch', key, enabled);
@@ -968,7 +1066,9 @@ export function createJobPostings(options: {
       switch (request.action) {
         case 'list': {
           const { action: _action, ...filter } = request;
-          return { postings: await postings(pool, { status: 'new', ...filter }) };
+          return {
+            postings: (await postings(pool, { status: 'new', ...filter })).map(toolPosting),
+          };
         }
         case 'import':
           return importFile(turn, request, signal);
@@ -996,33 +1096,20 @@ export function createJobPostings(options: {
               status: statusFilter.optional(),
               minScore: z.coerce.number().min(0).max(5).optional(),
               source: z.enum(jobSourceKinds).optional(),
-              limit: z.coerce.number().int().min(1).max(500).optional(),
+              search: z.string().trim().min(1).max(80).optional(),
+              limit: z.coerce.number().int().min(1).max(mostListed).optional(),
             })
             .strict(),
           request.query,
           'The postings filter',
         );
-        const counts = Object.fromEntries(
-          jobPostingStatuses.map((status) => [status, 0]),
-        ) as Record<JobPosting['status'], number>;
-        for (const row of (
-          await pool.query<{ status: JobPosting['status']; count: number }>(
-            `SELECT status,count(*)::int AS count FROM job_postings WHERE owner_id=$1 GROUP BY status`,
-            [ownerId],
-          )
-        ).rows)
-          if (row.status in counts) counts[row.status] = row.count;
-        const list = await postings(pool, {
-          status: query.status ?? 'new',
-          minScore: query.minScore,
-          source: query.source,
-          limit: query.limit ?? 100,
-        });
+        const { status = 'new', limit = 100, ...filter } = query;
+        const counts = await counted(pool, filter);
         const total =
-          (query.status ?? 'new') === 'all'
+          status === 'all'
             ? Object.values(counts).reduce((sum, count) => sum + count, 0)
-            : counts[(query.status ?? 'new') as JobPosting['status']];
-        return { postings: list, total, counts };
+            : counts[status];
+        return { postings: await postings(pool, { ...filter, status, limit }), total, counts };
       },
     );
     app.patch<{ Params: { id: string } }>('/api/jobs/postings/:id', async (request) => {
@@ -1046,6 +1133,12 @@ export function createJobPostings(options: {
           );
         return onePosting(client, current.id);
       });
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/postings/:id', async (request) => {
+      const id = parse(z.uuid(), request.params.id, 'The posting id');
+      if (!(await options.owned((client) => removePostings(client, [id]))))
+        throw failure('Posting not found.', 404);
+      return { ok: true };
     });
     app.get('/api/jobs/sources', () => sources(pool));
     app.post('/api/jobs/sources/telegram', async (request) => {
@@ -1083,6 +1176,33 @@ export function createJobPostings(options: {
         });
       },
     );
+    app.post('/api/jobs/sources/pages', async (request) => {
+      const page = parse(newCareersPage, request.body, 'The careers page', (issue) =>
+        issue.path[0] === 'url' ? 'Enter the link to a careers page.' : undefined,
+      );
+      return options.owned(async (client) => {
+        if (!(await options.pages.add(client, page)))
+          throw failure('That page is already on your list.', 409);
+        return sources(client);
+      });
+    });
+    app.patch<{ Params: { id: string } }>('/api/jobs/sources/pages/:id', async (request) => {
+      const change = parse(
+        z.object({ enabled: z.boolean(), revision: z.int().min(0) }).strict(),
+        request.body,
+        'The page change',
+      );
+      return options.owned(async (client) => {
+        await options.pages.change(client, request.params.id, change.enabled, change.revision);
+        return sources(client);
+      });
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/sources/pages/:id', async (request) =>
+      options.owned(async (client) => {
+        await options.pages.remove(client, request.params.id);
+        return sources(client);
+      }),
+    );
     app.put<{ Params: { key: string } }>('/api/jobs/sources/switches/:key', async (request) => {
       const key = parse(z.enum(jobSwitches), request.params.key, 'The source');
       const change = parse(
@@ -1102,6 +1222,7 @@ export function createJobPostings(options: {
     execute,
     registerRoutes,
     one: onePosting,
+    remove: removePostings,
     ofCompany: (client: Query, companyId: string) =>
       postings(client, { companyId, status: 'all', limit: 100 }),
   };

@@ -18,11 +18,77 @@
 }
 .jobs-checklist li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
+.jobs-checklist li > svg {
+  flex: none;
+}
+.jobs-checklist li > span {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.jobs-checklist-mail {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 12px;
+  padding: 12px 0;
+}
+.jobs-mail-setup {
+  align-items: center;
+}
+.jobs-mail-setup .jobs-meta {
+  flex: 1 1 240px;
+  min-width: 0;
+}
 .jobs-checklist li[data-done='true'] {
   color: var(--muted-foreground);
+}
+.jobs-page > .tabs-root > .tabs {
+  margin: -4px;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.jobs-unsaved {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warning);
+}
+.jobs-automation {
+  margin-bottom: var(--secondary-section-gap);
+  padding: 12px 24px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--dialog-radius);
+  font-size: var(--text-control);
+}
+.jobs-automation summary {
+  cursor: pointer;
+}
+.jobs-automation strong {
+  margin-inline-end: 8px;
+  font-weight: 500;
+}
+.jobs-automation p,
+.jobs-automation ul {
+  margin-top: 8px;
+}
+.jobs-automation ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+.jobs-automation li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.jobs-automation li .button {
+  flex: none;
 }
 .jobs-panel {
   display: grid;
@@ -245,6 +311,35 @@
   font-size: var(--text-control);
   font-weight: 500;
   cursor: pointer;
+}
+.jobs-status-back {
+  align-items: center;
+}
+.jobs-status-back .jobs-meta {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.jobs-merge {
+  display: grid;
+  gap: 8px;
+  flex: 1 1 100%;
+}
+.jobs-accepts {
+  display: grid;
+  gap: 16px;
+  list-style: none;
+}
+.jobs-accepts li {
+  display: grid;
+  gap: 8px;
+}
+.jobs-accepts .jobs-actions {
+  align-items: center;
+}
+.jobs-accepts .jobs-actions .input {
+  flex: 0 1 280px;
+  width: auto;
+  min-width: 0;
 }
 .jobs-company-section {
   display: grid;

@@ -1,9 +1,14 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Artifact } from '../../shared/contracts';
+import type { JobMailView } from '../../shared/job-mail';
 import {
+  brokenPlaceholders,
+  jobNumbers,
   jobPlaceholders,
+  numberNeeded,
   unknownPlaceholders,
   type JobCv,
+  type JobNumber,
   type JobProfile,
   type JobProfileView,
   type JobRevision,
@@ -19,20 +24,36 @@ import { api, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
 import { pageDataCache } from '../lib/page-data-cache';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { Automation, needsText, refreshAutomation } from './jobs-automation';
 import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
+import { fromForm, toForm, type ProfileForm } from './jobs-profile-form';
+import { mailPath, MailSetup } from './jobs-mail';
 import { Postings, refreshPostings, Sources } from './jobs-postings';
+import { openJobs, useJobsAddress, type JobView } from './jobs-address';
+import { UnsavedJobs, useUnsaved, useUnsavedJobs } from './jobs-unsaved';
 import './jobs.css';
 
-type View = 'postings' | 'companies' | 'cvs' | 'profile' | 'templates' | 'sources' | 'helper';
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 
-const checklist: Record<JobSetup['items'][number]['key'], string> = {
-  cv: 'Add your CV. Nod converts it and drafts your profile.',
-  profile: 'Profile drafted from your main CV',
-  templates: 'Message templates saved',
+type SetupItem = JobSetup['items'][number];
+const setupViews: Partial<Record<SetupItem['key'], { view: JobView; label: string }>> = {
+  cv: { view: 'cvs', label: 'CVs' },
+  profile: { view: 'profile', label: 'Profile' },
+  templates: { view: 'templates', label: 'Templates' },
 };
+function setupText(item: SetupItem) {
+  if (item.key === 'profile')
+    return item.done ? 'Profile ready' : `Finish your profile: add ${needsText(item.missing)}.`;
+  if (item.key === 'cv')
+    return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
+  if (item.key === 'mail')
+    return item.done
+      ? 'Job mail is on'
+      : 'Let Nod notice accepts and replies in your job mail. This is the main way it sees them.';
+  return item.done ? 'Message templates saved' : 'Save your message templates.';
+}
 
 const send = <T,>(path: string, method: string, body?: unknown) =>
   api<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -48,13 +69,8 @@ const refreshAll = () => {
   for (const path of jobPaths) void pageDataCache.refresh(path, true);
   refreshPostings();
   refreshCompanies();
+  refreshAutomation();
 };
-
-const lines = (value: string) =>
-  value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
 
 const placeholderLabels: Record<(typeof jobPlaceholders)[number], string> = {
   greeting: 'Greeting',
@@ -74,22 +90,55 @@ const greetingFields = [
   { key: 'default', label: 'Any time' },
 ] as const;
 
-function Checklist({ setup }: { setup: JobSetup }) {
+function Checklist({
+  setup,
+  view,
+  onAsk,
+}: {
+  setup: JobSetup;
+  view: JobView;
+  onAsk(text: string): void;
+}) {
+  const mail = usePageData<JobMailView>(mailPath);
+  const [mailOpen, setMailOpen] = useState(false);
   if (setup.items.every((item) => item.done)) return null;
   return (
     <section className="jobs-checklist" aria-labelledby="jobs-checklist-title">
       <h2 id="jobs-checklist-title">Get started</h2>
       <ul>
-        {setup.items.map((item) => (
-          <li key={item.key} data-done={item.done}>
-            {item.done ? (
-              <CircleCheck size={16} aria-label="Done" />
-            ) : (
-              <Circle size={16} aria-label="To do" />
-            )}
-            {checklist[item.key]}
-          </li>
-        ))}
+        {setup.items.map((item) => {
+          const target = setupViews[item.key];
+          return (
+            <li key={item.key} data-done={item.done}>
+              {item.done ? (
+                <CircleCheck size={16} aria-label="Done" />
+              ) : (
+                <Circle size={16} aria-label="To do" />
+              )}
+              <span>{setupText(item)}</span>
+              {target && !item.done && view !== target.view && (
+                <Button size="sm" variant="ghost" onClick={() => openJobs(target.view)}>
+                  Open {target.label}
+                </Button>
+              )}
+              {item.key === 'mail' && !item.done && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={mailOpen}
+                  onClick={() => setMailOpen(!mailOpen)}
+                >
+                  {mailOpen ? 'Close' : 'Set up'}
+                </Button>
+              )}
+              {item.key === 'mail' && !item.done && mailOpen && mail.data && (
+                <div className="jobs-checklist-mail">
+                  <MailSetup view={mail.data} onAsk={onAsk} />
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -160,6 +209,10 @@ function CvCard({ cv }: { cv: JobCv }) {
   const format = useDateFormat();
   const [editing, setEditing] = useState<{ base: number; label: string; markdown: string } | null>(
     null,
+  );
+  useUnsaved(
+    `cvs:${cv.id}`,
+    Boolean(editing && (editing.label !== cv.label || editing.markdown !== cv.markdown)),
   );
   const [history, setHistory] = useState(false);
   const [confirming, setConfirming] = useState<'archive' | 'delete' | null>(null);
@@ -416,121 +469,23 @@ function Cvs() {
   );
 }
 
-type ProfileForm = Record<
-  | 'name'
-  | 'intro'
-  | 'location'
-  | 'targetRoles'
-  | 'regions'
-  | 'languages'
-  | 'languageDefault'
-  | 'byCountry'
-  | 'programmes'
-  | 'workAuthorization'
-  | 'links'
-  | 'daily'
-  | 'weekly'
-  | 'noAcceptDays'
-  | 'noReplyDays'
-  | 'followUpDays'
-  | 'waveSize'
-  | 'waveMax'
-  | 'applyDaily'
-  | 'applyPerCompany',
-  string
->;
-
-function toForm(profile: JobProfile): ProfileForm {
-  return {
-    name: profile.name,
-    intro: profile.intro,
-    location: profile.location,
-    targetRoles: profile.targetRoles.join('\n'),
-    regions: profile.regions.join('\n'),
-    languages: profile.languages.join('\n'),
-    languageDefault: profile.languageRule.default,
-    byCountry: Object.entries(profile.languageRule.byCountry)
-      .map(([country, language]) => `${country} = ${language}`)
-      .join('\n'),
-    programmes: profile.programmes
-      .map((entry) =>
-        entry.tracks.length ? `${entry.name}: ${entry.tracks.join(', ')}` : entry.name,
-      )
-      .join('\n'),
-    workAuthorization: profile.workAuthorization,
-    links: profile.links.map((entry) => `${entry.label}: ${entry.url}`).join('\n'),
-    daily: String(profile.inviteLimits.daily),
-    weekly: String(profile.inviteLimits.weekly),
-    noAcceptDays: String(profile.noLuck.noAcceptDays),
-    noReplyDays: String(profile.noLuck.noReplyDays),
-    followUpDays: String(profile.followUpDays),
-    waveSize: String(profile.waves.size),
-    waveMax: String(profile.waves.max),
-    applyDaily: String(profile.applyLimits.daily),
-    applyPerCompany: String(profile.applyLimits.perCompany),
-  };
-}
-
-function fromForm(form: ProfileForm): JobProfile {
-  const split = (line: string, separator: RegExp) => {
-    const match = separator.exec(line);
-    return match
-      ? [line.slice(0, match.index).trim(), line.slice(match.index + match[0].length).trim()]
-      : [line, ''];
-  };
-  return {
-    name: form.name.trim(),
-    intro: form.intro.trim(),
-    location: form.location.trim(),
-    targetRoles: lines(form.targetRoles),
-    regions: lines(form.regions),
-    languages: lines(form.languages),
-    languageRule: {
-      default: form.languageDefault.trim() || 'en',
-      byCountry: Object.fromEntries(
-        lines(form.byCountry).map((line) => {
-          const [country, language] = split(line, /\s*[=:]\s*/);
-          return [country!.toUpperCase(), language!];
-        }),
-      ),
-    },
-    programmes: lines(form.programmes).map((line) => {
-      const [name, tracks] = split(line, /:\s*/);
-      return {
-        name: name!,
-        tracks: tracks
-          ? tracks
-              .split(',')
-              .map((track) => track.trim())
-              .filter(Boolean)
-          : [],
-      };
-    }),
-    workAuthorization: form.workAuthorization.trim(),
-    links: lines(form.links).map((line) => {
-      const [label, url] = split(line, /:\s+/);
-      return { label: label!, url: url! };
-    }),
-    inviteLimits: { daily: Number(form.daily), weekly: Number(form.weekly) },
-    noLuck: { noAcceptDays: Number(form.noAcceptDays), noReplyDays: Number(form.noReplyDays) },
-    followUpDays: Number(form.followUpDays),
-    waves: { size: Number(form.waveSize), max: Number(form.waveMax) },
-    applyLimits: { daily: Number(form.applyDaily), perCompany: Number(form.applyPerCompany) },
-  };
-}
-
 function useDraft<T, D>(data: T | null, revision: (value: T) => number, draft: (value: T) => D) {
-  const [state, setState] = useState<{ base: number; value: D; dirty: boolean } | null>(null);
+  const [state, setState] = useState<{ base: number; value: D; saved: D } | null>(null);
+  const load = (value: T) => {
+    const saved = draft(value);
+    setState({ base: revision(value), value: saved, saved });
+  };
+  const unsaved = Boolean(state && JSON.stringify(state.value) !== JSON.stringify(state.saved));
   useEffect(() => {
-    if (data && (!state || (!state.dirty && revision(data) !== state.base)))
-      setState({ base: revision(data), value: draft(data), dirty: false });
-  }, [data, state, revision, draft]);
+    if (data && (!state || (!unsaved && revision(data) !== state.base))) load(data);
+  }, [data, state, unsaved, revision, draft]);
   return {
     state,
+    unsaved,
     stale: Boolean(data && state && revision(data) !== state.base),
-    edit: (value: D) => state && setState({ ...state, value, dirty: true }),
-    reset: () => data && setState({ base: revision(data), value: draft(data), dirty: false }),
-    replace: (value: T) => setState({ base: revision(value), value: draft(value), dirty: false }),
+    edit: (value: D) => state && setState({ ...state, value }),
+    reset: () => data && load(data),
+    replace: load,
   };
 }
 
@@ -539,7 +494,12 @@ const profileDraft = (view: JobProfileView) => toForm(view.profile);
 
 function Profile() {
   const data = usePageData<JobProfileView>('/api/jobs/profile');
-  const { state, stale, edit, reset, replace } = useDraft(data.data, profileRevision, profileDraft);
+  const { state, unsaved, stale, edit, reset, replace } = useDraft(
+    data.data,
+    profileRevision,
+    profileDraft,
+  );
+  useUnsaved('profile', unsaved);
   const [saving, setSaving] = useState(false);
   const [history, setHistory] = useState(false);
   const [message, setMessage] = useState<Message>(null);
@@ -553,7 +513,7 @@ function Profile() {
   const field = (
     key: keyof ProfileForm,
     label: string,
-    options: { hint?: string; area?: boolean; type?: string } = {},
+    options: { hint?: string; area?: boolean } = {},
   ) => (
     <Field label={label} hint={options.hint}>
       {options.area ? (
@@ -565,17 +525,37 @@ function Profile() {
         />
       ) : (
         <Input
-          type={options.type}
-          dir={options.type ? undefined : 'auto'}
+          dir="auto"
           value={form[key]}
           onChange={(event) => edit({ ...form, [key]: event.target.value })}
         />
       )}
     </Field>
   );
+  const saved = toForm(data.data.profile);
+  const number = (name: JobNumber) => (
+    <Field
+      key={name}
+      label={jobNumbers[name].label}
+      hint={
+        form[name].trim()
+          ? undefined
+          : `Enter ${numberNeeded(name)}. Nod keeps ${saved[name]} until you save a number.`
+      }
+    >
+      <Input
+        type="number"
+        min={jobNumbers[name].min}
+        max={jobNumbers[name].max}
+        value={form[name]}
+        onChange={(event) => edit({ ...form, [name]: event.target.value })}
+      />
+    </Field>
+  );
   return (
     <form
       className="jobs-panel form-stack"
+      noValidate
       onSubmit={async (event) => {
         event.preventDefault();
         setSaving(true);
@@ -597,7 +577,8 @@ function Profile() {
       }}
     >
       <p className="muted">
-        Nod drafts this from your main CV. Change anything here; nothing on this tab is required.
+        Nod drafts this from your main CV. Change anything here. Scans need a target role and a
+        region; messages need your name and what your templates use.
       </p>
       {stale && (
         <Notice kind="info">
@@ -635,13 +616,13 @@ function Profile() {
       {field('workAuthorization', 'Work authorization')}
       {field('links', 'Links', { hint: 'One per line: label: https://…', area: true })}
       <div className="jobs-numbers">
-        {field('daily', 'Invites a day', { type: 'number' })}
-        {field('weekly', 'Invites a week', { type: 'number' })}
-        {field('noAcceptDays', 'No luck after days without an accept', { type: 'number' })}
-        {field('noReplyDays', 'No luck after days without a reply', { type: 'number' })}
-        {field('followUpDays', 'Follow up after days without a reply', { type: 'number' })}
-        {field('waveSize', 'People in a wave', { type: 'number' })}
-        {field('waveMax', 'People a company, at most', { type: 'number' })}
+        {number('inviteLimits.daily')}
+        {number('inviteLimits.weekly')}
+        {number('noLuck.noAcceptDays')}
+        {number('noLuck.noReplyDays')}
+        {number('followUpDays')}
+        {number('waves.size')}
+        {number('waves.max')}
       </div>
       <p className="field-hint">
         Nod suggests inviting a company's people in waves. The next wave opens once everyone in the
@@ -649,8 +630,8 @@ function Profile() {
         luck only once the most people were invited and none of them helped.
       </p>
       <div className="jobs-numbers">
-        {field('applyDaily', 'Apply chats Nod starts by itself a day', { type: 'number' })}
-        {field('applyPerCompany', 'Applications a company, at most', { type: 'number' })}
+        {number('applyLimits.daily')}
+        {number('applyLimits.perCompany')}
       </div>
       <p className="field-hint">
         When a company counts as no luck, Nod opens one chat to apply on its own careers site, at
@@ -662,7 +643,7 @@ function Profile() {
         <Button type="submit" size="sm" disabled={saving}>
           {saving ? 'Saving…' : 'Save profile'}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={reset}>
+        <Button type="button" size="sm" variant="ghost" disabled={!unsaved} onClick={reset}>
           Undo changes
         </Button>
         <Button
@@ -716,11 +697,12 @@ const savedTemplate = ({ language, body, greetings }: TemplateDraft): JobTemplat
 
 function Templates() {
   const data = usePageData<JobTemplatesView>('/api/jobs/templates');
-  const { state, stale, edit, reset, replace } = useDraft(
+  const { state, unsaved, stale, edit, reset, replace } = useDraft(
     data.data,
     templatesRevision,
     templatesDraft,
   );
+  useUnsaved('templates', unsaved);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const areas = useRef<Array<HTMLTextAreaElement | null>>([]);
@@ -782,6 +764,7 @@ function Templates() {
           .filter((_, position) => position !== index)
           .map((other) => other.language);
         const unknown = unknownPlaceholders(entry.body);
+        const broken = brokenPlaceholders(entry.body);
         return (
           <fieldset key={index} className="saved-plan jobs-template">
             <div className="jobs-numbers">
@@ -843,6 +826,12 @@ function Templates() {
                 </button>
               ))}
             </div>
+            {broken.length > 0 && (
+              <Notice>
+                A brace is missing around {broken.map((text) => `"${text}"`).join(', ')}. Use the
+                fields above.
+              </Notice>
+            )}
             {unknown.length > 0 && (
               <Notice>
                 Nod can&apos;t fill {unknown.map((name) => `{${name}}`).join(', ')}. Use the fields
@@ -875,17 +864,43 @@ function Templates() {
         >
           Add a language
         </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={!unsaved} onClick={reset}>
+          Undo changes
+        </Button>
       </div>
     </form>
   );
 }
 
-export function Jobs() {
+const edited: Array<{ name: JobView; panel: ReactNode }> = [
+  { name: 'cvs', panel: <Cvs /> },
+  { name: 'profile', panel: <Profile /> },
+  { name: 'templates', panel: <Templates /> },
+];
+
+export function Jobs({ onAsk }: { onAsk(text: string): void }) {
   const tabsId = useId();
-  const [chosen, setView] = useState<View | null>(null);
+  const address = useJobsAddress();
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
-  const view = chosen ?? (cvs.data?.length ? 'postings' : 'cvs');
+  const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
+  const unsaved = useUnsavedJobs();
+  const ask = (text: string) => unsaved.leaving(() => onAsk(text));
+  const [opened, setOpened] = useState<ReadonlySet<JobView>>(new Set());
+  if (!opened.has(view)) setOpened(new Set([...opened, view]));
+  const label = (name: string, tab: string) =>
+    unsaved.ids.some((id) => id.split(':')[0] === tab) ? (
+      <>
+        {name} <span className="jobs-unsaved" role="img" aria-label="unsaved changes" />
+      </>
+    ) : (
+      name
+    );
+  useEffect(() => {
+    document
+      .getElementById(`${tabsId}-${view}`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tabsId, view, cvs.data?.length]);
   useEffect(
     () =>
       subscribeAppEvents(undefined, {
@@ -899,7 +914,8 @@ export function Jobs() {
   );
   return (
     <div className="content-page secondary-page jobs-page" data-analytics-private>
-      {setup.data && <Checklist setup={setup.data} />}
+      {setup.data && <Checklist setup={setup.data} view={view} onAsk={ask} />}
+      <Automation onAsk={ask} />
       <Tabs
         id={tabsId}
         panelId={`${tabsId}-panel`}
@@ -908,23 +924,31 @@ export function Jobs() {
         items={[
           { value: 'postings', label: 'Postings' },
           { value: 'companies', label: 'Companies' },
-          { value: 'cvs', label: 'CVs', count: cvs.data?.length },
-          { value: 'profile', label: 'Profile' },
-          { value: 'templates', label: 'Templates' },
+          { value: 'cvs', label: label('CVs', 'cvs'), count: cvs.data?.length },
+          { value: 'profile', label: label('Profile', 'profile') },
+          { value: 'templates', label: label('Templates', 'templates') },
           { value: 'sources', label: 'Sources' },
           { value: 'helper', label: 'Helper' },
         ]}
-        onValueChange={setView}
+        onValueChange={(next) => openJobs(next)}
       />
       <div id={`${tabsId}-panel`} role="tabpanel" aria-labelledby={`${tabsId}-${view}`}>
-        {view === 'cvs' && <Cvs />}
-        {view === 'profile' && <Profile />}
-        {view === 'templates' && <Templates />}
+        <UnsavedJobs.Provider value={unsaved.mark}>
+          {edited.map(
+            ({ name, panel }) =>
+              opened.has(name) && (
+                <div key={name} hidden={view !== name}>
+                  {panel}
+                </div>
+              ),
+          )}
+        </UnsavedJobs.Provider>
         {view === 'postings' && <Postings />}
-        {view === 'companies' && <Companies />}
-        {view === 'sources' && <Sources />}
+        {view === 'companies' && <Companies open={address.company} />}
+        {view === 'sources' && <Sources onAsk={ask} />}
         {view === 'helper' && <Helper />}
       </div>
+      {unsaved.dialog}
     </div>
   );
 }

@@ -12240,6 +12240,21 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         clearGuard();
         window.history.forward();
         await until(() => window.location.pathname === '/settings');
+        const asked = [];
+        let leave;
+        const clearPage = guardNavigation((path, continueNavigation) => {
+          asked.push(path);
+          leave = continueNavigation;
+          return false;
+        });
+        const clearOverlay = guardNavigation(() => true);
+        navigate('/tasks');
+        clearOverlay();
+        navigate('/usage');
+        assert.deepEqual([asked, window.location.pathname], [['/tasks', '/usage'], '/settings']);
+        leave();
+        assert.equal(window.location.pathname, '/usage');
+        clearPage();
         const second = subscribeNavigation(() => {});
         unsubscribe();
         second();

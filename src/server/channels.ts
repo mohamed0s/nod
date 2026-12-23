@@ -41,6 +41,7 @@ import { appPages } from '../shared/app-links.ts';
 import { pendingAnswerChoicesSql } from './answer-choices.ts';
 import { ownerStarted } from './turn-chain.ts';
 
+const fromNod = 'm.bot_id IS NULL AND m.speaker_bot_id IS NULL';
 const laterReply = `EXISTS (SELECT 1 FROM messages n WHERE n.turn_id=u.id AND n.owner_id=u.owner_id AND n.role='assistant'
   AND n.hidden_at IS NULL AND (n.text<>'' OR n.presentation IS NOT NULL) AND (n.created_at,n.id)>(m.created_at,m.id))`;
 const sentBefore = (time: string, number: string) =>
@@ -1745,7 +1746,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     if (!transport.topics) return;
     const mirrored = `FROM messages m JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
       WHERE m.owner_id=$1 AND m.created_at>now()-interval '10 minutes' AND m.role='assistant'
-        AND m.hidden_at IS NULL AND m.bot_id IS NULL AND m.speaker_bot_id IS NULL
+        AND m.hidden_at IS NULL AND ${fromNod}
         AND u.channel='web' AND u.session_id::text=to_jsonb(u)->>'task_id'
         AND EXISTS (SELECT 1 FROM (SELECT f.source,f.source_id FROM turns f WHERE f.owner_id=u.owner_id AND f.session_id=u.session_id
           ORDER BY f.created_at,f.id LIMIT 1) f WHERE ${ownerStarted('f')} OR starts_with(f.source_id,'job-apply:'))
@@ -1904,7 +1905,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       UPDATE channel_outbox SET state='preparing',claim_id=$2,updated_at=now() WHERE message_id=(
         SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[]))
           AND NOT (o.message_id=ANY($4::uuid[]))
-          AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web'
+          AND NOT EXISTS (SELECT 1 FROM turns u WHERE ${fromNod} AND u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web'
             AND u.status IN ('queued','running') AND m.created_at>now()-interval '15 seconds' AND NOT ${laterReply})
           ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
       ) RETURNING message_id,source_id,presentation
@@ -1913,8 +1914,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       (SELECT b.name FROM bots b WHERE b.id=COALESCE(m.speaker_bot_id,m.bot_id) AND b.owner_id=m.owner_id) AS speaker,
       EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.handoff_browser_id IS NOT NULL
         AND m.id=(SELECT id FROM messages WHERE turn_id=u.id AND owner_id=u.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff,
-      EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web') AS web,
-      EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web'
+      EXISTS (SELECT 1 FROM turns u WHERE ${fromNod} AND u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web') AS web,
+      EXISTS (SELECT 1 FROM turns u WHERE ${fromNod} AND u.id=m.turn_id AND u.owner_id=m.owner_id AND u.channel='web'
         AND (u.status IN ('queued','running') OR ${laterReply} OR (m.text='' AND m.presentation IS NULL
           AND EXISTS (SELECT 1 FROM messages n WHERE n.turn_id=u.id AND n.owner_id=u.owner_id AND n.role='assistant'
             AND n.hidden_at IS NULL AND (n.text<>'' OR n.presentation IS NOT NULL))))) AS quiet
@@ -2313,7 +2314,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     };
     const mode = await topicMode(row, target.signal);
     if (!mode.enabled) {
-      const held = row.web && !row.speaker ? await heldCopy(row.message_id) : undefined;
+      const held = row.web ? await heldCopy(row.message_id) : undefined;
       return held ? { held } : undefined;
     }
     if (!row.turn_id) return wanted ?? undefined;

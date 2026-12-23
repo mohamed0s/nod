@@ -367,7 +367,6 @@ export default function WorkspaceView({
                 <Suspense fallback={<ChatSkeleton />}>
                   {(path === '/' || chatVisited) && (
                     <div className="chat-route chat-surface" hidden={path !== '/'}>
-                      {state && <ChatTop toolsRef={setMainTools} />}
                       {state ? (
                         <div className="chat-split">
                           <Suspense fallback={<nav className="chat-list" aria-label="Chats" />}>
@@ -381,59 +380,62 @@ export default function WorkspaceView({
                               refresh={refresh}
                             />
                           </Suspense>
-                          {!showMain && (
-                            <div className="chat-main">
-                              <Suspense fallback={<ChatSkeleton />}>
-                                {openTask ? (
-                                  <TaskChat
-                                    key={openTask.id}
-                                    task={openTask}
-                                    focusMessageId={taskChat.focus}
-                                    browserLink={session.capabilities.developer}
-                                    onRead={unread.markTaskRead}
-                                    {...chatProps}
-                                    state={state}
-                                  />
-                                ) : (
-                                  <NewTaskChat
-                                    onStarted={(id) => setTaskChat({ id })}
-                                    {...chatProps}
-                                    state={state}
-                                  />
+                          <div className="chat-pane">
+                            <ChatTop toolsRef={setMainTools} />
+                            {!showMain && (
+                              <div className="chat-main">
+                                <Suspense fallback={<ChatSkeleton />}>
+                                  {openTask ? (
+                                    <TaskChat
+                                      key={openTask.id}
+                                      task={openTask}
+                                      focusMessageId={taskChat.focus}
+                                      browserLink={session.capabilities.developer}
+                                      onRead={unread.markTaskRead}
+                                      {...chatProps}
+                                      state={state}
+                                    />
+                                  ) : (
+                                    <NewTaskChat
+                                      onStarted={(id) => setTaskChat({ id })}
+                                      {...chatProps}
+                                      state={state}
+                                    />
+                                  )}
+                                </Suspense>
+                              </div>
+                            )}
+                            <div className="chat-main" hidden={!showMain}>
+                              <Chat
+                                turnTraces={session.capabilities.turnTraces === true}
+                                onReset={
+                                  session.capabilities.turnTraces === true
+                                    ? (threadId) => resetConversation(threadId, true)
+                                    : undefined
+                                }
+                                ownerId={ownerId}
+                                state={mainState!}
+                                streams={mainStreams}
+                                connected={connected}
+                                refresh={refresh}
+                                initialFocusMessageId={firstMessage}
+                                onReturnToMemory={onReturnToMemory}
+                                toolbarActions={path === '/' && showMain ? mainTools : null}
+                                visible={path === '/' && showMain}
+                                covered={covered}
+                                readCursor={unread.cursor}
+                                readUnavailable={unread.unavailable}
+                                onReadLatest={unread.markRead}
+                                onFeedback={onFeedback}
+                                onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
+                                requestedMessage={chatRequests.find((request) => !request.botId)}
+                                onRequestHandled={handleRequest}
+                                requestedAttachment={attachmentRequests.find(
+                                  (request) => !request.botId,
                                 )}
-                              </Suspense>
+                                onAttachmentHandled={handleAttachmentRequest}
+                              />
                             </div>
-                          )}
-                          <div className="chat-main" hidden={!showMain}>
-                            <Chat
-                              turnTraces={session.capabilities.turnTraces === true}
-                              onReset={
-                                session.capabilities.turnTraces === true
-                                  ? (threadId) => resetConversation(threadId, true)
-                                  : undefined
-                              }
-                              ownerId={ownerId}
-                              state={mainState!}
-                              streams={mainStreams}
-                              connected={connected}
-                              refresh={refresh}
-                              initialFocusMessageId={firstMessage}
-                              onReturnToMemory={onReturnToMemory}
-                              toolbarActions={path === '/' && showMain ? mainTools : null}
-                              visible={path === '/' && showMain}
-                              covered={covered}
-                              readCursor={unread.cursor}
-                              readUnavailable={unread.unavailable}
-                              onReadLatest={unread.markRead}
-                              onFeedback={onFeedback}
-                              onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
-                              requestedMessage={chatRequests.find((request) => !request.botId)}
-                              onRequestHandled={handleRequest}
-                              requestedAttachment={attachmentRequests.find(
-                                (request) => !request.botId,
-                              )}
-                              onAttachmentHandled={handleAttachmentRequest}
-                            />
                           </div>
                         </div>
                       ) : error ? (
@@ -494,7 +496,7 @@ export default function WorkspaceView({
                       activity={connected ? state?.activity : undefined}
                     />
                   )}
-                  {path === '/jobs' && <Jobs />}
+                  {path === '/jobs' && <Jobs onAsk={askInChat} />}
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}
                 </Suspense>

@@ -25,9 +25,10 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
+import { keepAccept } from './job-accepts.ts';
+import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
-import { failure, parse, type Query, type TurnRef } from './jobs-shared.ts';
+import { careersUrl, failure, parse, type Query, type TurnRef } from './jobs-shared.ts';
 import {
   hasOwnerInstructions,
   instructionSourceMessageIds,
@@ -187,7 +188,7 @@ type Person = {
 type Eligible = {
   id: string;
   name: string;
-  key: string;
+  keys: string[];
   domains: string[];
   boards: Set<string>;
   postings: Array<{ id: string; title: string; status: string; keys: string[] }>;
@@ -203,15 +204,6 @@ type Match =
   | { kind: 'ambiguous'; name: string; people: Person[] }
   | { kind: 'unmatched'; name: string };
 type Label = { label: EmployerLabel; refused?: string } | { retry: string };
-
-export function nameKey(text: string) {
-  return text
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
 
 const plain = (value: string, max = 160) =>
   clean(value, max)
@@ -763,9 +755,11 @@ export function createJobMail(options: {
       name: string;
       key: string;
       careers_url: string | null;
+      aliases: string[];
       postings: Array<{ id: string; title: string; status: string; url: string; keys: string[] }>;
     }>(
-      `SELECT c.id,c.name,c.key,c.careers_url,
+      `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
+         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'') AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,'url',j.url,
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
@@ -781,11 +775,14 @@ export function createJobMail(options: {
       const urls = [row.careers_url ?? '', ...row.postings.map((posting) => posting.url)].filter(
         Boolean,
       );
+      const keys = [row.key, ...row.aliases];
       return {
         id: row.id,
         name: row.name,
-        key: row.key,
-        domains: [...new Set(urls.flatMap((url) => careersDomain(url, row.key) ?? []))],
+        keys,
+        domains: [
+          ...new Set(urls.flatMap((url) => keys.flatMap((key) => careersDomain(url, key) ?? []))),
+        ],
         boards: new Set(urls.flatMap((url) => atsBoard(url) ?? [])),
         postings: row.postings.map(({ id, title, status, keys }) => ({ id, title, status, keys })),
       };
@@ -802,7 +799,7 @@ export function createJobMail(options: {
     const linked = (company: Eligible) =>
       company.postings.find((posting) => posting.keys.some((key) => keys.has(key))) ?? null;
     const named = (company: Eligible) =>
-      company.key.length >= 3 && words.includes(` ${company.key} `);
+      company.keys.some((key) => key.length >= 3 && words.includes(` ${key} `));
     const titled = (company: Eligible) =>
       company.postings.some((posting) => {
         const title = nameKey(posting.title);
@@ -917,6 +914,10 @@ export function createJobMail(options: {
     );
     if (named.length === 1) return pick(named[0]!, 'name');
     if (named.length > 1) return { kind: 'ambiguous', name, people: named };
+    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
+      (row) => nameKey(row.name) === key,
+    );
+    if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
     if (nameless.length) return { kind: 'ambiguous', name, people: nameless };
     return { kind: 'unmatched', name };
@@ -1177,6 +1178,7 @@ export function createJobMail(options: {
             return 'ignored';
           }
           await claim(client, mail, `mail_${found.kind}`, kind);
+          if (isAccept) await keepAccept(client, ownerId, found.name, mail.date);
           toAsk.push({
             kind,
             problem: found.kind,
@@ -1403,7 +1405,7 @@ export function createJobMail(options: {
     );
     options.changed();
     const asking = toAsk.length
-      ? 'Ask the owner in one short message who each toAsk entry is, by its name and date, and save their answer with person_update. '
+      ? 'Ask the owner in one short message who each toAsk entry is, by its name and date, and save their answer with person_update. Accepts also wait on the Companies tab of the Jobs page, where the owner can pick the person, add them or dismiss it. '
       : '';
     return {
       counts,
@@ -1820,5 +1822,11 @@ export function createJobMail(options: {
     });
   }
 
-  return { handles, execute, registerRoutes, report: (since: Date) => report(pool, since) };
+  return {
+    handles,
+    execute,
+    registerRoutes,
+    view,
+    report: (since: Date) => report(pool, since),
+  };
 }
