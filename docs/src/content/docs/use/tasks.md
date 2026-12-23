@@ -31,7 +31,7 @@ The chat list sits to the left of the conversation. **Main** is your ongoing con
 | **Needs you** | Tasks with a question, an approval, a check-in or a failure         |
 | **Done**      | Tasks that finished or were stopped                                 |
 
-Select a chat to open it. A task's chat shows only that task. Its card sits at the top with its status, steps, activity and **Stop this task**, and the chat's [model](#choose-the-model-for-a-chat) under it. Below it are the task's own messages, questions, approvals and results. Whatever you type there goes to that task, and the composer's Stop control stops only that task. In the web app run from source, **Open the live browser** under the card opens that task's browser view in a new tab.
+Select a chat to open it. A task's chat shows only that task. Its card sits at the top with its status, steps, activity and **Stop this task**, and the chat's [model](#choose-the-model-for-a-chat) under it. Below it are the task's own messages, questions, approvals and results. Whatever you type there goes to that task, and the composer's Stop control stops only that task. Only Nod's own tasks get a chat of their own: a [bot's](/use/bots/) tasks stay in the bot's chat. In the web app run from source, **Open the live browser** under the card opens that task's browser view in a new tab.
 
 A number next to a chat counts its unread replies, and the badge on **Chat** counts them all. Reading **Main** doesn't mark a task's replies as read; opening that task's chat does. A task's chat is marked read for all your devices at once, and the desktop app's Dock badge counts the same replies.
 
@@ -47,7 +47,7 @@ A new chat never answers anything outside itself. A "yes" in a new chat starts t
 
 Each chat runs on a model. Under a task's card, **Model** shows the chat's own model, or **Default** with the model it uses when it has none: your chat model from **Settings > Models**, or for work Nod started on its own, the model for that kind of work. Select **Change** to choose any connected text model for this chat, or **Default** to go back. Give simple chats a lighter model and risky ones a stronger model. The change applies from the chat's next turn; a turn that's already running keeps its model. Finished chats keep their model when you continue them.
 
-In a new chat, select **Change** beside **Model** before you send your first message, and the chat starts on that model. **Main** shows your chat model and a link to **Settings > Models**. Changing it there changes every chat without its own model.
+In a new chat, select **Change** beside **Model** before you send your first message, and the chat starts on that model. Without its own model, a chat uses the one in **Settings > Models**.
 
 You can also tell Nod in a chat, for example "Use Opus for this chat", in the web or desktop app, or in the chat's Telegram topic. Nod changes that chat's model, not your default, and asks you first when your words don't cover the change. To change your default from a task's chat, say so, for example "Make Opus my main model".
 

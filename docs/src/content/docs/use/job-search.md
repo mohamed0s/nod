@@ -281,7 +281,7 @@ When someone you asked for a referral hasn't replied after 3 days (change **Foll
 
 ## The weekly report
 
-Once you asked someone for a referral, Nod offers the **Weekly job report** once, in chat or in a Job radar message: every Sunday evening it updates a page in [Pages](/use/pages/), **Job search weekly**, and sends you a short summary. The page shows:
+Once you asked someone for a referral, Nod offers the **Weekly job report** once, in chat or in a Job radar message: every Sunday evening it updates a [living page](/use/pages/) in **Artifacts**, **Job search weekly**, and sends you a short summary. The page shows:
 
 - this week's invites, accepts, requests, replies, referrals, applications and replies from companies;
 - interviews, applications with their outcome, and follow-ups due;
@@ -316,7 +316,7 @@ These records are your own private data, so most changes skip the [trust check](
 - People you invited are saved in Nod's database with their name, headline, company, status and profile link. Their profile and message links are only shown for you to open; nothing Nod runs opens or fetches them, or contacts LinkedIn.
 - To tailor a referral message, Nod sends your small model your filled-in message, your language-by-country rule when you haven't chosen the person's language, and the person's name, headline and company, and nothing else. The message Nod sends you about an accept goes only to you.
 - Job mail is read only in the Gmail account you chose, and only LinkedIn's accept and message emails and emails from companies you applied to or contacted. Nod's server reads them through your Gmail connection; the conversation gets only who matched, their status and the names it couldn't match. To label a company's email, Nod sends your small model the company's name, the sender's name and domain, the subject and up to 4,000 characters of the email's text, as data, and keeps only the label.
-- The weekly report page is private to you, in **Pages**.
+- The weekly report page is private to you, in **Artifacts**.
 - A paired browser helper's key works only for its own requests to Nod on this computer, never for the rest of Nod.
 - A tailored CV and its answer sheet stay in Nod's database and workspace. Nod enters them only on a site you approved for that company, when it first asked **Apply at** _company_ **on** _site_**?**, or sends them to you when you finish in your own browser. Uploading the CV also goes through the trust check like any other upload. career-ops builds the answer sheet's form fields from your profile in the workspace, without opening a page or sending anything.
 - The job search doesn't need LinkedIn: jobs come from scans, Telegram channels, alert emails, links you share and company career pages. To make sure Nod never opens a website, add a rule in chat, such as "Never open linkedin.com, in the browser or with workspace scripts."

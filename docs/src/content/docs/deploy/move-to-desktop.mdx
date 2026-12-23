@@ -9,6 +9,10 @@ import { Steps } from '@astrojs/starlight/components';
 
 This page moves a Windows source install (`pnpm start`, set up with `scripts\windows\install.ps1`) into a desktop app profile that you run with `pnpm run desktop:dev`. Your source install stays as it was, so you can go back to it.
 
+:::caution[Older desktop apps only]
+The import writes to the database inside the desktop app's private computer. Since desktop 0.11, Nod keeps that database on Windows instead, so the import stops with an error on a newer profile. It isn't updated for the new place yet.
+:::
+
 It works for the developer run only. The desktop app reads `NOD_DESKTOP_USER_DATA` only when it runs unpackaged, so an installed copy of Nod keeps its own profile in `%APPDATA%\nod`.
 
 The two installs use different owner IDs. The source owner is always `local-development`, while the desktop profile has its own ID in `profile.json`. Saved logins and connections are encrypted for one owner, so a plain copy wouldn't open. The move rewrites every place that names the old owner and keeps the same Vault key.
