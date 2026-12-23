@@ -71,7 +71,6 @@ async function seed(client: pg.Client, key: Buffer) {
     CREATE TABLE integration_identities(owner_id text PRIMARY KEY, public_key text NOT NULL);
     CREATE TABLE vault_key_check(owner_id text PRIMARY KEY, ciphertext text NOT NULL);
     CREATE TABLE vault_entries(id text PRIMARY KEY, owner_id text NOT NULL, origin text NOT NULL, ciphertext text NOT NULL);
-    CREATE TABLE credential_account_selections(id text NOT NULL, owner_id text NOT NULL, origin text NOT NULL, ciphertext text NOT NULL, PRIMARY KEY(owner_id, origin));
     CREATE TABLE vault_cards(id text PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
     CREATE TABLE vault_app_grants(id uuid PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
     CREATE TABLE channel_settings(owner_id text NOT NULL, provider text NOT NULL, ciphertext text, PRIMARY KEY(owner_id, provider));
@@ -129,10 +128,6 @@ async function seed(client: pg.Client, key: Buffer) {
     const [sql, values] = {
       vault_entries: [
         'INSERT INTO vault_entries VALUES ($1, $2, $3, $4)',
-        [id, oldOwner, origin, ciphertext],
-      ],
-      credential_account_selections: [
-        'INSERT INTO credential_account_selections VALUES ($1, $2, $3, $4)',
         [id, oldOwner, origin, ciphertext],
       ],
       vault_cards: ['INSERT INTO vault_cards VALUES ($1, $2, $3)', [id, oldOwner, ciphertext]],
