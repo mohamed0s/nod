@@ -1399,6 +1399,7 @@ export function createJobMail(options: {
         }
         await claim(client, mail, 'mail_person_reply', found.by, { person: found.person.id });
         await options.companies.setStatus(client, found.person.id, 'replied', mail.date);
+        const about = await options.companies.askedAbout(client, found.person.id);
         personReplies.push({
           personId: found.person.id,
           name: found.person.name,
@@ -1412,7 +1413,9 @@ export function createJobMail(options: {
               ? [`Message: ${linkedInMessageUrl(found.person.member_urn)}`]
               : []),
             '',
-            ...(await options.companies.askedAbout(client, found.person.id)),
+            ...(about
+              ? [`You asked about ${plain(about.name)}${about.url ? `: ${about.url}` : '.'}`]
+              : []),
             'Nod marked them replied on the Jobs page. Read and answer it on LinkedIn yourself.',
           ].join('\n'),
         );

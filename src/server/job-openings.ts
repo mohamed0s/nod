@@ -63,13 +63,15 @@ export const drops = (text: string, base: string, words: string[]) =>
 
 const contact =
   /\[([^\]\n]*)\]\([^)\n]*\)|\b[a-z][a-z\d+.-]*:\/\/\S+|\bwww\.\S+|\b(?:tg|mailto|tel|sms|javascript|data):\S+|[\w.+-]+@[\w-]+\.[\w.-]+|(?<![\w@])@\w+|\+?\d(?:[\s().-]?\d){8,}/gi;
-const fromPosting = (value: string) =>
-  word(
+function fromPosting(value: string): string {
+  const kept = word(
     value
       .replace(contact, ' $1 ')
       .replace(/[([][\s,;]*[)\]]|[<>`]/g, ' ')
       .replace(/\s+/g, ' '),
   );
+  return kept === value ? kept : fromPosting(kept);
+}
 
 const columns = 'j.id,j.title,j.programme,j.track,j.url,j.status,j.score,j.score_kind';
 const quickMost = 3.5;

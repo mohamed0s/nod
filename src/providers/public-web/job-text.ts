@@ -7,20 +7,22 @@ type Node = { nodeName: string; value?: string; childNodes?: Node[] };
 type Source = { address: string; text(body: any): unknown[] };
 
 const mostBytes = 8 * 1024 * 1024;
+const mostText = 100_000;
+const deepest = 200;
 const blocks = new Set(['p', 'li', 'br', 'div', 'ul', 'ol', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5']);
 
-function plain(html: string): string {
+function plain(html: string, escaped = true): string {
   const parts: string[] = [];
-  const visit = (node: Node) => {
+  const visit = (node: Node, depth: number) => {
     if (node.nodeName === '#text') parts.push(node.value ?? '');
-    if (node.nodeName === 'script' || node.nodeName === 'style') return;
+    if (depth > deepest || node.nodeName === 'script' || node.nodeName === 'style') return;
     if (blocks.has(node.nodeName)) parts.push('\n');
-    for (const child of node.childNodes ?? []) visit(child);
+    for (const child of node.childNodes ?? []) visit(child, depth + 1);
     if (blocks.has(node.nodeName)) parts.push('\n');
   };
-  visit(parseFragment(html) as unknown as Node);
+  visit(parseFragment(html.slice(0, mostText)) as unknown as Node, 0);
   const text = parts.join('');
-  return /<(?:p|div|ul|li|h\d|br|strong)\b/i.test(text) && text !== html ? plain(text) : text;
+  return escaped && /<(?:p|div|ul|li|h\d|br|strong)\b/i.test(text) ? plain(text, false) : text;
 }
 
 export function jobSource(raw: string): Source | null {
@@ -115,7 +117,7 @@ export function createJobTexts(
             const found = source
               .text((await boards.get(source.address)) ?? {})
               .filter((part): part is string => typeof part === 'string')
-              .map(plain)
+              .map((part) => plain(part))
               .join('\n')
               .trim();
             if (found) texts.set(url, found);

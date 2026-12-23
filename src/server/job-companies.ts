@@ -2167,7 +2167,7 @@ export function createJobCompanies(options: {
         const about = (await options.openings.viewer(client))(
           (await onePerson(client, id)).opening,
         );
-        return about ? [`You asked about ${about.name}${about.url ? `: ${about.url}` : '.'}`] : [];
+        return about && { name: about.name, url: about.url };
       },
       setStatus: async (client: Query, id: string, status: JobPersonStatus, at?: string) =>
         change(

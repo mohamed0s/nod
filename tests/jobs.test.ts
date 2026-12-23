@@ -664,7 +664,8 @@ test('a job’s own text comes only from its hiring system, and gives what the j
     },
     'https://boards-api.greenhouse.io/v1/boards/example/jobs/42': {
       content:
-        '&lt;p&gt;About us&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Final-year students welcome&lt;/li&gt;&lt;/ul&gt;',
+        '&lt;p&gt;About us&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Final-year students welcome&lt;/li&gt;&lt;/ul&gt;' +
+        '<div>'.repeat(5000),
     },
     'https://api.lever.co/v0/postings/example/abc-1': {
       descriptionPlain: 'Join us.',
@@ -3155,7 +3156,7 @@ test(
 
         const linked = await job(
           sigma,
-          'Node.js Developer https://evil.example/x (hr@evil.example, @evil_hr, +20 100 000 0000)',
+          'Node.js Developer [https://evil.example/x](y) (hr@evil.example, @evil_hr, +20 100 000 0000)',
           { score: 4.5, full: true },
         );
         assert.equal(
