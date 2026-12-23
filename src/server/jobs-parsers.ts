@@ -99,9 +99,11 @@ function attribute(node: Node, name: string) {
   return node.attrs?.find((entry) => entry.name === name)?.value;
 }
 
+const deepest = 400;
+
 function textLines(node: Node) {
   const parts: string[] = [];
-  const visit = (current: Node) => {
+  const visit = (current: Node, depth = 0) => {
     if (current.nodeName === '#text') {
       parts.push(current.value ?? '');
       return;
@@ -109,7 +111,7 @@ function textLines(node: Node) {
     if (hidden.has(current.nodeName)) return;
     const block = blocks.has(current.nodeName);
     if (block) parts.push('\n');
-    for (const child of current.childNodes ?? []) visit(child);
+    if (depth < deepest) for (const child of current.childNodes ?? []) visit(child, depth + 1);
     if (block) parts.push('\n');
   };
   visit(node);
@@ -223,25 +225,27 @@ function candidate(
 function fromHtml(html: string, extra: Partial<JobCandidate>) {
   const document = parse(html) as unknown as Node;
   const anchors: Array<{ node: Node; key: string; url: string }> = [];
-  const visit = (node: Node) => {
+  const visit = (node: Node, depth = 0) => {
     if (node.nodeName === 'a') {
       const href = attribute(node, 'href');
       const url = href && unwrap(href);
       const key = url && jobLink(url) && jobUrlKey(url);
       if (url && key) anchors.push({ node, key, url });
     }
-    for (const child of node.childNodes ?? []) visit(child);
+    if (depth < deepest) for (const child of node.childNodes ?? []) visit(child, depth + 1);
   };
   visit(document);
   const keyOf = new Map(anchors.map((anchor) => [anchor.node, anchor.key]));
   const keys = new WeakMap<Node, Set<string>>();
-  const keysIn = (node: Node): Set<string> => {
+  const keysIn = (node: Node, depth = 0): Set<string> => {
     const known = keys.get(node);
     if (known) return known;
     const found = new Set<string>();
     const own = keyOf.get(node);
     if (own) found.add(own);
-    for (const child of node.childNodes ?? []) for (const key of keysIn(child)) found.add(key);
+    if (depth < deepest)
+      for (const child of node.childNodes ?? [])
+        for (const key of keysIn(child, depth + 1)) found.add(key);
     keys.set(node, found);
     return found;
   };
@@ -257,12 +261,15 @@ function fromHtml(html: string, extra: Partial<JobCandidate>) {
       .map((node) => textLines(node)[0] ?? '')
       .find((text) => text.length > 1 && !boilerplate.test(text) && !/https?:\/\//i.test(text));
     let card = nodes[0]!;
-    while (
+    for (
+      let level = 0;
+      level < cardLevels &&
       card.parentNode &&
       card.parentNode.nodeName !== 'body' &&
       card.parentNode.nodeName !== '#document' &&
       keysIn(card.parentNode).size === 1 &&
-      textLines(card.parentNode).length <= cardLines
+      textLines(card.parentNode).length <= cardLines;
+      level++
     )
       card = card.parentNode;
     const lines = textLines(card);
@@ -278,6 +285,7 @@ function fromHtml(html: string, extra: Partial<JobCandidate>) {
 }
 
 const cardLines = 8;
+const cardLevels = 30;
 const trailing = /[\s(:\-–—|·•]+$/u;
 const meaningful = (line: string) => Boolean(line) && !boilerplate.test(line);
 

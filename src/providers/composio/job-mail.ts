@@ -161,7 +161,11 @@ export function jobMailReader(client: Client): JobMailReader {
         const batch = await Promise.all(
           ids.slice(start, start + 8).map(async (id) => {
             const parsed = messageSchema.safeParse(
-              await get(`messages/${id}`, [['format', 'full']]),
+              await get(`messages/${id}`, [['format', 'full']]).catch(
+                (error: { status?: number }) => {
+                  if (error.status !== 404) throw error;
+                },
+              ),
             );
             return parsed.success && parsed.data.id === id
               ? jobMailMessage(parsed.data, options?.html)
