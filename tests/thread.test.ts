@@ -3093,7 +3093,7 @@ test(
           assert.ok(around.length > 1);
           assert.ok(around.every(({ chat }) => chat === 'Synthetic first chat about bicycles'));
           const recalled = async (chat?: string | null) =>
-            (await personal.recall('bicycles lanterns', undefined, null, chat)).map(
+            (await personal.recall('bicycles lanterns', undefined, null, null, chat)).map(
               ({ text }) => text,
             );
           assert.ok(!(await recalled(null)).some((text) => text.includes('bicycles')));

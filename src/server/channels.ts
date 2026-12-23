@@ -2302,7 +2302,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     };
     const mode = await topicMode(row, target.signal);
     if (!mode.enabled) {
-      const held = row.web ? await heldCopy(row.message_id) : undefined;
+      const held = row.web && !row.speaker ? await heldCopy(row.message_id) : undefined;
       return held ? { held } : undefined;
     }
     if (!row.turn_id) return wanted ?? undefined;
