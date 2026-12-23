@@ -9,10 +9,17 @@ export function failure(message: string, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.output<T> {
+export function parse<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  what: string,
+  explain?: (issue: z.core.$ZodIssue) => string | undefined,
+): z.output<T> {
   const parsed = schema.safeParse(value);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0]!;
+  const plain = explain?.(issue);
+  if (plain) throw failure(plain);
   const path = issue.path.join('.');
   throw failure(`${what}${path ? ` (${path})` : ''}: ${issue.message}`);
 }

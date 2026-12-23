@@ -5877,6 +5877,54 @@ test(
           assert.equal((await profileStep()).done, true);
         });
 
+        const saveProfile = async (change: Record<string, unknown>) => {
+          const page = await body('GET', '/api/jobs/profile');
+          return request(p, 'PUT', '/api/jobs/profile', {
+            revision: page.revision,
+            profile: { ...page.profile, ...change },
+          });
+        };
+
+        await t.test('a cleared number keeps the saved one', async () => {
+          const { fromForm, toForm } = await import('../src/web/pages/jobs-profile-form.ts');
+          const before = await body('GET', '/api/jobs/profile');
+          const cleared = fromForm({ ...toForm(before.profile), 'inviteLimits.daily': ' ' });
+          const refused = await saveProfile(cleared);
+          assert.equal(refused.statusCode, 400);
+          assert.match(refused.json().message, /^Invites a day needs .* 0 to 100/);
+          assert.deepEqual(await body('GET', '/api/jobs/profile'), before);
+          const zero = fromForm({ ...toForm(before.profile), 'inviteLimits.daily': '0' });
+          assert.equal((await saveProfile(zero)).statusCode, 200);
+          const { profile: after } = await body('GET', '/api/jobs/profile');
+          assert.deepEqual(after.inviteLimits, { ...before.profile.inviteLimits, daily: 0 });
+          await settle(p, { inviteLimits: before.profile.inviteLimits });
+        });
+
+        await t.test('a refused profile or template names the field', async () => {
+          const link = (label: string, url: string) => ({ links: [{ label, url }] });
+          for (const [change, field] of [
+            [link('Portfolio', ''), /^Link 1 needs a full address/],
+            [link('Portfolio', 'example.com'), /^Link 1 needs a full address/],
+            [link('Portfolio', 'javascript:alert(1)'), /^Link 1 needs a full address/],
+            [link('', 'https://example.com'), /^Link 1 needs a label/],
+            [{ languageRule: { default: 'en', byCountry: { ZZZ: 'en' } } }, /"ZZZ"/],
+            [
+              { languageRule: { default: 'en', byCountry: { ZZ: '' } } },
+              /^Language by country: ZZ/,
+            ],
+            [{ targetRoles: ['Analyst', 'x'.repeat(121)] }, /^Target roles, line 2/],
+            [{ waves: { size: 5, max: 0 } }, /^People a company, at most needs/],
+          ] as const) {
+            const refused = await saveProfile(change);
+            assert.equal(refused.statusCode, 400, JSON.stringify(change));
+            assert.match(refused.json().message, field);
+          }
+          assert.match(
+            (await saveTemplates([template('en', 'Hi'), template('english', 'Hi')])).json().message,
+            /^Template 2 needs a language/,
+          );
+        });
+
         const pings: string[] = [];
         const q = owner('synthetic-owner-q', false, {
           notify: async (_client, notice) => {

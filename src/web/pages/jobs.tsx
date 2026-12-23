@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Artifact } from '../../shared/contracts';
 import {
+  jobNumbers,
   jobPlaceholders,
+  numberNeeded,
   unknownPlaceholders,
   type JobCv,
+  type JobNumber,
   type JobProfile,
   type JobProfileNeed,
   type JobProfileView,
@@ -23,6 +26,7 @@ import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
+import { fromForm, toForm, type ProfileForm } from './jobs-profile-form';
 import { Postings, refreshPostings, Sources } from './jobs-postings';
 import { openJobs, useJobsAddress, type JobView } from './jobs-address';
 import './jobs.css';
@@ -46,13 +50,13 @@ const needLabels: Record<JobProfileNeed, string> = {
 const listed = new Intl.ListFormat('en', { type: 'conjunction' });
 
 function setupText(item: SetupItem) {
+  if (item.key === 'profile')
+    return item.done
+      ? 'Profile ready'
+      : `Finish your profile: add ${listed.format(item.missing.map((need) => needLabels[need]))}.`;
   if (item.key === 'cv')
     return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
-  if (item.key === 'templates')
-    return item.done ? 'Message templates saved' : 'Save your message templates.';
-  return item.done
-    ? 'Profile ready'
-    : `Finish your profile: add ${listed.format(item.missing.map((need) => needLabels[need]))}.`;
+  return item.done ? 'Message templates saved' : 'Save your message templates.';
 }
 
 const send = <T,>(path: string, method: string, body?: unknown) =>
@@ -70,12 +74,6 @@ const refreshAll = () => {
   refreshPostings();
   refreshCompanies();
 };
-
-const lines = (value: string) =>
-  value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
 
 const placeholderLabels: Record<(typeof jobPlaceholders)[number], string> = {
   greeting: 'Greeting',
@@ -442,109 +440,6 @@ function Cvs() {
   );
 }
 
-type ProfileForm = Record<
-  | 'name'
-  | 'intro'
-  | 'location'
-  | 'targetRoles'
-  | 'regions'
-  | 'languages'
-  | 'languageDefault'
-  | 'byCountry'
-  | 'programmes'
-  | 'workAuthorization'
-  | 'links'
-  | 'daily'
-  | 'weekly'
-  | 'noAcceptDays'
-  | 'noReplyDays'
-  | 'followUpDays'
-  | 'waveSize'
-  | 'waveMax'
-  | 'applyDaily'
-  | 'applyPerCompany',
-  string
->;
-
-function toForm(profile: JobProfile): ProfileForm {
-  return {
-    name: profile.name,
-    intro: profile.intro,
-    location: profile.location,
-    targetRoles: profile.targetRoles.join('\n'),
-    regions: profile.regions.join('\n'),
-    languages: profile.languages.join('\n'),
-    languageDefault: profile.languageRule.default,
-    byCountry: Object.entries(profile.languageRule.byCountry)
-      .map(([country, language]) => `${country} = ${language}`)
-      .join('\n'),
-    programmes: profile.programmes
-      .map((entry) =>
-        entry.tracks.length ? `${entry.name}: ${entry.tracks.join(', ')}` : entry.name,
-      )
-      .join('\n'),
-    workAuthorization: profile.workAuthorization,
-    links: profile.links.map((entry) => `${entry.label}: ${entry.url}`).join('\n'),
-    daily: String(profile.inviteLimits.daily),
-    weekly: String(profile.inviteLimits.weekly),
-    noAcceptDays: String(profile.noLuck.noAcceptDays),
-    noReplyDays: String(profile.noLuck.noReplyDays),
-    followUpDays: String(profile.followUpDays),
-    waveSize: String(profile.waves.size),
-    waveMax: String(profile.waves.max),
-    applyDaily: String(profile.applyLimits.daily),
-    applyPerCompany: String(profile.applyLimits.perCompany),
-  };
-}
-
-function fromForm(form: ProfileForm): JobProfile {
-  const split = (line: string, separator: RegExp) => {
-    const match = separator.exec(line);
-    return match
-      ? [line.slice(0, match.index).trim(), line.slice(match.index + match[0].length).trim()]
-      : [line, ''];
-  };
-  return {
-    name: form.name.trim(),
-    intro: form.intro.trim(),
-    location: form.location.trim(),
-    targetRoles: lines(form.targetRoles),
-    regions: lines(form.regions),
-    languages: lines(form.languages),
-    languageRule: {
-      default: form.languageDefault.trim() || 'en',
-      byCountry: Object.fromEntries(
-        lines(form.byCountry).map((line) => {
-          const [country, language] = split(line, /\s*[=:]\s*/);
-          return [country!.toUpperCase(), language!];
-        }),
-      ),
-    },
-    programmes: lines(form.programmes).map((line) => {
-      const [name, tracks] = split(line, /:\s*/);
-      return {
-        name: name!,
-        tracks: tracks
-          ? tracks
-              .split(',')
-              .map((track) => track.trim())
-              .filter(Boolean)
-          : [],
-      };
-    }),
-    workAuthorization: form.workAuthorization.trim(),
-    links: lines(form.links).map((line) => {
-      const [label, url] = split(line, /:\s+/);
-      return { label: label!, url: url! };
-    }),
-    inviteLimits: { daily: Number(form.daily), weekly: Number(form.weekly) },
-    noLuck: { noAcceptDays: Number(form.noAcceptDays), noReplyDays: Number(form.noReplyDays) },
-    followUpDays: Number(form.followUpDays),
-    waves: { size: Number(form.waveSize), max: Number(form.waveMax) },
-    applyLimits: { daily: Number(form.applyDaily), perCompany: Number(form.applyPerCompany) },
-  };
-}
-
 function useDraft<T, D>(data: T | null, revision: (value: T) => number, draft: (value: T) => D) {
   const [state, setState] = useState<{ base: number; value: D; dirty: boolean } | null>(null);
   useEffect(() => {
@@ -579,7 +474,7 @@ function Profile() {
   const field = (
     key: keyof ProfileForm,
     label: string,
-    options: { hint?: string; area?: boolean; type?: string } = {},
+    options: { hint?: string; area?: boolean } = {},
   ) => (
     <Field label={label} hint={options.hint}>
       {options.area ? (
@@ -591,17 +486,37 @@ function Profile() {
         />
       ) : (
         <Input
-          type={options.type}
-          dir={options.type ? undefined : 'auto'}
+          dir="auto"
           value={form[key]}
           onChange={(event) => edit({ ...form, [key]: event.target.value })}
         />
       )}
     </Field>
   );
+  const saved = toForm(data.data.profile);
+  const number = (name: JobNumber) => (
+    <Field
+      key={name}
+      label={jobNumbers[name].label}
+      hint={
+        form[name].trim()
+          ? undefined
+          : `Enter ${numberNeeded(name)}. Nod keeps ${saved[name]} until you save a number.`
+      }
+    >
+      <Input
+        type="number"
+        min={jobNumbers[name].min}
+        max={jobNumbers[name].max}
+        value={form[name]}
+        onChange={(event) => edit({ ...form, [name]: event.target.value })}
+      />
+    </Field>
+  );
   return (
     <form
       className="jobs-panel form-stack"
+      noValidate
       onSubmit={async (event) => {
         event.preventDefault();
         setSaving(true);
@@ -662,13 +577,13 @@ function Profile() {
       {field('workAuthorization', 'Work authorization')}
       {field('links', 'Links', { hint: 'One per line: label: https://…', area: true })}
       <div className="jobs-numbers">
-        {field('daily', 'Invites a day', { type: 'number' })}
-        {field('weekly', 'Invites a week', { type: 'number' })}
-        {field('noAcceptDays', 'No luck after days without an accept', { type: 'number' })}
-        {field('noReplyDays', 'No luck after days without a reply', { type: 'number' })}
-        {field('followUpDays', 'Follow up after days without a reply', { type: 'number' })}
-        {field('waveSize', 'People in a wave', { type: 'number' })}
-        {field('waveMax', 'People a company, at most', { type: 'number' })}
+        {number('inviteLimits.daily')}
+        {number('inviteLimits.weekly')}
+        {number('noLuck.noAcceptDays')}
+        {number('noLuck.noReplyDays')}
+        {number('followUpDays')}
+        {number('waves.size')}
+        {number('waves.max')}
       </div>
       <p className="field-hint">
         Nod suggests inviting a company's people in waves. The next wave opens once everyone in the
@@ -676,8 +591,8 @@ function Profile() {
         luck only once the most people were invited and none of them helped.
       </p>
       <div className="jobs-numbers">
-        {field('applyDaily', 'Apply chats Nod starts by itself a day', { type: 'number' })}
-        {field('applyPerCompany', 'Applications a company, at most', { type: 'number' })}
+        {number('applyLimits.daily')}
+        {number('applyLimits.perCompany')}
       </div>
       <p className="field-hint">
         When a company counts as no luck, Nod opens one chat to apply on its own careers site, at

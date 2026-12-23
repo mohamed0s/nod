@@ -21,6 +21,9 @@ import {
   jobProfileSchema,
   jobTemplateSchema,
   missingProfile,
+  profileProblem,
+  storedProfile,
+  templateProblem,
   unknownPlaceholders,
   type JobCv,
   type JobProfile,
@@ -224,6 +227,8 @@ const toolInput = z.discriminatedUnion('action', [
       message: 'cv_main needs id or label.',
     }),
 ]);
+const inProfile = (issue: z.core.$ZodIssue) =>
+  issue.path[0] === 'profile' ? profileProblem(issue, issue.path.slice(1).map(String)) : undefined;
 const quietActions = new Set(['setup_status', 'cv_get', 'cv_file', 'sync']);
 
 type Actor = 'owner' | 'nod';
@@ -567,7 +572,9 @@ export function createJobs(options: {
         [ownerId],
       )
     ).rows[0];
-    const parsed = jobProfileSchema.safeParse(merged(defaultJobProfile, row?.data ?? {}));
+    const parsed = jobProfileSchema.safeParse(
+      merged(defaultJobProfile, storedProfile(row?.data ?? {})),
+    );
     return {
       profile: parsed.success ? parsed.data : defaultJobProfile,
       portals: row?.portals ?? {},
@@ -1051,7 +1058,7 @@ export function createJobs(options: {
     if (postings.handles(raw)) return postings.execute(turn, raw, context.signal);
     if (companies.handles(raw)) return companies.execute(turn, raw, context.signal);
     if (apply.handles(raw)) return apply.execute(turn, raw, context.signal);
-    const request = parse(toolInput, raw, 'The jobs request');
+    const request = parse(toolInput, raw, 'The jobs request', inProfile);
     const result = async (): Promise<unknown> => {
       switch (request.action) {
         case 'setup_status': {
@@ -1174,8 +1181,7 @@ export function createJobs(options: {
     companies.registerRoutes(app);
     helper.registerRoutes(app);
     mail.registerRoutes(app);
-    const body = <T extends z.ZodType>(schema: T, value: unknown, what: string) =>
-      parse(schema, value, what);
+    const body = parse;
     app.get('/api/jobs/setup', () => setup(pool));
     app.get('/api/jobs/cvs', async () => (await cvs(pool)).map(cvView));
     app.post('/api/jobs/cvs', async (request) => {
@@ -1218,7 +1224,11 @@ export function createJobs(options: {
         z
           .object({
             label: label.optional(),
-            markdown: z.string().trim().max(200_000).optional(),
+            markdown: z
+              .string()
+              .trim()
+              .max(200_000, 'The CV text can have at most 200,000 characters.')
+              .optional(),
             revision: z.int().min(0).optional(),
           })
           .strict()
@@ -1273,6 +1283,7 @@ export function createJobs(options: {
           .strict(),
         request.body,
         'The profile',
+        inProfile,
       );
       await owned((client) =>
         saveProfile(
@@ -1301,7 +1312,7 @@ export function createJobs(options: {
             {
               profile: parse(
                 jobProfileSchema,
-                merged(defaultJobProfile, earlier.data.profile),
+                merged(defaultJobProfile, storedProfile(earlier.data.profile)),
                 'The earlier profile',
               ),
               portals: earlier.data.portals,
@@ -1321,6 +1332,10 @@ export function createJobs(options: {
           .strict(),
         request.body,
         'The templates',
+        (issue) =>
+          issue.path[0] === 'templates'
+            ? templateProblem(issue, issue.path.slice(1).map(String))
+            : undefined,
       );
       await owned((client) => saveTemplates(client, input.templates, input.revision));
       return templates(pool);
