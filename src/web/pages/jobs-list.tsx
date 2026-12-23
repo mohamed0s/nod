@@ -7,14 +7,23 @@ export function useKept<T>(data: T | null, list: string) {
   return kept.current.data;
 }
 
-export function JobSearch({ label, onSearch }: { label: string; onSearch(search: string): void }) {
-  const [text, setText] = useState('');
+export function JobSearch({
+  label,
+  search,
+  onSearch,
+}: {
+  label: string;
+  search: string;
+  onSearch(search: string): void;
+}) {
+  const [text, setText] = useState(search);
   const latest = useRef(onSearch);
   latest.current = onSearch;
   useEffect(() => {
+    if (text.trim() === search) return;
     const timer = setTimeout(() => latest.current(text.trim()), text.trim() ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [text]);
+  }, [text, search]);
   return (
     <SearchField
       value={text}

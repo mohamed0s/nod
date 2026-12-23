@@ -282,6 +282,7 @@ export function Postings() {
         />
         <JobSearch
           label="Search title, company or place"
+          search={search}
           onSearch={(value) => {
             setSearch(value);
             setLimit(100);

@@ -220,6 +220,17 @@ function AddPerson({
   );
 }
 
+function CompanyNames({ id }: { id: string }) {
+  const known = usePageData<JobCompaniesView>(everyCompany);
+  return (
+    <datalist id={id}>
+      {known.data?.companies.map((entry) => (
+        <option key={entry.id} value={entry.name} />
+      ))}
+    </datalist>
+  );
+}
+
 function AddPersonForm({
   company,
   accept,
@@ -240,7 +251,6 @@ function AddPersonForm({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const known = usePageData<JobCompaniesView>(everyCompany);
   return (
     <form
       className="saved-plan form-stack jobs-add-person"
@@ -308,11 +318,7 @@ function AddPersonForm({
           </Field>
         )}
       </div>
-      <datalist id={listId}>
-        {known.data?.companies.map((entry) => (
-          <option key={entry.id} value={entry.name} />
-        ))}
-      </datalist>
+      {!company && <CompanyNames id={listId} />}
       {error && <Notice>{error}</Notice>}
       <div className="jobs-actions">
         <Button
@@ -460,15 +466,18 @@ function UnmatchedAccepts({ onAdded }: { onAdded(person: JobPerson): void }) {
 
 function CompanyList({
   filter,
+  search,
   onFilter,
+  onSearch,
   onOpen,
 }: {
   filter: JobCompanyFilter;
+  search: string;
   onFilter(filter: JobCompanyFilter): void;
+  onSearch(search: string): void;
   onOpen(id: string): void;
 }) {
   const tabsId = useId();
-  const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(100);
   const path = `/api/jobs/companies?${new URLSearchParams({ filter, limit: String(limit), ...(search ? { search } : {}) })}`;
   useEffect(() => {
@@ -503,8 +512,9 @@ function CompanyList({
         />
         <JobSearch
           label="Search companies"
+          search={search}
           onSearch={(value) => {
-            setSearch(value);
+            onSearch(value);
             setLimit(100);
           }}
         />
@@ -913,14 +923,28 @@ function MergeCompany({
   onMerge(from: string): void;
 }) {
   const [open, setOpen] = useState(false);
+  return open ? (
+    <MergeForm company={company} busy={busy} onMerge={onMerge} onClose={() => setOpen(false)} />
+  ) : (
+    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
+      Merge
+    </Button>
+  );
+}
+
+function MergeForm({
+  company,
+  busy,
+  onMerge,
+  onClose,
+}: {
+  company: JobCompany;
+  busy: boolean;
+  onMerge(from: string): void;
+  onClose(): void;
+}) {
   const [from, setFrom] = useState('');
   const known = usePageData<JobCompaniesView>(everyCompany);
-  if (!open)
-    return (
-      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
-        Merge
-      </Button>
-    );
   const others = (known.data?.companies ?? [])
     .filter((entry) => entry.id !== company.id)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -954,7 +978,7 @@ function MergeCompany({
         >
           {other ? `Merge ${other.name} into ${company.name}` : 'Merge'}
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>
           Cancel
         </Button>
       </div>
@@ -1241,9 +1265,16 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
 
 export function Companies({ open }: { open: string | null }) {
   const [filter, setFilter] = useState<JobCompanyFilter>('all');
+  const [search, setSearch] = useState('');
   return open ? (
     <CompanyDetail key={open} id={open} onBack={() => openJobs('companies')} />
   ) : (
-    <CompanyList filter={filter} onFilter={setFilter} onOpen={(id) => openJobs('companies', id)} />
+    <CompanyList
+      filter={filter}
+      search={search}
+      onFilter={setFilter}
+      onSearch={setSearch}
+      onOpen={(id) => openJobs('companies', id)}
+    />
   );
 }
