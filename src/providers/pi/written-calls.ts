@@ -14,58 +14,17 @@ type Stream = (
   context: Context,
   options?: SimpleStreamOptions,
 ) => ReturnType<typeof createAssistantMessageEventStream>;
-type Tools = NonNullable<Context['tools']>;
 
 const openings = ['<tool_call>', '<function='];
-const block =
-  /^\s*(?:<tool_call>\s*)?(?:<function=([\w.-]+)>([\s\S]*?)<\/function>|(\{[\s\S]*?\}))\s*<\/tool_call>/;
-const parameter = /<parameter=([\w.-]+)>\n?([\s\S]*?)\n?<\/parameter>/g;
+const onlyCalls =
+  /^\s*(?:<tool_call>\s*)?(?:<function=([\w.-]+)>[\s\S]*<\/function>|\{\s*"name"\s*:\s*"([\w.-]+)"[\s\S]*\})\s*(?:<\/tool_call>\s*)?$/;
 
 const mayBeCalls = (text: string) => {
   const start = text.trimStart();
   return openings.some((opening) => start.startsWith(opening) || opening.startsWith(start));
 };
 
-const parsed = (value: string): unknown => {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return undefined;
-  }
-};
-
-function writtenArguments(tool: Tools[number], body: string) {
-  const { properties } = tool.parameters as { properties?: Record<string, { type?: unknown }> };
-  return Object.fromEntries(
-    [...body.matchAll(parameter)].map(([, name, value]) => {
-      const type = properties?.[name!]?.type;
-      const text = type === 'string' || (!type && !/^\s*[[{]/.test(value!));
-      return [name!, text ? value! : (parsed(value!) ?? value!)];
-    }),
-  );
-}
-
-export function writtenCalls(text: string, tools: Tools = []): ToolCall[] | undefined {
-  const calls: ToolCall[] = [];
-  let rest = text;
-  while (rest.trim()) {
-    const [whole, name, body, json] = block.exec(rest) ?? [];
-    const call = json ? (parsed(json) as { name?: unknown; arguments?: unknown }) : { name };
-    const tool = tools.find((entry) => entry.name === call?.name);
-    const input = tool && (json ? call!.arguments : writtenArguments(tool, body!));
-    if (!whole || !input || typeof input !== 'object') return undefined;
-    calls.push({
-      type: 'toolCall',
-      id: `call_${randomUUID()}`,
-      name: tool!.name,
-      arguments: input as ToolCall['arguments'],
-    });
-    rest = rest.slice(whole.length);
-  }
-  return calls.length ? calls : undefined;
-}
-
-export function runWrittenCalls(stream: Stream): Stream {
+export function loadWrittenTool(stream: Stream, unloaded: (name: string) => boolean): Stream {
   return (model, context, options) => {
     const upstream = stream(model, context, options);
     const out = createAssistantMessageEventStream();
@@ -82,30 +41,24 @@ export function runWrittenCalls(stream: Stream): Stream {
           held.push(event);
           continue;
         }
-        const calls =
-          held && event.type === 'done' && event.reason === 'stop'
-            ? writtenCalls(
-                event.message.content
-                  .flatMap((part) => (part.type === 'text' ? part.text : []))
-                  .join('\n'),
-                context.tools,
-              )
-            : undefined;
-        if (calls && event.type === 'done') {
+        const [, tagged, named] =
+          (held && event.type === 'done' && event.reason === 'stop' && onlyCalls.exec(text)) || [];
+        const name = tagged ?? named;
+        if (name && event.type === 'done' && unloaded(name)) {
           const { message } = event;
+          const toolCall: ToolCall = {
+            type: 'toolCall',
+            id: `call_${randomUUID()}`,
+            name: 'nod_tool_search',
+            arguments: { query: name },
+          };
           const kept = message.content.filter((part) => part.type !== 'text');
-          message.content = [...kept, ...calls];
+          message.content = [...kept, toolCall];
           message.stopReason = 'toolUse';
-          calls.forEach((toolCall, index) => {
-            const at = { contentIndex: kept.length + index, partial: message };
-            out.push({ type: 'toolcall_start', ...at });
-            out.push({
-              type: 'toolcall_delta',
-              delta: JSON.stringify(toolCall.arguments),
-              ...at,
-            });
-            out.push({ type: 'toolcall_end', toolCall, ...at });
-          });
+          const at = { contentIndex: kept.length, partial: message };
+          out.push({ type: 'toolcall_start', ...at });
+          out.push({ type: 'toolcall_delta', delta: JSON.stringify(toolCall.arguments), ...at });
+          out.push({ type: 'toolcall_end', toolCall, ...at });
           out.push({ type: 'done', reason: 'toolUse', message });
           continue;
         }

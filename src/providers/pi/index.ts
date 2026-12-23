@@ -718,6 +718,7 @@ export function createPiAgent(options: {
         automatic: input.automatic,
         waiting: (model, ms) =>
           input.onEvent({ type: 'waiting', model, seconds: Math.ceil(ms / 1000) }),
+        unloaded: (name) => Boolean(activation && singleDeferredName(activation, name)),
         sharedSystemPrompt: input.sharedSystemPrompt,
         helperContext: ephemeral ? () => input.ownerContext : undefined,
         trace:

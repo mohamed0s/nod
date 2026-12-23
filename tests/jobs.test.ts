@@ -17,6 +17,7 @@ import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { appConfirmation } from '../src/ports/agent.ts';
+import { registerCompression } from '../src/server/compression.ts';
 import { registerLocalAccess } from '../src/server/access.ts';
 import { runJobsTool } from '../src/runtime/jobs-tool.ts';
 import type { TelegramPost } from '../src/ports/job-sources.ts';
@@ -5110,6 +5111,7 @@ test(
             const port = await freePort();
             const app = Fastify();
             h.after(() => app.close());
+            await registerCompression(app);
             await app.register(rateLimit, { global: false, keyGenerator: () => side.ownerId });
             registerLocalAccess(
               app,
@@ -5272,6 +5274,7 @@ test(
               'x-nod-helper': paired.id,
               'x-nod-time': time,
               'x-nod-signature': signature,
+              'accept-encoding': 'gzip, deflate, br, zstd',
               ...change.headers,
             };
             const response = await wire(

@@ -587,6 +587,9 @@ export function createJobHelper(options: {
           json(request, body as string, done);
         },
       );
+      scope.addHook('onRequest', async (request) => {
+        delete request.headers['accept-encoding'];
+      });
       scope.addHook('preValidation', checkSignature);
       scope.addHook('onSend', async (request, reply, payload) =>
         sealReply(request, reply, payload),

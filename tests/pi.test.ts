@@ -13298,45 +13298,38 @@ test('a busy work model gets one retry, then the same request continues on a bac
   assert.deepEqual(requests, ['fixture-backup']);
 });
 
-test('an answer that is only a written-out call to one of the tools runs as that call', async () => {
+test('an answer that is only a written-out call to a tool that is not loaded yet loads that tool', async () => {
   const { createAssistantMessageEventStream } = await import('@earendil-works/pi-ai');
-  const { runWrittenCalls } = await import('../src/providers/pi/written-calls.ts');
-  const tools = [
-    {
-      name: 'fixture_read',
-      description: 'Synthetic fixture',
-      parameters: {
-        type: 'object',
-        properties: { url: { type: 'string' }, limit: { type: 'integer' } },
-      },
-    },
-  ];
+  const { loadWrittenTool } = await import('../src/providers/pi/written-calls.ts');
   const answer = async (text: string) => {
     const message = { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' };
     const at = { contentIndex: 0, partial: message };
-    const streamed = runWrittenCalls((() => {
-      const events = createAssistantMessageEventStream();
-      for (const event of [
-        { type: 'start', partial: message },
-        { type: 'text_start', ...at },
-        ...text.match(/[\s\S]{1,7}/g)!.map((delta) => ({ type: 'text_delta', delta, ...at })),
-        { type: 'text_end', content: text, ...at },
-        { type: 'done', reason: 'stop', message },
-      ])
-        events.push(event as never);
-      return events;
-    }) as never)({} as never, { messages: [], tools } as never);
-    const shown: string[] = [];
-    for await (const event of streamed) if (event.type === 'text_delta') shown.push(event.delta);
-    return { shown: shown.join(''), result: await streamed.result() };
+    const streamed = loadWrittenTool(
+      (() => {
+        const events = createAssistantMessageEventStream();
+        for (const event of [
+          { type: 'start', partial: message },
+          { type: 'text_start', ...at },
+          ...text.match(/[\s\S]{1,7}/g)!.map((delta) => ({ type: 'text_delta', delta, ...at })),
+          { type: 'text_end', content: text, ...at },
+          { type: 'done', reason: 'stop', message },
+        ])
+          events.push(event as never);
+        return events;
+      }) as never,
+      (name) => name === 'fixture_unloaded',
+    )({} as never, { messages: [] });
+    let shown = '';
+    for await (const event of streamed) if (event.type === 'text_delta') shown += event.delta;
+    return { shown, result: await streamed.result() };
   };
   const call =
-    '<tool_call>\n<function=fixture_read>\n<parameter=url>\nhttps://example.test/a\n</parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>';
-  const input = { url: 'https://example.test/a', limit: 5 };
+    '<tool_call>\n<function=fixture_unloaded>\n<parameter=code>\nsynthetic();\n</parameter>\n</function>\n</tool_call>';
   for (const text of [
     call,
+    `${call}\n${call}`,
     call.replace('<tool_call>\n', ''),
-    `<tool_call>\n${JSON.stringify({ name: 'fixture_read', arguments: input })}\n</tool_call>`,
+    '<tool_call>\n{"name": "fixture_unloaded", "arguments": {"code": "synthetic();"}}\n</tool_call>',
   ]) {
     const { shown, result } = await answer(text);
     assert.equal(shown, '');
@@ -13345,13 +13338,13 @@ test('an answer that is only a written-out call to one of the tools runs as that
       result.content.map((part) =>
         part.type === 'toolCall' ? [part.name, part.arguments] : part.type,
       ),
-      [['fixture_read', input]],
+      [['nod_tool_search', { query: 'fixture_unloaded' }]],
     );
   }
   for (const text of [
     `The page says: ${call}`,
     `${call}\nThat is the example.`,
-    call.replace('fixture_read', 'fixture_unknown'),
+    call.replace('fixture_unloaded', 'fixture_loaded'),
     '<b>Synthetic</b> answer',
   ]) {
     const { shown, result } = await answer(text);
