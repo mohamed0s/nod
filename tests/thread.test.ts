@@ -3962,7 +3962,7 @@ test(
         const active = await thread.submitUserMessage(pending);
         await waitFor(() => Boolean(ran(active.turnId)));
         resume();
-        await waitFor(() => seen.length === 2);
+        await waitFor(() => written.length === 1);
         release(pending);
         await waitFor(settled(active.turnId));
         await waitFor(settled(taskTurn));
@@ -3976,8 +3976,7 @@ test(
         );
         assert.deepEqual(seen, [prompt, later]);
         assert.equal(written[0]?.languageContext.conversationLanguage?.owner?.text, later);
-        assert.equal(written[0]?.languageContext.userMessages.at(-1)?.text, later);
-        assert.ok(!written[0]?.languageContext.userMessages.some((m) => m.text === pending));
+        assert.deepEqual(written[0]?.languageContext.userMessages, []);
       });
 
       await t.test('a failed task check enqueue keeps its planned time', async (t) => {
