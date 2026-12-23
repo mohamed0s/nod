@@ -11,6 +11,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { WorkspaceSession } from '../../ports/computer.ts';
+import { jobFileNote } from '../../shared/job-files.ts';
 
 const streamBytes = 1024 * 1024;
 const helperPath = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
@@ -313,7 +314,12 @@ export function createSandbox(workspace: WorkspaceSession, timeZone?: string) {
         workspace,
         signal,
       );
-      if (definition.name === 'write' && !result.isError)
+      const jobFile =
+        ['write', 'edit'].includes(definition.name) && !result.isError
+          ? jobFileNote(String((params as { path?: unknown })?.path ?? ''))
+          : undefined;
+      if (jobFile) result.content.push({ type: 'text', text: jobFile });
+      else if (definition.name === 'write' && !result.isError)
         result.content.push({
           type: 'text',
           text: "This file is private in the workspace. Call share_file to attach it before you claim delivery. A workspace path does not open on the user's device.",
