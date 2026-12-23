@@ -48,6 +48,7 @@ import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { BrowserActionError } from '../src/ports/computer.ts';
 import { ScheduledAppReadError } from '../src/ports/integrations.ts';
 import { createMailCheck } from '../src/server/mail-check.ts';
+import { mailPatience, patientMailCheck } from '../src/server/patient-mail-check.ts';
 import { spendingLimitReached } from '../src/server/ledger.ts';
 import type { MemoryCurator } from '../src/ports/memory-curator.ts';
 import { createMemoryRecall } from '../src/server/memory-recall.ts';
@@ -6351,4 +6352,62 @@ test('apps passes an action name in upper case and keeps local and Chrome names 
     },
   );
   assert.deepEqual(called, ['GOOGLECALENDAR_LIST_EVENTS']);
+});
+
+test('emails wait for a model with a request limit, and none is checked twice', async () => {
+  const quick = {
+    ...mailPatience,
+    eachReadMs: 2000,
+    withoutProgressMs: 120,
+    betweenMs: 20,
+    restMs: 60_000,
+  };
+  const slow = 'the check model did not answer within 15 seconds';
+  const mail = (n: number) => ({ from: `sender-${n}@example.test`, subject: `${n}`, text: 'Hi' });
+  const emails = Array.from({ length: 9 }, (_, n) => mail(n));
+  const asked: string[] = [];
+  let allowed = 2;
+  const check = patientMailCheck(async (list) => {
+    let left = allowed;
+    return list.map((email) => {
+      if (left-- <= 0) return slow;
+      asked.push(email.subject);
+      return email.subject === '4';
+    });
+  }, quick);
+  assert.deepEqual(
+    await check(emails),
+    emails.map((_, n) => n === 4),
+  );
+  assert.deepEqual([...asked].sort(), emails.map((email) => email.subject).sort());
+  allowed = 0;
+  assert.deepEqual(await check([mail(4), mail(5)]), [true, false]);
+  const started = Date.now();
+  const [known, waiting] = await check([mail(1), mail(20)]);
+  assert.equal(known, false);
+  assert.match(String(waiting), /still waits for its check/);
+  assert.ok(Date.now() - started >= 100);
+  let answers = 0;
+  const forgetful = patientMailCheck(async (list) => list.map(() => ++answers > 1), {
+    ...quick,
+    rememberMs: 30,
+  });
+  assert.deepEqual([await forgetful([mail(1)]), await forgetful([mail(1)])], [[false], [false]]);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(await forgetful([mail(1)]), [true]);
+  let calls = 0;
+  const broken = patientMailCheck(async (list) => {
+    calls++;
+    return list.map(() => 'the check model request failed (HTTP 503)');
+  }, quick);
+  assert.deepEqual(await broken([mail(1)]), ['the check model request failed (HTTP 503)']);
+  assert.equal(calls, 1);
+  const stop = new AbortController();
+  const stopped = patientMailCheck(async (list) => {
+    stop.abort();
+    return list.map(() => 'the read was stopped before its check finished');
+  }, quick);
+  assert.deepEqual(await stopped([mail(1)], stop.signal), [
+    'the read was stopped before its check finished',
+  ]);
 });

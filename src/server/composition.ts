@@ -70,6 +70,7 @@ import {
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
 import { privateEmailResult } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
+import { patientMailCheck } from './patient-mail-check.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { Trash } from '../ports/trash.ts';
 import type { ChromeBridge } from '../ports/chrome.ts';
@@ -1147,7 +1148,7 @@ async function initializeApplication(
       ? onboardingCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
       : undefined;
   };
-  const mailCheck = createMailCheck({ curator, decisions });
+  const mailCheck = patientMailCheck(createMailCheck({ curator, decisions }));
   const { createSkillLibrary } = await import('../providers/pi/skills.ts');
   const skillLibrary = createSkillLibrary(
     [
