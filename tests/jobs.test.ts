@@ -6620,6 +6620,71 @@ test(
           await u.app.close();
         });
 
+        await t.test('a link leads to a company’s people, and never to the model', async () => {
+          const here = await turn(q, 'user');
+          put(here.threadId, 'people.json', [
+            {
+              url: 'https://careers.example.test/jobs/81',
+              title: 'Analyst',
+              company: 'Łódź & Partners / R+D?',
+            },
+            { url: 'https://careers.example.test/jobs/82', title: 'Analyst' },
+          ]);
+          const run = (input: Record<string, unknown>) => q.jobs.execute(here, input);
+          await run({ action: 'import', workspaceFile: 'people.json', source: 'web' });
+          const listed = async () =>
+            (await body('GET', '/api/jobs/postings?search=analyst', undefined, q))
+              .postings as Array<{ id: string; peopleLink: { url: string; page: boolean } | null }>;
+          const named = (await listed()).find((entry) => entry.peopleLink)!;
+          assert.equal((await listed()).filter((entry) => !entry.peopleLink).length, 1);
+          assert.equal(named.peopleLink!.page, false);
+          const search = new URL(named.peopleLink!.url);
+          assert.equal(
+            search.origin + search.pathname,
+            'https://www.linkedin.com/search/results/companies/',
+          );
+          assert.equal(
+            search.search,
+            '?keywords=%C5%81%C3%B3d%C5%BA%20%26%20Partners%20%2F%20R%2BD%3F',
+          );
+          const id = (
+            await db.pool.query<{ company_id: string }>(
+              'SELECT company_id FROM job_postings WHERE id=$1',
+              [named.id],
+            )
+          ).rows[0]!.company_id;
+          assert.deepEqual((await pageOf(id)).peopleLink, named.peopleLink);
+          const pdf = `${here.threadId}/shared/career-ops/output/tailored-${named.id}.pdf`;
+          files.set(pdf, Buffer.from('%PDF-1.4 synthetic'));
+          const known = {
+            url: 'https://www.linkedin.com/company/lodz-partners/people/',
+            page: true,
+          };
+          for (const slug of [null, 'lodz-partners']) {
+            await db.pool.query('UPDATE job_companies SET linkedin_slug=$2 WHERE id=$1', [
+              id,
+              slug,
+            ]);
+            for (const input of [
+              { action: 'companies' },
+              { action: 'company', id },
+              { action: 'list', status: 'all' },
+              { action: 'posting_update', postings: [{ id: named.id, summary: `S ${slug}` }] },
+              { action: 'cv_tailored', postingId: named.id },
+            ]) {
+              const result = await run(input);
+              assert.match(String(result), /Partners/, input.action);
+              assert.doesNotMatch(String(result), /linkedin\.com|peopleLink/, input.action);
+            }
+          }
+          assert.deepEqual((await pageOf(id)).peopleLink, known);
+          assert.deepEqual(
+            (await listed()).find((entry) => entry.id === named.id)!.peopleLink,
+            known,
+          );
+          await body('DELETE', `/api/jobs/companies/${id}`, undefined, q);
+        });
+
         await t.test('a company under two names is one company', async () => {
           const at = async (slug: string, company: string) =>
             (await logged(person(slug, company, 'invited'))).companyId;

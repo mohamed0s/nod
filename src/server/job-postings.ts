@@ -17,7 +17,7 @@ import {
   type JobSwitch,
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
-import { ensureCompany } from './job-companies.ts';
+import { ensureCompany, peopleLink } from './job-companies.ts';
 import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
@@ -34,6 +34,7 @@ import {
   mostListed,
   parse,
   rootedIn,
+  toolPosting,
   type Lineage,
   type Query,
   type TurnRef,
@@ -298,6 +299,8 @@ type PostingRow = {
   url: string;
   title: string;
   company: string;
+  company_name: string | null;
+  linkedin_slug: string | null;
   location: string;
   posted_at: Date | null;
   excerpt: string;
@@ -345,6 +348,7 @@ function view(row: PostingRow): JobPosting {
     id: row.id,
     title: row.title,
     company: row.company,
+    peopleLink: row.company_name ? peopleLink(row.linkedin_slug, row.company_name) : null,
     location: row.location,
     url: shownUrl(row.url),
     sources: row.sources.map((source) => ({ ...source, url: shownUrl(source.url) })),
@@ -446,10 +450,11 @@ export function createJobPostings(options: {
     filter: PostingFilter & { status?: z.infer<typeof statusFilter>; limit?: number } = {},
   ) {
     const { rows } = await client.query<PostingRow>(
-      `SELECT p.*,a.name AS tailored_cv_name,COALESCE((SELECT json_agg(json_build_object('kind',l.source,'detail',l.source_detail,'url',l.url)
+      `SELECT p.*,a.name AS tailored_cv_name,c.name AS company_name,c.linkedin_slug,COALESCE((SELECT json_agg(json_build_object('kind',l.source,'detail',l.source_detail,'url',l.url)
            ORDER BY l.first_seen_at,l.url_key) FROM job_posting_links l WHERE l.owner_id=p.owner_id AND l.posting_id=p.id),'[]') AS sources
        FROM job_postings p
        LEFT JOIN artifacts a ON a.id=p.tailored_cv_artifact_id AND a.owner_id=p.owner_id AND a.deleting_at IS NULL
+       LEFT JOIN job_companies c ON c.id=p.company_id AND c.owner_id=p.owner_id
        WHERE ${matching} AND ($9::text IS NULL OR $9='all' OR p.status=$9)
        ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $10`,
       [...matched(filter), filter.status ?? null, filter.limit ?? 50],
@@ -745,7 +750,7 @@ export function createJobPostings(options: {
             [turn.turnId, ownerId],
           )
         ).rows[0]?.session_id;
-        const updated: JobPosting[] = [];
+        const updated: Array<ReturnType<typeof toolPosting>> = [];
         const kept: Array<{ id: string; status: string; reason: string }> = [];
         const missing: string[] = [];
         for (const change of changes) {
@@ -819,7 +824,7 @@ export function createJobPostings(options: {
               applying ? (ownChat ? chat!.sessionId : (session ?? null)) : null,
             ],
           );
-          updated.push(await onePosting(client, change.id));
+          updated.push(toolPosting(await onePosting(client, change.id)));
         }
         return {
           updated,
@@ -1061,7 +1066,9 @@ export function createJobPostings(options: {
       switch (request.action) {
         case 'list': {
           const { action: _action, ...filter } = request;
-          return { postings: await postings(pool, { status: 'new', ...filter }) };
+          return {
+            postings: (await postings(pool, { status: 'new', ...filter })).map(toolPosting),
+          };
         }
         case 'import':
           return importFile(turn, request, signal);

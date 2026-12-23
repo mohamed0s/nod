@@ -16,6 +16,7 @@ import {
   failure,
   parse,
   rootedIn,
+  toolPosting,
   type Query,
   type TurnRef,
 } from './jobs-shared.ts';
@@ -336,7 +337,7 @@ export function createJobApply(options: {
     );
     const upload = `${folder}/apply/${postingId}/${fileName(`${owner ? `${owner} ` : ''}CV.pdf`)}`;
     await workspace.write(turn.threadId, upload, bytes, signal);
-    return { posting: saved, uploadFile: `/workspace/${turn.threadId}/${upload}` };
+    return { posting: toolPosting(saved), uploadFile: `/workspace/${turn.threadId}/${upload}` };
   }
 
   async function siteStep(

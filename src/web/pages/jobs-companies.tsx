@@ -1136,6 +1136,10 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               </a>
             </>
           )}
+          {' · '}
+          <a href={company.peopleLink.url} target="_blank" rel="noopener noreferrer">
+            {company.peopleLink.page ? 'People on LinkedIn' : 'Find it on LinkedIn'}
+          </a>
         </p>
         {!company.noLuck.value && <p className="jobs-meta">{waveText(company.waves, format)}</p>}
         <p className="jobs-meta">{invitesText(company.waves)}</p>
@@ -1218,7 +1222,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
         {company.postings.length ? (
           <div className="saved-plan-list">
             {company.postings.map((posting) => (
-              <PostingCard key={posting.id} posting={posting} onChanged={refresh} />
+              <PostingCard key={posting.id} posting={posting} people={false} onChanged={refresh} />
             ))}
           </div>
         ) : (

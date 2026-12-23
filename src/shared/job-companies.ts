@@ -1,4 +1,4 @@
-import type { JobPosting } from './job-postings';
+import type { JobPeopleLink, JobPosting } from './job-postings';
 
 export const jobPersonStatuses = [
   'invited',
@@ -104,6 +104,7 @@ export type JobCompany = {
   name: string;
   aliases: string[];
   linkedinUrl: string | null;
+  peopleLink: JobPeopleLink;
   careersUrl: string | null;
   openPostings: number;
   bestScore: number | null;

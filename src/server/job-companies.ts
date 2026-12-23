@@ -16,7 +16,7 @@ import {
   type JobPersonStatus,
   type JobWaves,
 } from '../shared/job-companies.ts';
-import type { JobPosting } from '../shared/job-postings.ts';
+import type { JobPeopleLink, JobPosting } from '../shared/job-postings.ts';
 import { languageTag, type JobProfile } from '../shared/jobs.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { tailoringRules, type JobDrafts } from './job-drafts.ts';
@@ -32,6 +32,7 @@ import {
   mostListed,
   parse,
   rootedIn,
+  toolPosting,
   type Query,
   type TurnRef,
 } from './jobs-shared.ts';
@@ -192,6 +193,14 @@ export function memberUrn(raw: string) {
 
 const companyPage = (slug: string) =>
   `https://www.linkedin.com/company/${encodeURIComponent(slug)}/`;
+
+export const peopleLink = (slug: string | null, name: string): JobPeopleLink =>
+  slug
+    ? { url: `${companyPage(slug)}people/`, page: true }
+    : {
+        url: `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(name)}`,
+        page: false,
+      };
 
 type PersonState = {
   status: JobPersonStatus;
@@ -633,6 +642,11 @@ function personView(row: PersonRow, show: Show): JobPerson {
   };
 }
 
+const toolCompany = <T extends Pick<JobCompany, 'linkedinUrl' | 'peopleLink'>>({
+  linkedinUrl: _page,
+  peopleLink: _people,
+  ...company
+}: T) => company;
 const toolPerson = ({ profileUrl: _profile, messageUrl: _message, ...person }: JobPerson) => person;
 
 const byActivity = (a: Summary, b: Summary) =>
@@ -736,6 +750,7 @@ export function createJobCompanies(options: {
           name: row.name,
           aliases: row.aliases,
           linkedinUrl: row.linkedin_slug ? companyPage(row.linkedin_slug) : null,
+          peopleLink: peopleLink(row.linkedin_slug, row.name),
           careersUrl: row.careers_url,
           openPostings: row.open,
           bestScore: row.best,
@@ -1730,12 +1745,16 @@ export function createJobCompanies(options: {
           const view = await companies(pool, { ...request, limit: request.limit ?? 50 });
           return {
             ...view,
-            companies: view.companies.map(({ linkedinUrl: _page, ...entry }) => entry),
+            companies: view.companies.map(toolCompany),
           };
         }
         case 'company': {
-          const { linkedinUrl: _page, people, ...view } = await company(pool, request.id);
-          return { ...view, people: people.map(toolPerson) };
+          const { people, postings, ...view } = await company(pool, request.id);
+          return {
+            ...toolCompany(view),
+            people: people.map(toolPerson),
+            postings: postings.map(toolPosting),
+          };
         }
         case 'person_update':
           return updatePeople(turn, request.people, signal);

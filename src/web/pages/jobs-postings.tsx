@@ -68,7 +68,15 @@ function sourceText(source: JobPosting['sources'][number]) {
     : sourceLabels[source.kind];
 }
 
-export function PostingCard({ posting, onChanged }: { posting: JobPosting; onChanged(): void }) {
+export function PostingCard({
+  posting,
+  people = true,
+  onChanged,
+}: {
+  posting: JobPosting;
+  people?: boolean;
+  onChanged(): void;
+}) {
   const format = useDateFormat();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -182,6 +190,15 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
             }
           >
             Apply chat
+          </Button>
+        )}
+        {people && posting.peopleLink && (
+          <Button
+            size="sm"
+            variant="secondary"
+            render={<a href={posting.peopleLink.url} target="_blank" rel="noopener noreferrer" />}
+          >
+            {posting.peopleLink.page ? 'People on LinkedIn' : 'Find the company on LinkedIn'}
           </Button>
         )}
         {posting.status !== 'shortlisted' && !applied && (
