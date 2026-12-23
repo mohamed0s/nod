@@ -47,12 +47,13 @@ const union = (...lists: string[][]) => [...new Set(lists.flat())].slice(-5);
 
 export type Rejection = 'invalid' | 'source' | 'quote' | 'secret' | 'full';
 
-export function applyOps(
+export function applyOps<Message extends { id: string; text: string }>(
   tree: Tree,
   raw: unknown[],
-  messages: Array<{ id: string; text: string }>,
+  messages: Message[],
   now: string,
   origin: 'inferred' | 'stated' = 'inferred',
+  botOf: (message: Message) => string | null = () => null,
 ) {
   const applied: Array<{ operation: 'archive' | 'save'; path: string; text: string }> = [];
   const rejected: Rejection[] = [];
@@ -90,7 +91,8 @@ export function applyOps(
       rejected.push('secret');
       continue;
     }
-    const sources = union((quoted.length ? quoted : cited).map((m) => m.id));
+    const used = quoted.length ? quoted : cited;
+    const sources = union(used.map((m) => m.id));
     const kept = quoted.length && quote && quote.length <= 400 ? quote : undefined;
     if (op.op === 'archive') {
       const entry = locate(tree, op.path);
@@ -118,10 +120,12 @@ export function applyOps(
       if (op.fact) entry.fact = op.fact;
       tree.entries = tree.entries.map((item) => (item === match ? entry : item));
     } else {
+      const bot = botOf(used[0]!);
       entry = {
         area: op.area,
         slug: slugFor(tree, op.area, op.slug),
         text: op.text,
+        ...(bot ? { bot } : {}),
         ...(op.abstract ? { abstract: op.abstract } : {}),
         origin,
         updated: now,
