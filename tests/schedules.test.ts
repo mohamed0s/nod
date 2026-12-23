@@ -4048,6 +4048,7 @@ test(
         attachments jsonb NOT NULL DEFAULT '[]',approval_answer text,suggestions jsonb,bot_id uuid,created_at timestamptz);
       CREATE TABLE turns(id uuid PRIMARY KEY,owner_id text,message_id uuid,withdrawn boolean NOT NULL DEFAULT false);
       CREATE TABLE approvals(owner_id text,source_message_id uuid,action text);
+      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,name text);
       CREATE TABLE preferences(owner_id text,time_zone text);
       CREATE TABLE schedules(owner_id text,title text);`);
     const thread = randomUUID();
