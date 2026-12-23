@@ -93,4 +93,5 @@ export type JobSourcesView = {
   sweepDue: boolean;
   boards: string[];
   companies: number;
+  hasRoles: boolean;
 };

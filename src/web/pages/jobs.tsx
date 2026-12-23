@@ -266,16 +266,22 @@ function CvCard({ cv }: { cv: JobCv }) {
           className="form-stack"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (
-              await act(() =>
-                send(`/api/jobs/cvs/${cv.id}`, 'PATCH', {
+            let base = editing.base;
+            const saved = await act(async () => {
+              base = (
+                await send<JobCv>(`/api/jobs/cvs/${cv.id}`, 'PATCH', {
                   label: editing.label,
                   markdown: editing.markdown,
                   revision: editing.base,
-                }),
-              )
-            )
-              setEditing(null);
+                })
+              ).revision;
+            });
+            if (saved)
+              setEditing((now) =>
+                now && (now.label !== editing.label || now.markdown !== editing.markdown)
+                  ? { ...now, base }
+                  : null,
+              );
           }}
         >
           {cv.revision !== editing.base && (
@@ -452,10 +458,9 @@ function Cvs() {
         </Button>
       </div>
       {message && <Notice kind={message.kind}>{message.text}</Notice>}
-      {cvs.error ? (
-        <Notice>Could not load your CVs. {cvs.error}</Notice>
-      ) : !cvs.data ? (
-        <Loading label="Loading CVs…" />
+      {cvs.error && <Notice>Could not load your CVs. {cvs.error}</Notice>}
+      {!cvs.data ? (
+        !cvs.error && <Loading label="Loading CVs…" />
       ) : cvs.data.length ? (
         <div className="saved-plan-list">
           {cvs.data.map((cv) => (
@@ -469,13 +474,27 @@ function Cvs() {
   );
 }
 
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function keptEdits<D>(now: D, sent: D, saved: D): D {
+  if (same(now, sent)) return saved;
+  if (Array.isArray(now)) return now;
+  const [before, after] = [sent, saved] as Array<Record<string, unknown>>;
+  return Object.fromEntries(
+    Object.entries(now as Record<string, unknown>).map(([key, value]) => [
+      key,
+      same(value, before![key]) ? after![key] : value,
+    ]),
+  ) as D;
+}
+
 function useDraft<T, D>(data: T | null, revision: (value: T) => number, draft: (value: T) => D) {
   const [state, setState] = useState<{ base: number; value: D; saved: D } | null>(null);
   const load = (value: T) => {
     const saved = draft(value);
     setState({ base: revision(value), value: saved, saved });
   };
-  const unsaved = Boolean(state && JSON.stringify(state.value) !== JSON.stringify(state.saved));
+  const unsaved = Boolean(state && !same(state.value, state.saved));
   useEffect(() => {
     if (data && (!state || (!unsaved && revision(data) !== state.base))) load(data);
   }, [data, state, unsaved, revision, draft]);
@@ -486,6 +505,15 @@ function useDraft<T, D>(data: T | null, revision: (value: T) => number, draft: (
     edit: (value: D) => state && setState({ ...state, value }),
     reset: () => data && load(data),
     replace: load,
+    keep: (value: T, sent: D) =>
+      setState((now) => {
+        const saved = draft(value);
+        return {
+          base: revision(value),
+          value: now ? keptEdits(now.value, sent, saved) : saved,
+          saved,
+        };
+      }),
   };
 }
 
@@ -494,7 +522,7 @@ const profileDraft = (view: JobProfileView) => toForm(view.profile);
 
 function Profile() {
   const data = usePageData<JobProfileView>('/api/jobs/profile');
-  const { state, unsaved, stale, edit, reset, replace } = useDraft(
+  const { state, unsaved, stale, edit, reset, replace, keep } = useDraft(
     data.data,
     profileRevision,
     profileDraft,
@@ -504,8 +532,8 @@ function Profile() {
   const [history, setHistory] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const [otherLanguage, setOtherLanguage] = useState(false);
-  if (data.error) return <Notice>Could not load your profile. {data.error}</Notice>;
-  if (!state || !data.data) return <Loading label="Loading profile…" />;
+  const problem = data.error && <Notice>Could not load your profile. {data.error}</Notice>;
+  if (!state || !data.data) return problem || <Loading label="Loading profile…" />;
   const form = state.value;
   const customLanguage =
     otherLanguage ||
@@ -567,7 +595,7 @@ function Profile() {
           });
           setMessage({ kind: 'success', text: 'Profile saved.' });
           await pageDataCache.refresh('/api/jobs/profile', true);
-          replace(saved);
+          keep(saved, form);
           refreshAll();
         } catch (cause) {
           setMessage({ kind: 'error', text: errorMessage(cause) });
@@ -576,6 +604,7 @@ function Profile() {
         }
       }}
     >
+      {problem}
       <p className="muted">
         Nod drafts this from your main CV. Change anything here. Scans need a target role and a
         region; messages need your name and what your templates use.
@@ -697,7 +726,7 @@ const savedTemplate = ({ language, body, greetings }: TemplateDraft): JobTemplat
 
 function Templates() {
   const data = usePageData<JobTemplatesView>('/api/jobs/templates');
-  const { state, unsaved, stale, edit, reset, replace } = useDraft(
+  const { state, unsaved, stale, edit, reset, keep } = useDraft(
     data.data,
     templatesRevision,
     templatesDraft,
@@ -706,8 +735,8 @@ function Templates() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const areas = useRef<Array<HTMLTextAreaElement | null>>([]);
-  if (data.error) return <Notice>Could not load your templates. {data.error}</Notice>;
-  if (!state || !data.data) return <Loading label="Loading templates…" />;
+  const problem = data.error && <Notice>Could not load your templates. {data.error}</Notice>;
+  if (!state || !data.data) return problem || <Loading label="Loading templates…" />;
   const list = state.value;
   const change = (index: number, value: Partial<TemplateDraft>) =>
     edit(list.map((entry, position) => (position === index ? { ...entry, ...value } : entry)));
@@ -737,7 +766,7 @@ function Templates() {
           });
           setMessage({ kind: 'success', text: 'Templates saved.' });
           await pageDataCache.refresh('/api/jobs/templates', true);
-          replace(saved);
+          keep(saved, list);
           refreshAll();
         } catch (cause) {
           setMessage({ kind: 'error', text: errorMessage(cause) });
@@ -746,6 +775,7 @@ function Templates() {
         }
       }}
     >
+      {problem}
       <p className="muted">
         Referral messages, one per language. Nod fills the fields in braces for each person.
         {data.data.examples && ' These are examples until you save your own.'}

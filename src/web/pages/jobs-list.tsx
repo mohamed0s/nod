@@ -37,10 +37,12 @@ export function JobSearch({
 }
 
 export function DeleteButton({
+  label = 'Delete',
   confirm,
   disabled,
   onDelete,
 }: {
+  label?: string;
   confirm: string;
   disabled: boolean;
   onDelete(): void;
@@ -57,7 +59,7 @@ export function DeleteButton({
     </>
   ) : (
     <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setAsking(true)}>
-      Delete
+      {label}
     </Button>
   );
 }

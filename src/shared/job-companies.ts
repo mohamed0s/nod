@@ -134,6 +134,8 @@ export type JobCompany = {
   followUps: number;
 };
 
+export type JobCompanyName = { id: string; name: string };
+
 export type JobCompaniesView = {
   companies: JobCompany[];
   total: number;

@@ -17,7 +17,7 @@ import {
   type JobSwitch,
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
-import { ensureCompany, peopleLink } from './job-companies.ts';
+import { applyOpen, ensureCompany, peopleLink } from './job-companies.ts';
 import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
@@ -397,7 +397,9 @@ export function createJobPostings(options: {
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
   pages: CareersPages;
-  scanSummary: (client: Query) => Promise<{ boards: string[]; companies: number }>;
+  scanSummary: (
+    client: Query,
+  ) => Promise<Pick<JobSourcesView, 'boards' | 'companies' | 'hasRoles'>>;
   turnWrite: <T>(
     turn: TurnRef,
     operation: (client: PoolClient) => Promise<T>,
@@ -574,6 +576,25 @@ export function createJobPostings(options: {
       [ownerId, key, fingerprint],
     );
     return Boolean(rowCount);
+  }
+
+  async function removePosting(client: Query, id: string) {
+    const row = (
+      await client.query<{ busy: boolean }>(
+        `SELECT ${applyOpen} OR EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=p.owner_id
+           AND t.id=p.apply_session_id AND t.state='open') AS busy
+         FROM job_postings p LEFT JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
+         WHERE p.owner_id=$1 AND p.id=$2 FOR UPDATE OF p`,
+        [ownerId, parse(z.uuid(), id, 'The posting id')],
+      )
+    ).rows[0];
+    if (!row) throw failure('Posting not found.', 404);
+    if (row.busy)
+      throw failure(
+        'The apply chat for this company is still open. Tell Nod there to stop, then delete the posting.',
+        409,
+      );
+    await removePostings(client, [id]);
   }
 
   async function removePostings(client: Query, ids: string[]) {
@@ -877,15 +898,17 @@ export function createJobPostings(options: {
         : { key, enabled: jobSwitchDefaults[key], revision: 0, lastRunAt: null };
     });
     const sweep = switches.find((entry) => entry.key === 'scan:full');
+    const summary = await options.scanSummary(client);
     return {
       channels: rows.filter((row) => row.kind === 'telegram').map(channelView),
       pages: await options.pages.list(client),
       switches,
       sweepDue: Boolean(
         sweep?.enabled &&
+        summary.hasRoles &&
         (!sweep.lastRunAt || Date.parse(sweep.lastRunAt) <= Date.now() - 7 * 86_400_000),
       ),
-      ...(await options.scanSummary(client)),
+      ...summary,
     };
   }
 
@@ -1152,9 +1175,7 @@ export function createJobPostings(options: {
       });
     });
     app.delete<{ Params: { id: string } }>('/api/jobs/postings/:id', async (request) => {
-      const id = parse(z.uuid(), request.params.id, 'The posting id');
-      if (!(await options.owned((client) => removePostings(client, [id]))))
-        throw failure('Posting not found.', 404);
+      await options.owned((client) => removePosting(client, request.params.id));
       return { ok: true };
     });
     app.get('/api/jobs/sources', () => sources(pool));

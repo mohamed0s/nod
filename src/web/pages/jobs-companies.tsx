@@ -6,6 +6,7 @@ import {
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
+  type JobCompanyName,
   type JobCompanyView,
   type JobNoLuckResult,
   type JobDraft,
@@ -38,7 +39,7 @@ type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 type Limits = JobCompaniesView['limits'];
 
 const acceptsPath = '/api/jobs/accepts';
-const everyCompany = '/api/jobs/companies?limit=5000';
+const companyNames = '/api/jobs/companies/names';
 let listPath = '';
 let companyPath = '';
 
@@ -222,10 +223,10 @@ function AddPerson({
 }
 
 function CompanyNames({ id }: { id: string }) {
-  const known = usePageData<JobCompaniesView>(everyCompany);
+  const known = usePageData<JobCompanyName[]>(companyNames);
   return (
     <datalist id={id}>
-      {known.data?.companies.map((entry) => (
+      {known.data?.map((entry) => (
         <option key={entry.id} value={entry.name} />
       ))}
     </datalist>
@@ -619,7 +620,7 @@ function DraftBox({
         method: 'PUT',
         body: JSON.stringify({ text, draftRevision: person.draftRevision }),
       });
-      setEditing(null);
+      setEditing((now) => (now === text ? null : now));
     });
   const choices = [...new Set([...languages, ...(person.language ? [person.language] : [])])];
   return (
@@ -987,16 +988,14 @@ function MergeForm({
   onClose(): void;
 }) {
   const [from, setFrom] = useState('');
-  const known = usePageData<JobCompaniesView>(everyCompany);
-  const others = (known.data?.companies ?? [])
-    .filter((entry) => entry.id !== company.id)
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const known = usePageData<JobCompanyName[]>(companyNames);
+  const others = (known.data ?? []).filter((entry) => entry.id !== company.id);
   const other = others.find((entry) => entry.id === from);
   return (
     <div className="jobs-merge">
       <Field
         label="The same company, saved under another name"
-        hint="Its people, postings and apply chat move here, and its name is kept as another name of this one. This can’t be undone."
+        hint="Its people and postings move here, and its name is kept as another name of this one. This can’t be undone."
       >
         <select
           className="input"
@@ -1144,6 +1143,23 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       refresh();
     }
   };
+  const apart = async (name: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const changed = await post<JobCompanyView>(`${path}/apart`, { name });
+      data.update(() => changed);
+      setMessage({
+        kind: 'success',
+        text: `Nod keeps ${name} apart from now on. The people and postings already here stay.`,
+      });
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
   const back = (
     <div>
       <Button size="sm" variant="ghost" onClick={onBack}>
@@ -1152,26 +1168,22 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       </Button>
     </div>
   );
-  if (data.error)
-    return (
-      <div className="jobs-panel">
-        {back}
-        <Notice>Could not load this company. {data.error}</Notice>
-      </div>
-    );
+  const problem = data.error && <Notice>Could not load this company. {data.error}</Notice>;
   if (!data.data)
     return (
       <div className="jobs-panel">
         {back}
-        <Loading label="Loading company…" />
+        {problem || <Loading label="Loading company…" />}
       </div>
     );
   const company = data.data;
   const ticked = company.noLuck.choice === 'no_luck';
+  const applications = company.postings.filter((posting) => posting.status === 'applied').length;
   const chat = company.applyChat;
   return (
     <div className="jobs-panel">
       {back}
+      {problem}
       <section className="saved-plan jobs-company-head" aria-labelledby={`${id}-title`}>
         <div className="saved-plan-title">
           <h2 id={`${id}-title`} dir="auto">
@@ -1180,11 +1192,19 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           <NoLuckBadge company={company} />
           <ReplyBadges company={company} />
         </div>
-        {company.aliases.length > 0 && (
-          <p className="jobs-meta" dir="auto">
-            Also saved as {company.aliases.join(' · ')}
-          </p>
-        )}
+        {company.aliases.map((name) => (
+          <div key={name} className="jobs-actions jobs-alias">
+            <span className="jobs-meta" dir="auto">
+              Also saved as {name}
+            </span>
+            <DeleteButton
+              label="Not the same"
+              confirm={`Keep ${name} apart from now on`}
+              disabled={busy}
+              onDelete={() => void apart(name)}
+            />
+          </div>
+        ))}
         {company.outcome && (
           <p className="jobs-meta">
             Its last email, on {formatDateTime(company.outcome.at, format)}, was{' '}
@@ -1262,7 +1282,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
             onMerge={(from) => void merge(from)}
           />
           <DeleteButton
-            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings`}
+            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings${applications ? `, with the record of ${plural(applications, 'application')}` : ''}`}
             disabled={busy}
             onDelete={() => void remove()}
           />

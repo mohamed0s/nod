@@ -115,6 +115,11 @@ function trackedCompanies(portals: Record<string, unknown>, pages: ScanPage[]) {
   ];
 }
 
+export function hasRoles(profile: JobProfile, portals: Record<string, unknown>) {
+  const own = (portals.title_filter as { positive?: unknown } | undefined)?.positive;
+  return profile.targetRoles.length > 0 || (Array.isArray(own) && own.length > 0);
+}
+
 export function scanConfig(
   profile: JobProfile,
   portals: Record<string, unknown>,
@@ -133,6 +138,7 @@ export function scanConfig(
       : {}),
     job_boards: defaultBoards,
     ...portals,
+    ...(hasRoles(profile, portals) ? {} : { job_boards: [] }),
     tracked_companies: trackedCompanies(portals, pages),
   };
 }

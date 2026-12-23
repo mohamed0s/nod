@@ -25,10 +25,10 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { keepAccept } from './job-accepts.ts';
+import { dropOldAccepts, keepAccept } from './job-accepts.ts';
 import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
-import { careersUrl, failure, parse, type Query, type TurnRef } from './jobs-shared.ts';
+import { careersUrl, failure, namedAlias, parse, type Query, type TurnRef } from './jobs-shared.ts';
 import {
   hasOwnerInstructions,
   instructionSourceMessageIds,
@@ -619,6 +619,7 @@ export function createJobMail(options: {
   ownerId: string;
   companies: Pick<JobCompaniesHelper, 'setStatus'>;
   followUpDays: (client: Query) => Promise<number>;
+  ownProfiles: (client: Query) => Promise<string[]>;
   timeZone: () => Promise<string>;
   mailboxes?: () => Promise<Array<{ id: string; address: string }>>;
   mail?: JobMailAccess;
@@ -759,7 +760,7 @@ export function createJobMail(options: {
       postings: Array<{ id: string; title: string; status: string; url: string; keys: string[] }>;
     }>(
       `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
-         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'') AS aliases,
+         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,'url',j.url,
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
@@ -884,8 +885,14 @@ export function createJobMail(options: {
     mail: Mail,
     name: string,
     open: JobPersonStatus[],
+    accept: boolean,
   ): Promise<Match> {
     const { slugs, members } = profileKeys(mail.links);
+    const own = accept ? await options.ownProfiles(client) : [];
+    const [sender, ...more] = [...slugs].filter((slug) => !own.includes(slug));
+    const other = accept && sender && !more.length;
+    const could = (row: Person) =>
+      nameKey(row.name) === key && (!other || /^ACoAA/.test(row.profile_key));
     const key = nameKey(name);
     const linked =
       slugs.size || members.size
@@ -909,14 +916,10 @@ export function createJobMail(options: {
       return pick(row, slugs.has(row.profile_key) ? 'slug' : 'member id');
     }
     if (found.length > 1) return { kind: 'ambiguous', name, people: found };
-    const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(
-      (row) => nameKey(row.name) === key,
-    );
+    const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(could);
     if (named.length === 1) return pick(named[0]!, 'name');
     if (named.length > 1) return { kind: 'ambiguous', name, people: named };
-    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
-      (row) => nameKey(row.name) === key,
-    );
+    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(could);
     if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
     if (nameless.length) return { kind: 'ambiguous', name, people: nameless };
@@ -1165,6 +1168,7 @@ export function createJobMail(options: {
           mail,
           name,
           isAccept ? ['invited'] : ['invited', 'accepted', 'asked'],
+          isAccept,
         );
         const kind = isAccept ? 'accept' : 'reply';
         if (found.kind === 'ambiguous' || found.kind === 'unmatched') {
@@ -1306,6 +1310,7 @@ export function createJobMail(options: {
       turn,
       async (client) => {
         await mayApplyMail(client, turn);
+        await dropOldAccepts(client, ownerId);
         const current = await eligible(client);
         for (const id of unreadable)
           await claim(client, { id, date: new Date().toISOString() }, 'mail_ignored', 'unreadable');

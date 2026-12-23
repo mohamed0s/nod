@@ -42,6 +42,7 @@ import {
   aliasCompanies,
   createJobCompanies,
   jobCompanyTables,
+  linkedInPerson,
   linkPostings,
 } from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
@@ -50,7 +51,7 @@ import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } f
 import { createCareersPages } from './job-pages.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
 import { createApplyRule, jobRuleTables } from './job-rule.ts';
-import { careerOpsFiles, scanConfig, scanSummary } from './jobs-files.ts';
+import { careerOpsFiles, hasRoles, scanConfig, scanSummary } from './jobs-files.ts';
 import { failure, parse, rootedIn as lineage, type Query, type TurnRef } from './jobs-shared.ts';
 import { lockKey } from './locks.ts';
 import { withdrawnSql } from './turn-chain.ts';
@@ -424,7 +425,10 @@ export function createJobs(options: {
     ...(options.telegram ? { telegram: options.telegram } : {}),
     scanSummary: async (client) => {
       const state = await profileState(client);
-      return scanSummary(scanConfig(state.profile, state.portals, await pages.list(client)));
+      return {
+        ...scanSummary(scanConfig(state.profile, state.portals, await pages.list(client))),
+        hasRoles: hasRoles(state.profile, state.portals),
+      };
     },
     turnWrite,
     owned,
@@ -493,12 +497,16 @@ export function createJobs(options: {
   const accepts = createJobAccepts({
     pool,
     ownerId,
-    setStatus: companies.helper.setStatus,
+    accept: companies.accept,
     owned,
   });
   const mail = createJobMail({
     pool,
     ownerId,
+    ownProfiles: async (client) =>
+      (await profileState(client)).profile.links.flatMap(
+        (entry) => linkedInPerson(entry.url)?.key ?? [],
+      ),
     companies: companies.helper,
     followUpDays,
     timeZone,

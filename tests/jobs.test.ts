@@ -6469,13 +6469,20 @@ test(
 
           const { id, companyId } = await logged(person('gone-one', 'Gone Example', 'accepted'));
           await logged(person('gone-two', 'Gone Example', 'invited'));
+          await logged(person('gone-three', 'Gone Example', 'invited', ago(2 * day)));
+          const invites = async () => {
+            const { today, week } = (await body('GET', '/api/jobs/companies', undefined, q))
+              .invites;
+            return [today, week];
+          };
+          const sent = await invites();
           assert.equal((await request(p, 'DELETE', `/api/jobs/people/${id}`)).statusCode, 404);
           await body('DELETE', `/api/jobs/people/${id}`, undefined, q);
           assert.deepEqual(
-            (await pageOf(companyId)).people.map(
-              (entry: { profileKey: string }) => entry.profileKey,
-            ),
-            ['gone-two'],
+            (await pageOf(companyId)).people
+              .map((entry: { profileKey: string }) => entry.profileKey)
+              .sort(),
+            ['gone-three', 'gone-two'],
           );
           const chat = randomUUID();
           await db.pool.query(
@@ -6489,10 +6496,27 @@ test(
           const path = `/api/jobs/companies/${companyId}`;
           assert.equal((await request(p, 'DELETE', path)).statusCode, 404);
           assert.equal((await request(q, 'DELETE', path)).statusCode, 409);
-          assert.equal((await pageOf(companyId)).people.length, 1);
+          assert.equal((await pageOf(companyId)).people.length, 2);
+          const [second] = await all();
+          const open = await request(q, 'DELETE', `/api/jobs/postings/${second!.id}`);
+          assert.equal(open.statusCode, 409);
+          assert.match(open.json().message, /apply chat for this company is still open/);
+          await db.pool.query('UPDATE job_companies SET apply_session_id=NULL WHERE id=$1', [
+            companyId,
+          ]);
+          await db.pool.query('UPDATE job_postings SET apply_session_id=$2 WHERE id=$1', [
+            second!.id,
+            chat,
+          ]);
+          assert.equal(
+            (await request(q, 'DELETE', `/api/jobs/postings/${second!.id}`)).statusCode,
+            409,
+          );
+          assert.equal((await all()).length, 1);
           await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
           await body('DELETE', path, undefined, q);
           assert.equal((await request(q, 'GET', path)).statusCode, 404);
+          assert.deepEqual(await invites(), sent);
           assert.deepEqual(await all(), []);
           assert.equal((await scan(jobs)).new, 0);
           assert.equal(await q.jobs.initialize(), 0);
@@ -6518,6 +6542,9 @@ test(
                 }>)
               : null;
           };
+          const boards = () =>
+            JSON.parse(files.get(`${here.threadId}/shared/career-ops/portals.yml`)!.toString())
+              .job_boards.length;
           const pages = '/api/jobs/sources/pages';
           assert.equal(await scanned(), null);
           const { pages: added } = await body(
@@ -6545,6 +6572,19 @@ test(
               ['Third Example', 'https://example.org/careers'],
             ],
           );
+          assert.equal(boards(), 0);
+          await body(
+            'PUT',
+            '/api/jobs/sources/switches/scan:full',
+            { enabled: true, revision: 0 },
+            s,
+          );
+          const before = await body('GET', '/api/jobs/sources', undefined, s);
+          assert.deepEqual([before.boards, before.companies, before.sweepDue], [[], 3, false]);
+          await settle(s, { targetRoles: ['Analyst'] });
+          assert.equal((await scanned())?.length, 3);
+          assert.ok(boards() > 0);
+          assert.equal((await body('GET', '/api/jobs/sources', undefined, s)).sweepDue, true);
           assert.equal(
             (await request(s, 'POST', pages, { url: 'https://careers.pages-example.com/jobs/' }))
               .statusCode,
@@ -6557,6 +6597,7 @@ test(
             ['javascript:alert(1)', /public careers page/],
             ['', /careers page/],
             ['https://www.linkedin.com/company/pages-example/jobs', /never opens LinkedIn/],
+            ['lnkd.in/synthetic', /never opens LinkedIn/],
           ] as const)
             assert.match(await refusal('POST', pages, { url }, s), reason, url);
           const [first, second] = added.concat(
@@ -6668,10 +6709,12 @@ test(
             'Zed Stranger',
             'Robin Stranger',
             'Samuel Example',
+            'Samuel Example',
           ]);
           const { accepts, people } = await waiting();
           assert.deepEqual(people.map((entry) => entry.id).sort(), [sam.id, kim.id].sort());
-          const [ada, zed, robin, samuel] = accepts as [
+          const [ada, zed, robin, second, samuel] = accepts as [
+            (typeof accepts)[number],
             (typeof accepts)[number],
             (typeof accepts)[number],
             (typeof accepts)[number],
@@ -6695,6 +6738,13 @@ test(
             [accepted.status, accepted.times.accepted],
             ['accepted', new Date(at).toISOString()],
           );
+          const taken = await request(u, 'POST', `/api/jobs/accepts/${second.id}`, {
+            personId: sam.id,
+          });
+          assert.equal(taken.statusCode, 409);
+          assert.match(taken.json().message, /^Sam Example is already accepted/);
+          assert.equal((await names()).filter((name) => name === 'Samuel Example').length, 1);
+          await body('DELETE', `/api/jobs/accepts/${second.id}`, undefined, u);
           const added = await body(
             'POST',
             '/api/jobs/people',
@@ -6714,6 +6764,37 @@ test(
           assert.deepEqual(await names(), [ada.name]);
           await logged({ ...person('ada-u', 'Mail Example', 'accepted'), name: 'ADA  Later' }, u);
           assert.deepEqual(await names(), []);
+          const twin = await logged(
+            { ...person('twin-u', 'Mail Example', 'invited', ago(4 * day)), name: 'Twin Example' },
+            u,
+          );
+          const dates = [ago(3 * day), ago(day)];
+          for (const date of dates)
+            await db.pool.query(
+              `INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,'Twin Example',$3)`,
+              [randomUUID(), u.ownerId, date],
+            );
+          await logged({ id: twin.id, status: 'accepted', at: dates[0] }, u);
+          assert.deepEqual(
+            (await waiting()).accepts.map((entry) => entry.at),
+            [dates[1]],
+          );
+          await logged({ id: twin.id, status: 'asked' }, u);
+          assert.equal((await names()).length, 1);
+          await db.pool.query(
+            `INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,'Old Example',$3)`,
+            [randomUUID(), u.ownerId, ago(31 * day)],
+          );
+          assert.deepEqual(await names(), ['Twin Example']);
+          await u.jobs.execute(await turn(u, 'user'), { action: 'match_mail' });
+          assert.deepEqual(
+            (
+              await db.pool.query('SELECT name FROM job_unmatched_accepts WHERE owner_id=$1', [
+                u.ownerId,
+              ])
+            ).rows,
+            [{ name: 'Twin Example' }],
+          );
           assert.deepEqual(
             (await db.pool.query('SELECT * FROM job_unmatched_accepts LIMIT 0')).fields
               .map((field) => field.name)
@@ -6722,6 +6803,79 @@ test(
           );
           await u.app.close();
         });
+
+        await t.test(
+          'an accept from someone else with the same name waits in the list',
+          async () => {
+            const inbox: Array<{ id: string; name: string; links: string[] }> = [];
+            const w = owner('synthetic-owner-w', false, {
+              mailboxes: async () => [{ id: 'gmail-w', address: 'sam@example.test' }],
+              mail: {
+                list: async () => ({ ids: inbox.map((entry) => entry.id), more: false }),
+                read: async (_connection, ids) =>
+                  inbox
+                    .filter((entry) => ids.includes(entry.id))
+                    .map((entry) => ({
+                      id: entry.id,
+                      receivedAt: Date.now() - 60_000,
+                      sender: 'invitations@linkedin.com',
+                      recipients: ['sam@example.test'],
+                      senderName: 'LinkedIn',
+                      subject: `${entry.name} accepted your invitation`,
+                      authenticatedDomain: 'linkedin.com',
+                      signedDomains: ['linkedin.com'],
+                      text: '',
+                      links: entry.links,
+                    })),
+              },
+            });
+            await w.app.ready();
+            await settle(w, { links: [{ label: 'LinkedIn', url: profile('sam-owner') }] });
+            await body('PUT', '/api/jobs/mail', { account: 'gmail-w', revision: 0 }, w);
+            const link = (slug: string) => `https://www.linkedin.com/comm/in/${slug}?trk=synthetic`;
+            const cases: Array<[string, string[], string]> = [
+              ['stranger', [link('someone-else')], 'invited'],
+              ['stranger-and-me', [link('someone-else'), link('sam-owner')], 'invited'],
+              ['only-me', [link('sam-owner')], 'accepted'],
+              ['nobody', [], 'accepted'],
+              ['member', [link('ACoAASyntheticMemberWWWW01')], 'accepted'],
+              ['several', [link('someone-else'), link('one-more')], 'accepted'],
+              ['them', [link('them-w')], 'accepted'],
+            ];
+            const saved = new Map<string, string>();
+            let companyId = '';
+            for (const [name, links] of cases) {
+              const added = await logged(person(`${name}-w`, 'Same Name Example', 'invited'), w);
+              saved.set(name, added.id);
+              companyId = added.companyId;
+              inbox.push({ id: name, name: `Synthetic ${name}-w`, links });
+            }
+            const keyed = await logged(
+              {
+                ...person('ACoAASyntheticMemberWWWW02', 'Same Name Example', 'invited'),
+                name: 'Keyed Example',
+              },
+              w,
+            );
+            inbox.push({ id: 'keyed', name: 'Keyed Example', links: [link('keyed-example')] });
+            await w.jobs.execute(await turn(w, 'user'), { action: 'match_mail' });
+            const people = (await pageOf(companyId, w)).people as Array<{
+              id: string;
+              status: string;
+            }>;
+            const statusOf = (id: string) => people.find((entry) => entry.id === id)!.status;
+            for (const [name, , status] of cases)
+              assert.equal(statusOf(saved.get(name)!), status, name);
+            assert.equal(statusOf(keyed.id), 'accepted');
+            assert.deepEqual(
+              (await body('GET', '/api/jobs/accepts', undefined, w)).accepts
+                .map((entry: { name: string }) => entry.name)
+                .sort(),
+              ['Synthetic stranger-and-me-w', 'Synthetic stranger-w'],
+            );
+            await w.app.close();
+          },
+        );
 
         await t.test('accepts read before the list existed are read once more', async () => {
           const { jobTables } = await import('../src/server/jobs.ts');
@@ -6911,6 +7065,21 @@ test(
           );
           await q.jobs.initialize();
           assert.equal(await at('backfill-one', 'Backfill Example'), old);
+
+          const apart = (id: string, name: string, side: Side = q) =>
+            request(side, 'POST', `/api/jobs/companies/${id}/apart`, { name });
+          const wrong = 'ALIAS EXAMPLE, now Renamed Example';
+          assert.equal((await apart(known, wrong, p)).statusCode, 404);
+          assert.equal((await apart(known, 'Never Saved Example')).statusCode, 404);
+          const left = await apart(known, wrong);
+          assert.deepEqual([left.statusCode, left.json().aliases.includes(wrong)], [200, false]);
+          assert.equal((await apart(old, 'Backfill Example')).statusCode, 200);
+          await q.jobs.initialize();
+          const renamed = await at('alias-five', 'Alias Example, now Renamed Example');
+          const plain = await at('backfill-two', 'Backfill Example');
+          assert.ok(renamed !== known && plain !== old);
+          assert.equal(await at('alias-six', 'Alias Example, now Renamed Example'), renamed);
+          assert.equal(await at('backfill-three', 'Backfill Example (Zedland)'), old);
         });
 
         await t.test('the owner merges a company saved twice', async () => {
@@ -6939,11 +7108,33 @@ test(
             keep,
             other,
           ]);
+          const quiet = randomUUID();
+          await db.pool.query(
+            `INSERT INTO job_companies(id,owner_id,name,key) VALUES($1,$2,'Quiet Example','quiet example')`,
+            [quiet, q.ownerId],
+          );
+          await posting(q, quiet, { title: 'Analyst', status: 'skipped' });
+          const listedNames = async (side: Side) =>
+            (await body('GET', '/api/jobs/companies/names', undefined, side)).map(
+              (entry: { name: string }) => entry.name,
+            );
+          for (const name of ['Merge Example', 'Quiet Example', 'Second Example'])
+            assert.ok((await listedNames(q)).includes(name), name);
+          assert.ok(!(await listedNames(p)).includes('Quiet Example'));
           const path = `/api/jobs/companies/${keep}/merge`;
           assert.equal((await request(p, 'POST', path, { from: drop })).statusCode, 404);
           assert.equal((await request(q, 'POST', path, { from: keep })).statusCode, 400);
           assert.equal((await request(q, 'POST', path, { from: drop })).statusCode, 409);
-          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [other]);
+          await db.pool.query('DELETE FROM tasks WHERE id=$1', [other]);
+          await db.pool.query(
+            "UPDATE job_companies SET apply_started_at=now()-interval '1 hour' WHERE id=$1",
+            [keep],
+          );
+          const open = await request(q, 'POST', path, { from: drop });
+          assert.equal(open.statusCode, 409);
+          assert.match(open.json().message, /Open Second Example and merge Merge Example into it/);
+          assert.equal((await pageOf(drop)).applyChat.id, chat);
+          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
           const merged = await body('POST', path, { from: drop }, q);
           assert.deepEqual(
             merged.people.map((entry: { profileKey: string }) => entry.profileKey).sort(),
@@ -6953,18 +7144,6 @@ test(
             [merged.postings.map((entry: { id: string }) => entry.id), merged.applyChat.id],
             [[job], chat],
           );
-          await db.pool.query('DELETE FROM tasks WHERE id=$1', [chat]);
-          const third = (await logged(person('merge-three', 'Third Name Example', 'invited')))
-            .companyId;
-          await db.pool.query('UPDATE job_companies SET apply_session_id=$2 WHERE id=$1', [
-            third,
-            other,
-          ]);
-          await db.pool.query(
-            "UPDATE job_companies SET apply_started_at=now()-interval '1 hour' WHERE id=$1",
-            [keep],
-          );
-          assert.equal((await body('POST', path, { from: third }, q)).applyChat.id, other);
           assert.deepEqual(
             [merged.aliases, merged.waves.invited, merged.linkedinUrl],
             [['Second Example'], 2, 'https://www.linkedin.com/company/second-example/'],
@@ -6982,6 +7161,20 @@ test(
             ).rows,
             [{ apply_origins: ['https://careers.example.test'], started: 1 }],
           );
+          const { ensureCompany } = await import('../src/server/job-companies.ts');
+          const page = () => ensureCompany(db.pool, q.ownerId, 'Second Example', 'second-example');
+          assert.equal(await page(), keep);
+          const split = await body(
+            'POST',
+            `/api/jobs/companies/${keep}/apart`,
+            { name: 'Second Example' },
+            q,
+          );
+          assert.deepEqual([split.aliases, split.linkedinUrl], [[], null]);
+          const own = await page();
+          assert.ok(own && own !== keep);
+          await body('POST', path, { from: own }, q);
+          assert.equal(await page(), keep);
         });
       }
     } finally {

@@ -10,26 +10,24 @@ export const sidebarItems = [
 ] as const;
 
 type NavigationGuard = (path: string, proceed: () => void) => boolean;
-const navigationGuards: NavigationGuard[] = [];
+const navigationGuards = new Set<NavigationGuard>();
 let committedNavigation = false;
 const historyObservers = new WeakMap<History, { listeners: Set<() => void>; stop(): void }>();
 
 export function guardNavigation(guard: NavigationGuard) {
-  navigationGuards.push(guard);
+  navigationGuards.add(guard);
   return () => {
-    const index = navigationGuards.indexOf(guard);
-    if (index >= 0) navigationGuards.splice(index, 1);
+    navigationGuards.delete(guard);
   };
 }
 
-function allowed(path: string, proceed: () => void, guards = [...navigationGuards]): boolean {
-  const guard = guards.at(-1);
-  if (!guard) return true;
-  const rest = guards.slice(0, -1);
-  const next = () => {
-    if (allowed(path, proceed, rest)) proceed();
-  };
-  return guard(path, next) && allowed(path, proceed, rest);
+function allowed(
+  path: string,
+  proceed: () => void,
+  [guard, ...rest] = [...navigationGuards].reverse(),
+): boolean {
+  const others = () => allowed(path, proceed, rest);
+  return !guard || (guard(path, () => others() && proceed()) && others());
 }
 
 function navigationIndex() {
@@ -111,7 +109,7 @@ export function subscribeNavigation(listener: () => void) {
       restoring = false;
       return;
     }
-    if (!accepted && !committedNavigation && next !== current && navigationGuards.length) {
+    if (!accepted && !committedNavigation && next !== current) {
       const distance = nextIndex - index;
       const proceed = () => {
         accepted = true;

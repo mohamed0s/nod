@@ -227,7 +227,11 @@ export function PostingCard({
           </Button>
         )}
         <DeleteButton
-          confirm="Delete this posting; scans won’t bring it back"
+          confirm={
+            applied
+              ? `Delete this posting and the record of your application${posting.appliedAt ? ` on ${formatDateTime(posting.appliedAt, format)}` : ''}`
+              : 'Delete this posting; scans won’t bring it back'
+          }
           disabled={busy}
           onDelete={() => void change('DELETE')}
         />
@@ -578,9 +582,11 @@ export function Sources({ onAsk }: { onAsk(text: string): void }) {
                 <span className="jobs-meta">
                   {switchLabels[entry.key].hint}
                   {entry.key === 'scan' &&
-                    (view.boards.length || view.companies
+                    (view.hasRoles
                       ? ` Boards: ${view.boards.join(', ') || 'none'}. Companies you follow: ${view.companies}.`
-                      : ' It starts once your profile has target roles.')}
+                      : view.companies
+                        ? ` Companies you follow: ${view.companies}. The boards join once your profile has a target role.`
+                        : ' It starts once your profile has target roles.')}
                   {entry.key === 'scan:full' &&
                     entry.lastRunAt &&
                     ` Last sweep: ${formatDateTime(entry.lastRunAt, format)}.`}
