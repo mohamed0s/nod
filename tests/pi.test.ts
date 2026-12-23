@@ -2875,6 +2875,32 @@ async function hostSandbox(t: test.TestContext) {
   return { prefix, root, bin, calls, tools, run, workspace };
 }
 
+test('writing a copy of the job search by hand tells the model it was not recorded', async () => {
+  const written: string[] = [];
+  const write = createSandbox({
+    path: '/workspace',
+    exec: async (command: string) => {
+      written.push(command);
+      return { exitCode: 0 };
+    },
+  } as never).find(({ name }) => name === 'write')!;
+  const said = async (path: string) => {
+    const result = await write.execute(
+      randomUUID(),
+      { path, content: 'Synthetic note.' },
+      undefined,
+      undefined,
+      {} as never,
+    );
+    return result.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+  };
+  for (const path of ['shared/career-ops/data/network.md', '/workspace/shared/career-ops/cv.md'])
+    assert.match(await said(path), /save this with the jobs tool/, path);
+  for (const path of ['shared/career-ops/alerts/today.json', 'notes/career.md'])
+    assert.doesNotMatch(await said(path), /jobs tool/, path);
+  assert.ok(written.length);
+});
+
 test('native Pi tools run only through workspace exec on sandbox paths that do not exist on the host', async (t) => {
   const { prefix, calls, run } = await hostSandbox(t);
   assert.equal(existsSync(prefix), false);
