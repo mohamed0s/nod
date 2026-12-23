@@ -22,7 +22,7 @@ function mentionsOf(text: string, name: string) {
   return found;
 }
 
-export const startsWithName = (text: string) => /^\s*@[\p{L}\p{N}_]/u.test(text);
+export const namesSomeone = (text: string) => /(^|[^\p{L}\p{N}_])@[\p{L}\p{N}_]/u.test(text);
 
 export function addressed<T extends { name: string }>(text: string, members: T[], owner = false) {
   let rest = text.toLowerCase();

@@ -163,7 +163,11 @@ test(
             }
             if ('reply' in input)
               return {
-                answer: /\bYes$/.test(String(input.reply)) ? 'yes' : 'other',
+                answer: /\bYes\b/.test(String(input.reply))
+                  ? 'yes'
+                  : input.reply === 'No'
+                    ? 'no'
+                    : 'other',
               };
             const check = input as Record<string, any>;
             checks.push(check);
@@ -1079,6 +1083,14 @@ test(
         );
         for (const chat of [ada, ben])
           assert.ok((await said(chat)).every(({ text }) => !text.includes('quince')));
+
+        const seat = async (members: string[]) =>
+          assert.equal((await request('PATCH', `/api/rooms/${room}`, { members })).statusCode, 200);
+        await seat([ben, 'nod']);
+        const reply = { replyToMessageId: spoken[0]!.id };
+        assert.deepEqual(await write('Send it', async () => {}, reply), {});
+        await seat([ada, ben, 'nod']);
+        assert.deepEqual(Object.keys(await write('Send it', async () => {}, reply)), ['Ada']);
       });
 
       await t.test('a yes counts only for the bot that asked', async () => {
@@ -1088,12 +1100,11 @@ test(
         });
         const question = (await said(room)).findLast(({ approval }) => approval)!;
         assert.equal(question.speakerName, 'Ada');
-        for (const text of ['@Bne Yes', '@Ben Yes']) {
+        for (const text of ['@Bne Yes', 'Yes, @Bne', '@Ben Yes']) {
           await say(room, text);
           await quiet();
           assert.equal(sent(), before);
-          if (text === '@Bne Yes')
-            assert.match((await said(room)).at(-1)!.text, /No one here has that name/);
+          if (text !== '@Ben Yes') assert.match((await said(room)).at(-1)!.text, /No one got this/);
         }
         const answer = await request('POST', '/api/messages', {
           text: 'Yes',

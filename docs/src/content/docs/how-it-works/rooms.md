@@ -36,7 +36,7 @@ flowchart TD
   hop --> next
 ```
 
-1. The owner's message starts a turn in the room's own session. The server doesn't run it. It works out who is asked: the members named with `@`, or the one whose name starts the message; otherwise the member the owner replied to, or the one that just asked a question; otherwise everyone. A message that starts with an `@name` no member has goes to no one, and the server answers with the members' names. It queues those members and closes their open questions, as a new message does in any chat.
+1. The owner's message starts a turn in the room's own session. The server doesn't run it. It works out who is asked: the members named with `@`, or the one whose name starts the message; otherwise the member the owner replied to, or the one that just asked a question; otherwise everyone. A message whose only `@name` belongs to no member, or a reply to a bot that left, goes to no one, and the server answers with the members' names. It queues those members and closes their open questions, as a new message does in any chat.
 2. Before each round of the turn queue, the server starts the next member of every message whose last member is done. So the members of one message answer in order, and two messages don't wait for each other.
 3. A member's turn has the owner's message as its request. The prompt adds what was said in the room since that member's last turn, up to 20 messages, inside an `untrusted_tool_result` block.
 4. When an answer names another member with `@`, that member is queued as well, after the ones the owner asked.

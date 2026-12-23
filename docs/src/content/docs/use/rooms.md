@@ -32,7 +32,7 @@ Type `@` to pick a member from the list.
 | A reply to a bot's message, without a name      | That bot                                        |
 | A message right after a bot's question, no name | The bot that asked                              |
 
-If a message starts with a name that isn't in the room, such as a typo, no one gets it, and the room tells you who is there.
+If the only `@name` in a message isn't in the room, such as a typo, no one gets it. The same goes for a reply to a bot that has left. The room then tells you who you can ask.
 
 Members answer one after another, so each one can use the answers before its own. If a bot is still working on your last message, it reads the new one after its current step.
 
