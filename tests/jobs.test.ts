@@ -7000,6 +7000,21 @@ test(
           );
           await q.jobs.initialize();
           assert.equal(await at('backfill-one', 'Backfill Example'), old);
+
+          const apart = (id: string, name: string, side: Side = q) =>
+            request(side, 'POST', `/api/jobs/companies/${id}/apart`, { name });
+          const wrong = 'ALIAS EXAMPLE, now Renamed Example';
+          assert.equal((await apart(known, wrong, p)).statusCode, 404);
+          assert.equal((await apart(known, 'Never Saved Example')).statusCode, 404);
+          const left = await apart(known, wrong);
+          assert.deepEqual([left.statusCode, left.json().aliases.includes(wrong)], [200, false]);
+          assert.equal((await apart(old, 'Backfill Example')).statusCode, 200);
+          await q.jobs.initialize();
+          const renamed = await at('alias-five', 'Alias Example, now Renamed Example');
+          const plain = await at('backfill-two', 'Backfill Example');
+          assert.ok(renamed !== known && plain !== old);
+          assert.equal(await at('alias-six', 'Alias Example, now Renamed Example'), renamed);
+          assert.equal(await at('backfill-three', 'Backfill Example (Zedland)'), old);
         });
 
         await t.test('the owner merges a company saved twice', async () => {
@@ -7068,6 +7083,20 @@ test(
             ).rows,
             [{ apply_origins: ['https://careers.example.test'], started: 1 }],
           );
+          const { ensureCompany } = await import('../src/server/job-companies.ts');
+          const page = () => ensureCompany(db.pool, q.ownerId, 'Second Example', 'second-example');
+          assert.equal(await page(), keep);
+          const split = await body(
+            'POST',
+            `/api/jobs/companies/${keep}/apart`,
+            { name: 'Second Example' },
+            q,
+          );
+          assert.deepEqual([split.aliases, split.linkedinUrl], [[], null]);
+          const own = await page();
+          assert.ok(own && own !== keep);
+          await body('POST', path, { from: own }, q);
+          assert.equal(await page(), keep);
         });
       }
     } finally {

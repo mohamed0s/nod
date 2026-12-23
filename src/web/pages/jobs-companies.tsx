@@ -1144,6 +1144,23 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       refresh();
     }
   };
+  const apart = async (name: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const changed = await post<JobCompanyView>(`${path}/apart`, { name });
+      data.update(() => changed);
+      setMessage({
+        kind: 'success',
+        text: `Nod keeps ${name} apart from now on. The people and postings already here stay.`,
+      });
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
   const back = (
     <div>
       <Button size="sm" variant="ghost" onClick={onBack}>
@@ -1176,11 +1193,19 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           <NoLuckBadge company={company} />
           <ReplyBadges company={company} />
         </div>
-        {company.aliases.length > 0 && (
-          <p className="jobs-meta" dir="auto">
-            Also saved as {company.aliases.join(' · ')}
-          </p>
-        )}
+        {company.aliases.map((name) => (
+          <div key={name} className="jobs-actions jobs-alias">
+            <span className="jobs-meta" dir="auto">
+              Also saved as {name}
+            </span>
+            <DeleteButton
+              label="Not the same"
+              confirm={`Keep ${name} apart from now on`}
+              disabled={busy}
+              onDelete={() => void apart(name)}
+            />
+          </div>
+        ))}
         {company.outcome && (
           <p className="jobs-meta">
             Its last email, on {formatDateTime(company.outcome.at, format)}, was{' '}

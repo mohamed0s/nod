@@ -32,6 +32,7 @@ import {
   companyLabel,
   failure,
   mostListed,
+  namedAlias,
   parse,
   rootedIn,
   toolPosting,
@@ -71,6 +72,10 @@ export const jobCompanyTables = `
     company_id uuid NOT NULL REFERENCES job_companies(id) ON DELETE CASCADE, PRIMARY KEY (owner_id,key)
   );
   CREATE INDEX IF NOT EXISTS job_company_aliases_company ON job_company_aliases(company_id);
+  CREATE TABLE IF NOT EXISTS job_company_apart (
+    owner_id text NOT NULL, key text NOT NULL,
+    company_id uuid NOT NULL REFERENCES job_companies(id) ON DELETE CASCADE, PRIMARY KEY (owner_id,key,company_id)
+  );
   CREATE TABLE IF NOT EXISTS job_career_pages (
     id uuid PRIMARY KEY, owner_id text NOT NULL, url text NOT NULL, url_key text NOT NULL,
     company text NOT NULL, company_key text NOT NULL, enabled boolean NOT NULL DEFAULT true,
@@ -360,7 +365,8 @@ async function companyNamed(client: Query, ownerId: string, name: string, slug?:
     `SELECT c.id,k.key=$2 AS exact FROM (SELECT id,key,true AS own FROM job_companies WHERE owner_id=$1 AND key=ANY($3::text[])
        UNION ALL SELECT company_id,key,false FROM job_company_aliases WHERE owner_id=$1 AND key=ANY($3::text[])) k
      JOIN job_companies c ON c.id=k.id
-     WHERE (k.own AND k.key=$2) OR $4::text IS NULL OR c.linkedin_slug IS NULL OR c.linkedin_slug=$4
+     WHERE ((k.own AND k.key=$2) OR $4::text IS NULL OR c.linkedin_slug IS NULL OR c.linkedin_slug=$4)
+       AND NOT EXISTS (SELECT 1 FROM job_company_apart a WHERE a.owner_id=$1 AND a.key=$2 AND a.company_id=c.id)
      ORDER BY k.key=$2 DESC,k.own DESC LIMIT 1`,
     [ownerId, key, [key, shortName(name)?.key ?? key], slug ?? null],
   );
@@ -375,7 +381,9 @@ async function addAlias(
 ) {
   await client.query(
     `INSERT INTO job_company_aliases(owner_id,key,name,company_id) SELECT $1,$2,$3,$4
-     WHERE NOT EXISTS (SELECT 1 FROM job_companies WHERE owner_id=$1 AND key=$2) ON CONFLICT DO NOTHING`,
+     WHERE NOT EXISTS (SELECT 1 FROM job_companies WHERE owner_id=$1 AND key=$2)
+       AND NOT EXISTS (SELECT 1 FROM job_company_apart WHERE owner_id=$1 AND key=$2 AND company_id=$4)
+     ON CONFLICT DO NOTHING`,
     [ownerId, alias.key, alias.name, companyId],
   );
 }
@@ -705,7 +713,7 @@ export function createJobCompanies(options: {
          c.apply_by,c.revision,c.updated_at,
          ${applyState} AS apply_state,${applyProgress} AS apply_progress,
          p.open,p.best,COALESCE(f.people,'[]') AS people,f.active,
-         ARRAY(SELECT a.name FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'' ORDER BY a.name) AS aliases
+         ARRAY(SELECT a.name FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias} ORDER BY a.name) AS aliases
        FROM job_companies c
        LEFT JOIN LATERAL (SELECT count(*)::int AS open,max(j.score) AS best FROM job_postings j
          WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')) p ON true
@@ -714,7 +722,7 @@ export function createJobCompanies(options: {
          FROM job_people e WHERE e.owner_id=c.owner_id AND e.company_id=c.id) f ON true
        WHERE c.owner_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
          AND ($3::text IS NULL OR strpos(lower(c.name),$3)>0 OR ($4<>'' AND (strpos(c.key,$4)>0
-           OR EXISTS (SELECT 1 FROM job_company_aliases a WHERE a.company_id=c.id AND strpos(a.key,$4)>0))))`,
+           OR EXISTS (SELECT 1 FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias} AND strpos(a.key,$4)>0))))`,
       [ownerId, filter.id ?? null, search, search ? companyKey(search) : ''],
     );
     const now = Date.now();
@@ -1589,11 +1597,35 @@ export function createJobCompanies(options: {
         keep.id,
         drop.linkedin_slug,
       ]);
-    else if (drop.linkedin_slug)
-      await addAlias(client, ownerId, keep.id, { name: '', key: slugKey(drop.linkedin_slug) });
     const short = shortName(drop.name);
-    for (const alias of [{ name: drop.name, key: drop.key }, ...(short ? [short] : [])])
-      await addAlias(client, ownerId, keep.id, alias);
+    const aliases = [
+      { name: drop.name, key: drop.key },
+      ...(short ? [short] : []),
+      ...(drop.linkedin_slug ? [{ name: drop.name, key: slugKey(drop.linkedin_slug) }] : []),
+    ];
+    await client.query(
+      'DELETE FROM job_company_apart WHERE owner_id=$1 AND company_id=$2 AND key=ANY($3::text[])',
+      [ownerId, keep.id, aliases.map((alias) => alias.key)],
+    );
+    for (const alias of aliases) await addAlias(client, ownerId, keep.id, alias);
+  }
+
+  async function keepApart(client: Query, id: string, name: string) {
+    const companyId = parse(z.uuid(), id, 'The company id');
+    const { rows } = await client.query<{ key: string }>(
+      'DELETE FROM job_company_aliases WHERE owner_id=$1 AND company_id=$2 AND name=$3 RETURNING key',
+      [ownerId, companyId, name],
+    );
+    if (!rows.length) throw failure('This company has no such other name. Reload the page.', 404);
+    const keys = rows.map((row) => row.key);
+    await client.query(
+      `INSERT INTO job_company_apart(owner_id,key,company_id) SELECT $1,unnest($3::text[]),$2 ON CONFLICT DO NOTHING`,
+      [ownerId, companyId, keys],
+    );
+    await client.query(
+      `UPDATE job_companies SET linkedin_slug=NULL WHERE owner_id=$1 AND id=$2 AND 'linkedin:'||linkedin_slug=ANY($3::text[])`,
+      [ownerId, companyId, keys],
+    );
   }
 
   async function seenPerson(client: Query, key: string, urn: string | null, label: string) {
@@ -1858,6 +1890,17 @@ export function createJobCompanies(options: {
       );
       return options.owned(async (client) => {
         await mergeCompanies(client, request.params.id, from);
+        return company(client, request.params.id);
+      });
+    });
+    app.post<{ Params: { id: string } }>('/api/jobs/companies/:id/apart', async (request) => {
+      const { name } = parse(
+        z.object({ name: z.string().min(1).max(1000) }).strict(),
+        request.body,
+        'The other name',
+      );
+      return options.owned(async (client) => {
+        await keepApart(client, request.params.id, name);
         return company(client, request.params.id);
       });
     });

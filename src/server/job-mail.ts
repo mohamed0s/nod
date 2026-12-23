@@ -28,7 +28,7 @@ import type { DraftNotice } from './job-drafts.ts';
 import { keepAccept } from './job-accepts.ts';
 import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
-import { careersUrl, failure, parse, type Query, type TurnRef } from './jobs-shared.ts';
+import { careersUrl, failure, namedAlias, parse, type Query, type TurnRef } from './jobs-shared.ts';
 import {
   hasOwnerInstructions,
   instructionSourceMessageIds,
@@ -760,7 +760,7 @@ export function createJobMail(options: {
       postings: Array<{ id: string; title: string; status: string; url: string; keys: string[] }>;
     }>(
       `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
-         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'') AS aliases,
+         ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,'url',j.url,
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
