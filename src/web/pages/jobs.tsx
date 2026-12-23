@@ -22,6 +22,7 @@ import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
+import { navigate } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { Automation, needsText, refreshAutomation } from './jobs-automation';
@@ -43,11 +44,20 @@ const setupViews: Partial<Record<SetupItem['key'], { view: JobView; label: strin
   profile: { view: 'profile', label: 'Profile' },
   templates: { view: 'templates', label: 'Templates' },
 };
+const radarRequest =
+  'Set up the Job radar schedule: every morning at 7:30, look for new jobs in my sources that are on, check and score them, and send me one short message with the ones worth a look and anything else in my job search that needs me.';
+
 function setupText(item: SetupItem) {
   if (item.key === 'profile')
     return item.done ? 'Profile ready' : `Finish your profile: add ${needsText(item.missing)}.`;
   if (item.key === 'cv')
     return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
+  if (item.key === 'radar')
+    return item.done
+      ? 'Job radar is on'
+      : item.paused
+        ? 'Your Job radar is paused, so no new jobs arrive by themselves.'
+        : 'Let Nod look for new jobs every morning and send you the ones worth a look.';
   if (item.key === 'mail')
     return item.done
       ? 'Job mail is on'
@@ -119,6 +129,15 @@ function Checklist({
               {target && !item.done && view !== target.view && (
                 <Button size="sm" variant="ghost" onClick={() => openJobs(target.view)}>
                   Open {target.label}
+                </Button>
+              )}
+              {item.key === 'radar' && !item.done && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => (item.paused ? navigate('/tasks') : onAsk(radarRequest))}
+                >
+                  {item.paused ? 'Open Scheduled' : 'Look every morning'}
                 </Button>
               )}
               {item.key === 'mail' && !item.done && (
@@ -973,7 +992,12 @@ export function Jobs({ onAsk }: { onAsk(text: string): void }) {
               ),
           )}
         </UnsavedJobs.Provider>
-        {view === 'postings' && <Postings />}
+        {view === 'postings' && (
+          <Postings
+            radar={setup.data?.items.some((item) => item.key === 'radar' && item.done) ?? false}
+            onAsk={ask}
+          />
+        )}
         {view === 'companies' && <Companies open={address.company} />}
         {view === 'sources' && <Sources onAsk={ask} />}
         {view === 'helper' && <Helper />}

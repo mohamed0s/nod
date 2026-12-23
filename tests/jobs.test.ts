@@ -871,6 +871,14 @@ test(
     try {
       await db.initializeDatabase();
       await createTasks({ pool: db.pool, ownerId: 'synthetic-owner-a' }).initialize();
+      const { createSchedules } = await import('../src/server/schedules.ts');
+      await createSchedules({
+        pool: db.pool,
+        ownerId: 'synthetic-owner-m',
+        scheduler: { createQueue: async () => {} } as never,
+        enqueueTurn: (async () => randomUUID()) as never,
+        refresh() {},
+      }).initialize({ workers: false });
       await Promise.all([a.app.ready(), b.app.ready(), c.app.ready()]);
 
       let firstId = '';
@@ -3171,15 +3179,7 @@ test(
         }
       });
 
-      const { createSchedules } = await import('../src/server/schedules.ts');
       const { jobMailReader } = await import('../src/providers/composio/job-mail.ts');
-      await createSchedules({
-        pool: db.pool,
-        ownerId: 'synthetic-owner-m',
-        scheduler: { createQueue: async () => {} } as never,
-        enqueueTurn: (async () => randomUUID()) as never,
-        refresh() {},
-      }).initialize({ workers: false });
       const inboxes = new Map<string, Array<Record<string, unknown>>>();
       const searches: string[] = [];
       const gmailClient = {
@@ -5931,6 +5931,41 @@ test(
           assert.deepEqual((await profileStep()).missing, ['tracks']);
           await settle(p, { programmes: [{ name: 'Synthetic Programme', tracks: ['Data'] }] });
           assert.equal((await profileStep()).done, true);
+        });
+
+        await t.test('the Job radar step is done while its schedule is on', async () => {
+          const j = owner('synthetic-owner-j');
+          await j.app.ready();
+          const step = async () =>
+            (await body('GET', '/api/jobs/setup', undefined, j)).items.find(
+              (item: { key: string }) => item.key === 'radar',
+            );
+          const schedule = async (
+            side: Side,
+            title: string,
+            prompt: string,
+            kind = 'recurring',
+          ) => {
+            const id = randomUUID();
+            await db.pool.query(
+              `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,kind) VALUES($1,$2,$3,$4,'30 7 * * *','UTC',$5)`,
+              [id, side.ownerId, title, prompt, kind],
+            );
+            return id;
+          };
+          const off = { key: 'radar', done: false, paused: false };
+          assert.deepEqual(await step(), off);
+          await schedule(p, 'Job radar', 'synthetic');
+          await schedule(j, 'Job radar', 'synthetic', 'once');
+          await schedule(j, 'Evening note', 'Tell me what the Job radar found.');
+          assert.deepEqual(await step(), off);
+          const id = await schedule(j, 'Job radar', 'synthetic');
+          assert.deepEqual(await step(), { ...off, done: true });
+          await db.pool.query('UPDATE schedules SET enabled=false WHERE id=$1', [id]);
+          assert.deepEqual(await step(), { ...off, paused: true });
+          await schedule(j, 'Mornings', 'Run the Job radar as the job-search guide describes.');
+          assert.deepEqual(await step(), { ...off, done: true });
+          await j.app.close();
         });
 
         await t.test('job mail stays a step until it has an account and a schedule', async () => {

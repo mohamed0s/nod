@@ -286,6 +286,7 @@ export type JobSetup = {
         done: boolean;
         missing: JobProfileNeed[];
       }
+    | { key: 'radar'; done: boolean; paused: boolean }
   >;
   mainCv: { id: string; label: string; status: JobCv['status'] } | null;
 };
