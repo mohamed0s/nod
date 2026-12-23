@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { create } from 'tar';
+import { hostDatabase, loadDatabase, saveDatabase } from './desktop-database.ts';
 import {
   appRunning,
   desktopNames,
@@ -38,7 +39,13 @@ const profileEntries = [
 
 const backupReadme = `Nod desktop app backup
 
-database.dump   The desktop database (pg_dump, custom format).
+database\       The desktop database, one file per table, saved while Nod was open. Load it
+                with: desktop-app.ts restore --user-data <folder> --from <this folder>,
+                with Nod open and nothing running in it. Restart Nod afterwards.
+database.tgz    The desktop database's own folder, saved while Nod was closed. Put it back
+                as profiles\local\database while Nod is closed.
+database.dump   The database of an app that still kept it in the private computer
+                (pg_dump, custom format).
 profile.tgz     Profile files: Pi sessions and settings, attachments, memory imports,
                 the app identity, settings.json, profile.json and preferences.
 volume-*.tgz    The private computer's workspace files, installed tools and browser sign-ins.
@@ -119,11 +126,50 @@ async function containerStates(docker: Docker, names: string[]) {
   );
 }
 
+async function saveHostDatabase(
+  root: string,
+  url: string | undefined,
+  open: boolean,
+  out: string,
+  log: (line: string) => void,
+) {
+  if (url) {
+    const { tables, rows } = await saveDatabase(url, join(out, 'database'));
+    log(`Saved the database (${tables} tables, ${rows} rows).`);
+    return;
+  }
+  if (open)
+    throw new Error("Nod's database is not running. Back up again once Nod has finished starting.");
+  await create(
+    {
+      cwd: root,
+      file: join(out, 'database.tgz'),
+      gzip: true,
+      portable: true,
+      filter: (path) => !/postmaster\.(?:pid|opts)$|\.log(?:\.start)?$/.test(path),
+    },
+    ['database'],
+  );
+  log('Saved the database folder.');
+}
+
+async function restore(userData: string, from: string, log: (line: string) => void) {
+  const profile = desktopProfile(userData);
+  await profileOwner(profile.root);
+  const host = await hostDatabase(profile.root);
+  if (!host?.url)
+    throw new Error('Open Nod first, so its database is running, then restore again.');
+  const { tables, rows } = await loadDatabase(host.url, join(from, 'database'));
+  log(`Restored the database (${tables} tables, ${rows} rows). Quit Nod and open it again.`);
+}
+
 async function backup(userData: string, out: string, log: (line: string) => void) {
   const profile = desktopProfile(userData);
   await profileOwner(profile.root);
   await mkdir(out, { recursive: true });
   await protectFolder(out);
+  const host = await hostDatabase(profile.root);
+  if (host) await saveHostDatabase(profile.root, host.url, await appRunning(userData), out, log);
   if (!(await distributions(false)).includes(profile.distribution))
     throw new Error(
       `The desktop app's private computer ${profile.distribution} is missing, so there is nothing to back up.`,
@@ -143,22 +189,28 @@ async function backup(userData: string, out: string, log: (line: string) => void
       await computer.start();
     }
     const states = await containerStates(computer.docker, [
-      containers.postgres,
+      ...(host ? [] : [containers.postgres]),
       containers.workspace,
     ]);
-    const postgres = states.get(containers.postgres);
     const image = states.get(containers.workspace)?.image;
-    if (!postgres || !image) throw new Error('The desktop containers could not be read.');
-    const dump = join(out, 'database.dump');
-    const save = () =>
-      dumpDatabase(computer.docker, containers.postgres, dump, 'Saving the desktop database');
-    if (postgres.running) await save();
-    else if (open)
-      throw new Error(
-        "Nod's database is not running. Back up again once Nod has finished starting.",
-      );
-    else await withDatabase(computer.docker, containers.postgres, save, () => appRunning(userData));
-    log('Saved the database.');
+    if (!image) throw new Error('The desktop containers could not be read.');
+    if (!host) {
+      const save = () =>
+        dumpDatabase(
+          computer.docker,
+          containers.postgres,
+          join(out, 'database.dump'),
+          'Saving the desktop database',
+        );
+      if (states.get(containers.postgres)?.running) await save();
+      else if (open)
+        throw new Error(
+          "Nod's database is not running. Back up again once Nod has finished starting.",
+        );
+      else
+        await withDatabase(computer.docker, containers.postgres, save, () => appRunning(userData));
+      log('Saved the database.');
+    }
 
     for (const [name, volume] of [
       ['workspace', volumes.workspace],
@@ -209,6 +261,7 @@ if (import.meta.main) {
     options: {
       'user-data': { type: 'string' },
       out: { type: 'string' },
+      from: { type: 'string' },
       wait: { type: 'string', default: '180' },
     },
   });
@@ -217,13 +270,14 @@ if (import.meta.main) {
   const wait = Number(values.wait);
   if (
     !userData ||
-    !['running', 'show', 'quit', 'backup'].includes(command ?? '') ||
+    !['running', 'show', 'quit', 'backup', 'restore'].includes(command ?? '') ||
     (command === 'backup' && !values.out) ||
+    (command === 'restore' && !values.from) ||
     !Number.isInteger(wait) ||
     wait < 1
   ) {
     console.error(
-      'Usage: desktop-app.ts running|show|quit|backup --user-data <folder> [--out <backup folder>] [--wait <seconds>]',
+      'Usage: desktop-app.ts running|show|quit|backup|restore --user-data <folder> [--out <backup folder>] [--from <backup folder>] [--wait <seconds>]',
     );
     process.exit(2);
   }
@@ -235,7 +289,9 @@ if (import.meta.main) {
       const result = await quit(userData, wait);
       console.log(result.message);
       if (!result.stopped) process.exit(1);
-    } else await backup(userData, values.out!, (line) => console.log(line));
+    } else if (command === 'restore')
+      await restore(userData, values.from!, (line) => console.log(line));
+    else await backup(userData, values.out!, (line) => console.log(line));
   } catch (error) {
     console.error(
       command === 'backup'
