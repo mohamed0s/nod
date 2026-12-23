@@ -58,8 +58,18 @@ export function namesOpening(text: string, opening: Named | null) {
   const names = opening ? [opening.title, opening.programme].filter(Boolean) : [];
   return !names.length || names.some((entry) => fold(text).includes(fold(entry)));
 }
-export const droppedWord = (text: string, base: string, words: string[]) =>
-  words.find((entry) => fold(base).includes(fold(entry)) && !fold(text).includes(fold(entry)));
+export const drops = (text: string, base: string, words: string[]) =>
+  words.some((entry) => fold(base).includes(fold(entry)) && !fold(text).includes(fold(entry)));
+
+const contact =
+  /\[([^\]\n]*)\]\([^)\n]*\)|\b[a-z][a-z\d+.-]*:\/\/\S+|\bwww\.\S+|\b(?:tg|mailto|tel|sms|javascript|data):\S+|[\w.+-]+@[\w-]+\.[\w.-]+|(?<![\w@])@\w+|\+?\d(?:[\s().-]?\d){8,}/gi;
+const fromPosting = (value: string) =>
+  word(
+    value
+      .replace(contact, ' $1 ')
+      .replace(/[([][\s,;]*[)\]]|[<>`]/g, ' ')
+      .replace(/\s+/g, ' '),
+  );
 
 const columns = 'j.id,j.title,j.programme,j.track,j.url,j.status,j.score,j.score_kind';
 const quickMost = 3.5;
@@ -70,9 +80,9 @@ const worthAsking = ({ status, score }: Posting) =>
 const ofPosting = (posting: Posting, by: StoredOpening['by']): StoredOpening => ({
   by,
   postingId: posting.id,
-  title: word(posting.title),
-  programme: word(posting.programme),
-  track: word(posting.track),
+  title: fromPosting(posting.title),
+  programme: fromPosting(posting.programme),
+  track: fromPosting(posting.track),
 });
 const ofProgramme = (entry: Programme, by: StoredOpening['by'], track = ''): StoredOpening => ({
   by,
@@ -244,12 +254,11 @@ export function createJobOpenings(options: {
     };
   }
 
-  async function viewer(client: Query) {
+  async function viewer(client: Query, companyId?: string) {
     const { rows } = await client.query<Posting>(
-      `SELECT ${columns} FROM job_postings j WHERE j.owner_id=$1 AND j.id::text IN (
-         SELECT opening->>'postingId' FROM job_people WHERE owner_id=$1
-         UNION SELECT opening->>'postingId' FROM job_companies WHERE owner_id=$1)`,
-      [ownerId],
+      `SELECT ${columns} FROM job_postings j WHERE j.owner_id=$1 AND (j.company_id=$2
+         OR j.id::text IN (SELECT opening->>'postingId' FROM job_people WHERE owner_id=$1))`,
+      [ownerId, companyId ?? null],
     );
     const linked = new Map(rows.map((row) => [row.id, row]));
     return (value: unknown): JobOpening | null => {

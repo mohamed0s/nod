@@ -147,6 +147,7 @@ export function createJobApply(options: {
   startAutomatic: (client: PoolClient, start: StartWork) => Promise<string[]>;
   startsToday: (client: Query) => Promise<{ daily: number; today: number }>;
   needs: (client: Query) => Promise<{ cv: boolean; missing: JobProfileNeed[] }>;
+  mailRead: (client: Query) => Promise<boolean>;
   rule: (client: Query, rules: string) => Promise<'applies' | 'missing' | 'checking' | 'unknown'>;
   posting: (client: Query, id: string) => Promise<JobPosting>;
   profileName: (client: Query) => Promise<string>;
@@ -181,6 +182,7 @@ export function createJobApply(options: {
         : today >= daily
           ? [{ key: 'limit_reached' as const, daily }]
           : []),
+      ...((await options.mailRead(client)) ? [] : [{ key: 'mail' as const }]),
       ...(cv ? [] : [{ key: 'cv' as const }]),
       ...(missing.length ? [{ key: 'profile' as const, missing }] : []),
     ];

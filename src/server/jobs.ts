@@ -500,6 +500,7 @@ export function createJobs(options: {
       cv: (await cvs(client)).some((row) => row.is_main && Boolean(row.markdown)),
       missing: missingProfile((await profileState(client)).profile, []),
     }),
+    mailRead: (client) => mail.fresh(client),
     rule: createApplyRule({
       pool,
       ownerId,
@@ -1467,7 +1468,18 @@ export function createJobs(options: {
             ? templateProblem(issue, issue.path.slice(1).map(String))
             : undefined,
       );
-      await owned((client) => saveTemplates(client, input.templates, input.revision));
+      await owned(async (client) => {
+        const before = new Map(
+          (await savedTemplates(client)).map((entry) => [entry.language, entry.body]),
+        );
+        await saveTemplates(client, input.templates, input.revision);
+        await drafts.rewritten(
+          client,
+          (await savedTemplates(client)).flatMap((entry) =>
+            before.get(entry.language) === entry.body ? [] : [entry.language],
+          ),
+        );
+      });
       return templates(pool);
     });
   }
@@ -1479,6 +1491,7 @@ export function createJobs(options: {
     helperAccess: helper.exempt,
     setup: () => setup(pool),
     drafts: { idle: drafts.idle },
+    reminders: mail.reminders,
     apply: {
       detect: apply.detect,
       isApplyChat: apply.isApplyChat,
@@ -1503,6 +1516,7 @@ export function createJobs(options: {
         logFailure('job_postings_link_failed', error);
       }
       apply.watch();
+      mail.watch(options.signal);
       return linked;
     },
   };

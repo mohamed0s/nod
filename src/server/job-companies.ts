@@ -215,7 +215,9 @@ type PersonState = {
   status: JobPersonStatus;
   invited_at: string | null;
   asked_at: string | null;
+  replied_at?: string | null;
   declined_at: string | null;
+  follow_up_at?: string | null;
 };
 type WaveSettings = Pick<JobProfile, 'noLuck' | 'waves' | 'inviteLimits'>;
 export type CompanySettings = WaveSettings & Pick<JobProfile, 'applyLimits'>;
@@ -225,6 +227,11 @@ function chanceEnd(person: PersonState, limits: JobProfile['noLuck']) {
     value ? Date.parse(value) + days * day : Number.NaN;
   if (person.status === 'invited') return after(person.invited_at, limits.noAcceptDays);
   if (person.status === 'asked') return after(person.asked_at, limits.noReplyDays);
+  if (person.status === 'replied')
+    return Math.max(
+      after(person.replied_at ?? null, limits.noReplyDays),
+      person.follow_up_at ? after(person.follow_up_at, limits.noReplyDays) : 0,
+    );
   if (person.status === 'declined') return person.declined_at ? Date.parse(person.declined_at) : 0;
   return Number.NaN;
 }
@@ -234,15 +241,15 @@ export function automaticNoLuck(
   limits: Pick<JobProfile, 'noLuck' | 'waves'>,
   now = Date.now(),
 ) {
-  if (people.length < limits.waves.max || people.some((person) => person.status === 'referred'))
-    return null;
-  let since = 0;
-  for (const person of people) {
-    const end = chanceEnd(person, limits.noLuck);
-    if (!(end <= now)) return null;
-    since = Math.max(since, end);
-  }
-  return new Date(since);
+  const since = noLuckFrom(people, limits);
+  return since !== null && since <= now ? new Date(since) : null;
+}
+
+function noLuckFrom(people: PersonState[], limits: Pick<JobProfile, 'noLuck' | 'waves'>) {
+  if (!people.length || people.some((person) => person.status === 'referred')) return null;
+  const last = Math.max(...people.map((person) => chanceEnd(person, limits.noLuck)));
+  const more = people.length < limits.waves.max ? limits.noLuck.noAcceptDays * day : 0;
+  return Number.isFinite(last) ? last + more : null;
 }
 
 export function companyWaves(
@@ -278,6 +285,8 @@ export function companyWaves(
     ).length,
   };
   const closed = { wave, inWave: full ? size : inWave, left: 0, more: 0 };
+  const ending = within.length ? null : noLuckFrom(people, settings);
+  const until = ending === null ? null : new Date(ending).toISOString();
   const room = (left: number) => ({ left, more: Math.min(left, allowance) });
   if (people.some((person) => person.status === 'referred'))
     return { ...base, ...closed, state: 'stopped' };
@@ -287,6 +296,7 @@ export function companyWaves(
       state: 'open',
       wave: Math.floor(invited / size) + 1,
       inWave,
+      until,
       ...room(Math.min(size - inWave, max - invited)),
     };
   if (within.length)
@@ -302,6 +312,7 @@ export function companyWaves(
       state: 'next',
       wave: wave + 1,
       inWave: 0,
+      until,
       ...room(Math.min(size, max - invited)),
     };
   return { ...base, ...closed, state: 'done' };
@@ -717,9 +728,9 @@ export function createJobCompanies(options: {
   changed: () => void;
 }) {
   const { pool, ownerId } = options;
-  const viewer = async (client: Query): Promise<Show> => ({
+  const viewer = async (client: Query, companyId?: string): Promise<Show> => ({
     draft: await options.drafts.viewer(client),
-    opening: await options.openings.viewer(client),
+    opening: await options.openings.viewer(client, companyId),
     followUpDays: await options.followUpDays(client),
   });
 
@@ -749,7 +760,7 @@ export function createJobCompanies(options: {
        LEFT JOIN LATERAL (SELECT count(*)::int AS open,max(j.score) AS best FROM job_postings j
          WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')) p ON true
        LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',COALESCE(e.invited_at,e.created_at),
-           'asked_at',e.asked_at,'declined_at',e.declined_at)) AS people,max(e.updated_at) AS active
+           'asked_at',e.asked_at,'replied_at',e.replied_at,'declined_at',e.declined_at,'follow_up_at',e.follow_up_at)) AS people,max(e.updated_at) AS active
          FROM job_people e WHERE e.owner_id=c.owner_id AND e.company_id=c.id) f ON true
        WHERE c.owner_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
          AND ($3::text IS NULL OR strpos(lower(c.name),$3)>0 OR ($4<>'' AND (strpos(c.key,$4)>0
@@ -867,12 +878,14 @@ export function createJobCompanies(options: {
     const { list, limits } = await summaries(client, { id: parse(z.uuid(), id, 'The company id') });
     const found = list[0];
     if (!found) throw failure('Company not found.', 404);
-    const show = await viewer(client);
+    const show = await viewer(client, found.company.id);
+    const people = (await personRows(client, found.company.id)).map((row) => personView(row, show));
+    const referred = people.some((person) => person.status === 'referred');
     return {
       ...found.company,
       opening: show.opening(await options.openings.forCompany(client, found.company.id)),
       openings: await options.openings.choices(client, found.company.id),
-      people: (await personRows(client, found.company.id)).map((row) => personView(row, show)),
+      people: referred ? people.map((person) => ({ ...person, followUp: null })) : people,
       postings: await options.postings(client, found.company.id),
       limits,
     };
@@ -2150,6 +2163,12 @@ export function createJobCompanies(options: {
       profileTracked,
       pairProfile,
       markAccepted,
+      askedAbout: async (client: Query, id: string) => {
+        const about = (await options.openings.viewer(client))(
+          (await onePerson(client, id)).opening,
+        );
+        return about ? [`You asked about ${about.name}${about.url ? `: ${about.url}` : '.'}`] : [];
+      },
       setStatus: async (client: Query, id: string, status: JobPersonStatus, at?: string) =>
         change(
           client,

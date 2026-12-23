@@ -32,6 +32,8 @@ export function blockedBy(reason: JobAutomationReason) {
       return 'the daily limit for it is 0';
     case 'limit_reached':
       return `it already started ${reason.daily} today, your daily limit`;
+    case 'mail':
+      return 'it hasn’t read your latest job mail yet, so it could miss an accept';
     case 'cv':
       return 'there is no main CV with text';
     case 'profile':
@@ -87,6 +89,11 @@ function Reason({ reason, onAsk }: { reason: JobAutomationReason; onAsk(text: st
       return line(
         `Nod already started ${reason.daily} today, your daily limit. It goes on tomorrow.`,
         profile,
+      );
+    case 'mail':
+      return line(
+        'Nod hasn’t read your latest job mail yet, so it could miss an accept. It goes on after the next check that works.',
+        { label: 'Open Sources', go: () => openJobs('sources') },
       );
     case 'cv':
       return line('There is no main CV with text yet.', {

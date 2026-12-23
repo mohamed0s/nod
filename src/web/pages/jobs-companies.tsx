@@ -94,9 +94,11 @@ const plural = (count: number, one: string, many = `${one}s`) =>
 function waveText(waves: JobWaves, format: ReturnType<typeof useDateFormat>) {
   const limit = waves.today >= waves.daily ? "today's" : "this week's";
   const invite = (wave: string) =>
-    waves.more
-      ? `${wave}: invite ${plural(waves.more, 'more person', 'more people')} today`
-      : `${wave}: ${plural(waves.left, 'more person', 'more people')} to invite once ${limit} invite limit frees up`;
+    `${wave}: ${
+      waves.more
+        ? `invite ${plural(waves.more, 'more person', 'more people')} today`
+        : `${plural(waves.left, 'more person', 'more people')} to invite once ${limit} invite limit frees up`
+    }${waves.until ? `. If you invite nobody else, Nod counts it as no luck on ${formatDateTime(waves.until, format)}.` : ''}`;
   if (waves.state === 'open') return invite(`Wave ${waves.wave}`);
   if (waves.state === 'next') return invite(`Wave ${waves.wave} can start`);
   if (waves.state === 'stopped') return 'Someone referred you here, so the waves stop.';
@@ -946,9 +948,9 @@ function PersonCard({
           )}
           <span className="jobs-meta">
             {person.followUp.state === 'waiting'
-              ? `Follow up on ${formatDateTime(person.followUp.at, format)} if they haven't replied.`
+              ? `Follow up on ${formatDateTime(person.followUp.at, format)} if ${person.status === 'replied' ? 'nothing happens by then' : "they haven't replied"}.`
               : person.followUp.state === 'due'
-                ? 'No reply since you asked. Follow up on LinkedIn in your own words, or ask Nod for a draft in chat.'
+                ? `${person.status === 'replied' ? 'Nothing since they replied.' : 'No reply since you asked.'} Follow up on LinkedIn in your own words, or ask Nod for a draft in chat.`
                 : `Follow-up ${person.followUp.state === 'done' ? 'done' : 'dismissed'} on ${formatDateTime(person.followUp.at, format)}.`}
           </span>
           {(person.followUp.state === 'due' || person.followUp.state === 'waiting') && (
@@ -1066,7 +1068,7 @@ function noLuckText(
   format: ReturnType<typeof useDateFormat>,
 ) {
   const since = company.noLuck.since ? formatDateTime(company.noLuck.since, format) : '';
-  const rule = `you invited ${plural(limits.waves.max, 'person', 'people')} there and none of them helped: nobody accepted within ${plural(limits.noAcceptDays, 'day')}, or replied within ${plural(limits.noReplyDays, 'day')} of being asked`;
+  const rule = `everyone you invited there had their chance and nobody helped: no accept within ${plural(limits.noAcceptDays, 'day')}, or no reply within ${plural(limits.noReplyDays, 'day')} of being asked`;
   const applies = company.applyChat
     ? ''
     : automaticText(
@@ -1080,7 +1082,7 @@ function noLuckText(
     return "You're keeping this company open, so Nod doesn't count it as no luck or apply there.";
   if (company.noLuck.value)
     return `Nod counts it as no luck${since ? ` since ${since}` : ''}: ${rule}. ${applies}`;
-  return `Nod counts a company as no luck when ${rule}, unless someone referred you. ${applies}`;
+  return `Nod counts a company as no luck when ${rule}, unless someone referred you. While you invited fewer than ${limits.waves.max}, it waits ${plural(limits.noAcceptDays, 'more day')} for you to invite others. ${applies}`;
 }
 
 const progressLabels = { working: 'working', needs_you: 'needs you', done: 'done' } as const;

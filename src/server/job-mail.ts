@@ -147,6 +147,7 @@ const firstLookBack = 2 * day;
 const lookBack = 14 * day;
 const overlap = 60 * 60_000;
 const quietFailures = 3 * 60 * 60_000;
+const remindEvery = 15 * 60_000;
 const mostListed = 500;
 const mostEmails = 200;
 const mostLabels = 20;
@@ -380,20 +381,29 @@ export function careersDomain(raw: string, key: string) {
     : null;
 }
 
+const followSince = `CASE p.status WHEN 'asked' THEN p.asked_at WHEN 'replied' THEN p.replied_at END`;
+const followDue = (days: string) => `${followSince}<=now()-make_interval(days=>${days})
+  AND (p.follow_up IS NULL OR p.follow_up_at<${followSince})
+  AND NOT EXISTS (SELECT 1 FROM job_people r WHERE r.owner_id=p.owner_id AND r.company_id=p.company_id
+    AND r.status='referred')`;
+
 export function followUpOf(
   row: {
     status: JobPersonStatus;
     asked_at: Date | null;
+    replied_at: Date | null;
     follow_up?: 'done' | 'dismissed' | null;
     follow_up_at?: Date | null;
   },
   days: number,
   now = Date.now(),
 ): JobFollowUp | null {
-  if (row.status !== 'asked' || !row.asked_at) return null;
-  if (row.follow_up && row.follow_up_at)
+  const since =
+    row.status === 'asked' ? row.asked_at : row.status === 'replied' ? row.replied_at : null;
+  if (!since) return null;
+  if (row.follow_up && row.follow_up_at && row.follow_up_at >= since)
     return { state: row.follow_up, at: row.follow_up_at.toISOString() };
-  const due = row.asked_at.getTime() + days * day;
+  const due = since.getTime() + days * day;
   return { state: due <= now ? 'due' : 'waiting', at: new Date(due).toISOString() };
 }
 
@@ -406,7 +416,7 @@ export async function companyReplies(client: Query, ownerId: string, ids: string
   }>(
     `SELECT c.id,c.outcome,c.outcome_at,
        (SELECT count(*)::int FROM job_people p WHERE p.owner_id=c.owner_id AND p.company_id=c.id
-          AND p.status='asked' AND p.follow_up IS NULL AND p.asked_at<=now()-make_interval(days=>$3)) AS follow_ups
+          AND ${followDue('$3')}) AS follow_ups
      FROM job_companies c WHERE c.owner_id=$1 AND c.id=ANY($2::uuid[])`,
     [ownerId, ids, days],
   );
@@ -636,7 +646,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export function createJobMail(options: {
   pool: Pool;
   ownerId: string;
-  companies: Pick<JobCompaniesHelper, 'setStatus'>;
+  companies: Pick<JobCompaniesHelper, 'setStatus' | 'askedAbout'>;
   followUpDays: (client: Query) => Promise<number>;
   ownProfiles: (client: Query) => Promise<string[]>;
   timeZone: () => Promise<string>;
@@ -830,7 +840,9 @@ export function createJobMail(options: {
          EXISTS (SELECT 1 FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status='applied')
          OR EXISTS (SELECT 1 FROM job_people p WHERE p.owner_id=c.owner_id AND p.company_id=c.id
            AND p.status IN ('asked','replied','referred')))
-       ORDER BY c.created_at,c.id`,
+       ORDER BY GREATEST(
+         (SELECT max(j.applied_at) FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id),
+         (SELECT max(p.asked_at) FROM job_people p WHERE p.owner_id=c.owner_id AND p.company_id=c.id)) DESC NULLS LAST,c.id`,
       [ownerId],
     );
     return rows.map((row) => {
@@ -1063,6 +1075,65 @@ export function createJobMail(options: {
       query: `{${from.map((entry) => `from:${entry}`).join(' ')}} after:${Math.floor(after / 1000)}`,
       after: new Date(after).toISOString(),
     };
+  }
+
+  async function fresh(client: Query) {
+    const { rows } = await client.query<{ fresh: boolean }>(
+      `SELECT p.mail_account IS NULL OR s.id IS NULL OR NOT s.enabled OR (p.mail_failure IS NULL
+           AND s.next_run_at>now() AND NOT EXISTS (SELECT 1 FROM schedule_runs r JOIN turns u ON u.id=r.turn_id
+             WHERE r.owner_id=s.owner_id AND r.schedule_id=s.id AND u.status IN ('queued','running','waiting'))) AS fresh
+       FROM job_profile p LEFT JOIN schedules s ON s.owner_id=p.owner_id AND s.id=p.mail_schedule_id
+       WHERE p.owner_id=$1`,
+      [ownerId],
+    );
+    return rows[0]?.fresh ?? true;
+  }
+
+  async function remind(client: Query, at: Date) {
+    const hour = new Intl.DateTimeFormat('en-GB', {
+      timeZone: await options.timeZone(),
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(at);
+    if (Number(hour) < 9 || Number(hour) > 20 || !(await fresh(client))) return;
+    const recent = await client.query(
+      `SELECT 1 FROM job_events WHERE owner_id=$1 AND kind='follow_up_ping'
+         AND created_at>now()-interval '20 hours' LIMIT 1`,
+      [ownerId],
+    );
+    if (recent.rowCount) return;
+    const { rows } = await client.query<
+      Pick<Person, 'id' | 'name' | 'profile_key' | 'member_urn' | 'status' | 'company'> & {
+        since: Date;
+      }
+    >(
+      `SELECT p.id,p.name,p.profile_key,p.member_urn,p.status,c.name AS company,${followSince} AS since
+       FROM job_people p JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
+       WHERE p.owner_id=$1 AND ${followDue('$2')}
+         AND NOT EXISTS (SELECT 1 FROM job_events e WHERE e.owner_id=p.owner_id AND e.source='follow-up'
+           AND e.source_ref=p.id::text||':'||floor(extract(epoch FROM ${followSince}))::bigint)
+       ORDER BY since,p.id LIMIT 20`,
+      [ownerId, await options.followUpDays(client)],
+    );
+    for (const row of rows)
+      await client.query(
+        `INSERT INTO job_events(id,owner_id,kind,source,source_ref,person_id)
+         VALUES($1,$2,'follow_up_ping','follow-up',$3,$4) ON CONFLICT (owner_id,source,source_ref) DO NOTHING`,
+        [randomUUID(), ownerId, `${row.id}:${Math.floor(row.since.getTime() / 1000)}`, row.id],
+      );
+    if (rows.length)
+      await ping(
+        client,
+        [
+          'Time to follow up on LinkedIn:',
+          ...rows.map(
+            (row) =>
+              `- ${plain(row.name) || row.profile_key} (${plain(row.company)}): ${row.status === 'asked' ? 'no reply since you asked' : 'nothing since they replied'}.${row.member_urn ? ` Message: ${linkedInMessageUrl(row.member_urn)}` : ''}`,
+          ),
+          '',
+          'Write it in your own words, or ask Nod for a draft, then select Followed up on the Jobs page.',
+        ].join('\n'),
+      );
   }
 
   async function matchMail(turn?: TurnRef, signal?: AbortSignal) {
@@ -1302,6 +1373,30 @@ export function createJobMail(options: {
           });
           return 'done';
         }
+        if (found.person.status !== 'asked') {
+          await claim(client, mail, 'mail_person_first', found.by, { person: found.person.id });
+          if (found.person.status === 'invited') {
+            await options.companies.setStatus(client, found.person.id, 'accepted', mail.date);
+            accepted.push({
+              personId: found.person.id,
+              name: found.person.name,
+              company: found.person.company,
+              by: found.by,
+            });
+          } else
+            await ping(
+              client,
+              [
+                `${plain(found.person.name) || found.person.profile_key} wrote to you on LinkedIn (${plain(found.person.company)}) before you asked them.`,
+                ...(found.person.member_urn
+                  ? [`Message: ${linkedInMessageUrl(found.person.member_urn)}`]
+                  : []),
+                '',
+                'Your message for them is on the Jobs page: send it as your answer. If you already sent it, set them to Replied there.',
+              ].join('\n'),
+            );
+          return 'done';
+        }
         await claim(client, mail, 'mail_person_reply', found.by, { person: found.person.id });
         await options.companies.setStatus(client, found.person.id, 'replied', mail.date);
         personReplies.push({
@@ -1317,6 +1412,7 @@ export function createJobMail(options: {
               ? [`Message: ${linkedInMessageUrl(found.person.member_urn)}`]
               : []),
             '',
+            ...(await options.companies.askedAbout(client, found.person.id)),
             'Nod marked them replied on the Jobs page. Read and answer it on LinkedIn yourself.',
           ].join('\n'),
         );
@@ -1637,15 +1733,16 @@ export function createJobMail(options: {
 
   async function markFollowUp(client: Query, personId: string, state: 'done' | 'dismissed') {
     const row = (
-      await client.query<{ status: JobPersonStatus; follow_up: string | null }>(
-        'SELECT status,follow_up FROM job_people WHERE owner_id=$1 AND id=$2 FOR UPDATE',
+      await client.query<Parameters<typeof followUpOf>[0]>(
+        'SELECT status,asked_at,replied_at,follow_up,follow_up_at FROM job_people WHERE owner_id=$1 AND id=$2 FOR UPDATE',
         [ownerId, parse(z.uuid(), personId, 'The person id')],
       )
     ).rows[0];
     if (!row) throw failure('Person not found.', 404);
-    if (row.status !== 'asked')
-      throw failure("Only someone the owner asked, who hasn't replied yet, has a follow-up.", 409);
-    if (row.follow_up) return;
+    const current = followUpOf(row, 0);
+    if (!current)
+      throw failure('Only someone the owner asked, or who replied, has a follow-up.', 409);
+    if (current.state === 'done' || current.state === 'dismissed') return;
     await client.query(
       `UPDATE job_people SET follow_up=$3,follow_up_at=now(),revision=revision+1,updated_at=now()
        WHERE owner_id=$1 AND id=$2`,
@@ -1744,9 +1841,8 @@ export function createJobMail(options: {
       }>(
         `SELECT p.id,p.name,p.profile_key,c.name AS company,p.asked_at FROM job_people p
          JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
-         WHERE p.owner_id=$1 AND p.status='asked' AND p.follow_up IS NULL
-           AND p.asked_at<=now()-make_interval(days=>$2)
-         ORDER BY p.asked_at,p.id LIMIT 100`,
+         WHERE p.owner_id=$1 AND ${followDue('$2')}
+         ORDER BY ${followSince},p.id LIMIT 100`,
         [ownerId, days],
       )
     ).rows;
@@ -1942,11 +2038,26 @@ export function createJobMail(options: {
     });
   }
 
+  const reminders = (at = new Date()) => options.owned((client) => remind(client, at));
+
+  function watch(signal?: AbortSignal) {
+    if (!options.notify || signal?.aborted) return;
+    const timer = setInterval(
+      () => void reminders().catch((error) => logFailure('job_follow_up_reminder_failed', error)),
+      remindEvery,
+    );
+    timer.unref?.();
+    signal?.addEventListener('abort', () => clearInterval(timer), { once: true });
+  }
+
   return {
     handles,
     execute,
     registerRoutes,
     view,
+    fresh,
+    reminders,
+    watch,
     report: (since: Date) => report(pool, since),
   };
 }

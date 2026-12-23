@@ -267,6 +267,24 @@ test('referral templates fill without a model and greet by the local time', asyn
   assert.equal(templateFor([], 'en', 'en'), null);
 });
 
+test('a first name skips titles and keeps a name of two parts whole', async () => {
+  const { firstName } = await import('../src/server/job-drafts.ts');
+  for (const [name, first] of [
+    ['Robin Example', 'Robin'],
+    ['Dr. Robin Example', 'Robin'],
+    ['Eng.Robin Example', 'Robin'],
+    ['م/أحمد مثال', 'أحمد'],
+    ['Abd El Rahman Example', 'Abd El Rahman'],
+    ['Abdel Rahman Example', 'Abdel Rahman'],
+    ['عبد الرحمن مثال', 'عبد الرحمن'],
+    ['ROBIN EXAMPLE', 'Robin'],
+    ['Robin E.', 'Robin'],
+    ['Dr.', 'Dr.'],
+    ['', ''],
+  ] as const)
+    assert.equal(firstName(name), first, name);
+});
+
 test('a tailored message keeps the owner’s fields, links and length', async () => {
   const { checkTailoring } = await import('../src/server/job-drafts.ts');
   const base = '{greeting} Robin, I am Sam Example. Portfolio: https://example.com/sam. Thank you.';
@@ -326,8 +344,8 @@ test('a tailored message keeps the owner’s fields, links and length', async ()
     false,
   );
   for (const [text, problem] of [
-    ['{greeting} Robin, the Cloud Engineer role (Data track) at Example Co?', /says Data Analyst/],
-    ['{greeting} Robin, the Data Analyst role (Data track) at Other Co?', /says Example Co/],
+    ['{greeting} Robin, the Cloud Engineer role (Data track) at Example Co?', /no longer names/],
+    ['{greeting} Robin, the Data Analyst role (Data track) at Other Co?', /no longer names/],
   ] as const)
     assert.match((tailored(text) as { problem?: string }).problem ?? '', problem);
 });
@@ -372,6 +390,23 @@ test('waves pace the invites at a company and decide no luck', async () => {
   const full = waves(fresh(1), { today: 16, week: 30 });
   assert.deepEqual([full.more, full.left, full.over], [0, 4, 'day']);
   assert.equal(waves(fresh(1), { today: 2, week: 81 }).over, 'week');
+
+  const later = (days: number) => new Date(now + days * day).toISOString();
+  assert.equal(waves(over(5)).until, later(6));
+  assert.equal(waves(over(3)).until, later(6));
+  assert.equal(waves(fresh(3)).until, null);
+  const stopped = Array.from({ length: 3 }, () => person('invited', 15 * day));
+  assert.equal(automaticNoLuck(stopped, settings, now)?.toISOString(), at(day));
+  assert.equal(automaticNoLuck([...stopped, person('invited', 9 * day)], settings, now), null);
+  assert.equal(automaticNoLuck([], settings, now), null);
+  const replied = (ms: number, followed?: number) => ({
+    ...person('replied', 20 * day),
+    replied_at: at(ms),
+    follow_up_at: followed === undefined ? null : at(followed),
+  });
+  assert.equal(waves([...over(4), replied(4 * day)]).until, later(1));
+  assert.deepEqual(pick(waves([...over(4), replied(6 * day)])), ['next', 2, 5]);
+  assert.deepEqual(pick(waves([...over(4), replied(6 * day, 2 * day)])), ['waiting', 1, 0]);
 
   assert.equal(automaticNoLuck(over(9), settings, now), null);
   assert.equal(automaticNoLuck([...over(9), person('invited', 6 * day)], settings, now), null);
@@ -2765,8 +2800,9 @@ test(
           const sentPings = await pings(f);
           assert.equal(sentPings.length, 1);
           const [ping] = sentPings;
-          assert.equal(ping!.literal, kept.draft);
-          assert.ok(ping!.text.includes(['```', kept.draft, '```'].join('\n')));
+          const anytime = kept.draftInfo.raw.replace('{greeting}', 'Hello');
+          assert.equal(ping!.literal, anytime);
+          assert.ok(ping!.text.includes(['```', anytime, '```'].join('\n')));
           assert.doesNotMatch(ping!.fallback, /Many thanks/);
           assert.match(ping!.fallback, /copy it from there/);
           assert.match(
@@ -3033,6 +3069,10 @@ test(
 
         const view = await at(sigma);
         assert.deepEqual(
+          [view.opening.name, view.opening.closed, view.opening.score],
+          ['Read In Full Analyst', false, 3.6],
+        );
+        assert.deepEqual(
           view.openings.map((entry: { name: string; quick: boolean }) => [entry.name, entry.quick]),
           [
             ['Read In Full Analyst', false],
@@ -3079,7 +3119,7 @@ test(
             changes: 'Another job.',
             revision: (await personOf(h, sigma, ann.id)).draftRevision,
           }),
-          /no longer says Read In Full Analyst.*draft_prepare/,
+          /no longer names the company and the job or programme.*draft_prepare/,
         );
 
         tailorReply = (input) => ({
@@ -3105,7 +3145,7 @@ test(
         ]);
         assert.match(
           (await personOf(h, sigma, cat.id)).draftInfo.reason,
-          /no longer says Quick Look Engineer/,
+          /no longer names the job or the company/,
         );
         tailorReply = (input) => ({
           language: input.drafts[0].language,
@@ -3113,6 +3153,17 @@ test(
           changes: '',
         });
 
+        const linked = await job(
+          sigma,
+          'Node.js Developer https://evil.example/x (hr@evil.example, @evil_hr, +20 100 000 0000)',
+          { score: 4.5, full: true },
+        );
+        assert.equal(
+          (await change(cat, { opening: { postingId: linked } })).json().opening.name,
+          'Node.js Developer',
+        );
+        await db.pool.query('DELETE FROM job_postings WHERE id=$1', [linked]);
+        await change(cat, { opening: { postingId: looked } });
         await db.pool.query("UPDATE job_postings SET status='skipped' WHERE id=$1", [looked]);
         const closed = await personOf(h, sigma, cat.id);
         assert.deepEqual([closed.opening.closed, closed.draftInfo.otherPosition], [true, false]);
@@ -3142,6 +3193,42 @@ test(
         await change(ann, { opening: { position: 'Another Role' } });
         assert.equal((await see(sigma, ann.id))[2], sent);
 
+        let failures = 1;
+        tailorReply = (input) => {
+          if (failures-- > 0) throw new Error('Synthetic model timeout.');
+          return { language: 'en', text: input.drafts[0].text, changes: '' };
+        };
+        const eli = await invite(h, 'eli-example', 'Sigma Example', { status: 'accepted' });
+        await h.jobs.drafts.idle();
+        assert.equal((await personOf(h, sigma, eli.id)).draftInfo.state, 'tailored');
+        assert.match(
+          (await pings(h)).at(-1)!.text,
+          /\nYou already asked Synthetic ann-example there: wait for their answer/,
+        );
+        await change(ann, { status: 'referred' });
+        await invite(h, 'fay-example', 'Sigma Example', { status: 'accepted' });
+        await h.jobs.drafts.idle();
+        assert.match(
+          (await pings(h)).at(-1)!.text,
+          /\nSynthetic ann-example already referred you there/,
+        );
+        const templates = (await request(h, 'GET', '/api/jobs/templates')).json();
+        const count = curated.length;
+        await put('/api/jobs/templates', {
+          revision: templates.revision,
+          templates: templates.templates.map(
+            ({ language, body, greetings }: Record<string, unknown>) => ({
+              language,
+              body: `${String(body)} Thanks!`,
+              greetings,
+            }),
+          ),
+        });
+        assert.match(String((await see(sigma, eli.id))[2]), /Thanks!$/);
+        assert.equal((await see(sigma, ann.id))[2], sent);
+        assert.equal((await see(sigma, cat.id))[2], text('cat', 'Work Experience') + ' Thanks!');
+        assert.equal(curated.length, count + 3);
+
         const tau = await invite(h, 'tess-example', 'Tau Example');
         assert.deepEqual(await see(tau.companyId, tau.id), ['Work Programme, Data', 'guess', '']);
         const toolMove = async (company: string) =>
@@ -3153,7 +3240,7 @@ test(
         assert.deepEqual(await see(tau.companyId, cat.id), [
           'Work Programme, Data',
           'guess',
-          text('cat', 'Work Programme', 'Tau Example'),
+          `${text('cat', 'Work Programme', 'Tau Example')} Thanks!`,
         ]);
 
         await db.pool.query('UPDATE job_people SET opening=NULL WHERE owner_id=$1', [h.ownerId]);
@@ -4639,10 +4726,121 @@ test(
             /^Synthetic hal-example replied to you on LinkedIn \(Eta Mail Co\)\./,
           );
           assert.match(sent[0]!.text, /recipient=ACoAASyntheticMemberHHHH01/);
+          assert.match(sent[0]!.text, /\nYou asked about Synthetic Programme, Data\.\n/);
           await match(m);
           assert.equal((await pings(m)).length, before + 1);
+
+          const lia = await addPerson(m, 'lia-example', 'Eta Mail Co', { status: 'accepted' });
+          const moe = await addPerson(m, 'moe-example', 'Eta Mail Co');
+          await m.jobs.drafts.idle();
+          const quiet = (await pings(m)).length;
+          deliver(
+            'gmail-connection-one',
+            message('msg-lia', messages, 'Synthetic lia-example sent you a new message', {
+              html: profileLink('lia-example'),
+            }),
+            message('msg-moe', messages, 'Synthetic moe-example sent you a new message', {
+              html: profileLink('moe-example'),
+            }),
+          );
+          const first = await match(m);
+          await m.jobs.drafts.idle();
+          assert.deepEqual(first.personReplies, []);
+          assert.deepEqual(
+            [await statusOf(m, lia.id), await statusOf(m, moe.id)],
+            ['accepted', 'accepted'],
+          );
+          const told = (await pings(m)).slice(quiet).map((ping) => ping.text);
+          assert.equal(told.length, 2);
+          assert.ok(
+            told.some((text) => /^Synthetic lia-example wrote to you .* before/.test(text)),
+          );
+          assert.ok(told.some((text) => /^Synthetic moe-example accepted your invite/.test(text)));
         },
       );
+
+      const mailSchedule = async (side: Side, next: string) => {
+        const id = randomUUID();
+        await db.pool.query(
+          `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,next_run_at)
+           VALUES($1,$2,'Job mail','synthetic','*/30 8-22 * * *','UTC',now()+$3::interval)`,
+          [id, side.ownerId, next],
+        );
+        await db.pool.query(
+          `INSERT INTO job_profile(owner_id,mail_account,mail_schedule_id) VALUES($1,'synthetic',$2)
+           ON CONFLICT (owner_id) DO UPDATE SET mail_account='synthetic',mail_schedule_id=$2`,
+          [side.ownerId, id],
+        );
+        return (interval: string) =>
+          db.pool.query('UPDATE schedules SET next_run_at=now()+$2::interval WHERE id=$1', [
+            id,
+            interval,
+          ]);
+      };
+
+      await t.test('a quiet contact is worth one reminder, also after a reply', async () => {
+        const rem = owner('synthetic-owner-reminders', false, {
+          notify: notify('synthetic-owner-reminders'),
+          timeZone: async () => 'Africa/Cairo',
+        });
+        await rem.app.ready();
+        const check = async (hour = '10') => {
+          await rem.jobs.reminders(new Date(`2026-01-05T${hour}:00:00Z`));
+          return (await pings(rem)).map((ping) => ping.text);
+        };
+        const uma = await addPerson(rem, 'uma-example', 'Quiet Example', {
+          status: 'asked',
+          at: ago(4 * day),
+          memberUrn: 'ACoAASyntheticMemberUUUU01',
+        });
+        const vic = await addPerson(rem, 'vic-example', 'Still Example', {
+          status: 'replied',
+          at: ago(4 * day),
+        });
+        await addPerson(rem, 'wes-example', 'Quiet Example', { status: 'asked' });
+        await addPerson(rem, 'xia-example', 'Helped Example', {
+          status: 'asked',
+          at: ago(9 * day),
+        });
+        await addPerson(rem, 'yan-example', 'Helped Example', { status: 'referred' });
+        const due = await mailSchedule(rem, '-1 minute');
+        assert.deepEqual(await check(), []);
+        await due('30 minutes');
+        assert.deepEqual([await check('06'), await check('19')], [[], []]);
+        const [told, ...more] = await check();
+        assert.deepEqual(more, []);
+        assert.match(
+          told!,
+          /uma-example \(Quiet Example\): no reply since you asked\. Message: http/,
+        );
+        assert.match(told!, /vic-example \(Still Example\): nothing since they replied\./);
+        assert.doesNotMatch(told!, /wes|xia|yan/);
+        assert.equal((await check()).length, 1);
+        const follow = async (at: { id: string; companyId: string }) =>
+          (await personOf(rem, at.companyId, at.id)).followUp.state;
+        assert.equal(await follow(vic), 'due');
+        const mark = (id: string) =>
+          request(rem, 'PUT', `/api/jobs/people/${id}/follow-up`, { state: 'done' });
+        assert.equal((await mark(uma.id)).statusCode, 200);
+        assert.equal((await mark(vic.id)).statusCode, 200);
+        assert.deepEqual([await follow(uma), await follow(vic)], ['done', 'done']);
+        await addPerson(rem, 'uma-example', 'Quiet Example', { id: uma.id, status: 'replied' });
+        assert.equal(await follow(uma), 'waiting');
+        await db.pool.query(
+          "UPDATE job_people SET replied_at=now()-interval '4 days',follow_up_at=now()-interval '5 days' WHERE id=$1",
+          [uma.id],
+        );
+        assert.equal((await check()).length, 1);
+        await db.pool.query(
+          "UPDATE job_events SET created_at=now()-interval '1 day' WHERE owner_id=$1 AND kind='follow_up_ping'",
+          [rem.ownerId],
+        );
+        const again = await check();
+        assert.equal(again.length, 2);
+        assert.match(again[1]!, /uma-example .*nothing since they replied/);
+        assert.doesNotMatch(again[1]!, /vic-example/);
+        await rem.app.close();
+      });
 
       await t.test('a mailbox without job mail is an empty check, not a failed one', async () => {
         const e = owner('synthetic-owner-empty', false, {
@@ -6777,6 +6975,10 @@ test(
           quiet = new Date(Date.now() + 3_600_000);
           assert.deepEqual((await read()).reasons, [{ key: 'quiet', until: quiet.toISOString() }]);
           quiet = null;
+          const nextCheck = await mailSchedule(x, '-7 days');
+          assert.deepEqual((await read()).reasons, [{ key: 'mail' }]);
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          await nextCheck('30 minutes');
           assert.deepEqual(await read(), { applies: true, opensChats: true, reasons: [] });
           assert.deepEqual(await x.jobs.apply.detect(), [company.id]);
           assert.deepEqual((await read()).reasons, [{ key: 'limit_reached', daily: 1 }]);

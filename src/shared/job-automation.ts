@@ -1,7 +1,7 @@
 import type { JobProfileNeed } from './jobs';
 
 export type JobAutomationReason =
-  | { key: 'model' | 'paused' | 'limit_off' | 'cv' }
+  | { key: 'model' | 'paused' | 'limit_off' | 'mail' | 'cv' }
   | { key: 'limit_reached'; daily: number }
   | { key: 'profile'; missing: JobProfileNeed[] }
   | { key: 'quiet'; until: string | null }
