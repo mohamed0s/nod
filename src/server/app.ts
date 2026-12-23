@@ -1253,7 +1253,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       return { ok: true };
     });
   });
-  const ownerEvents = new Set<ServerEvent['type']>(['chrome', 'jobs', 'pages']);
+  const ownerEvents = new Set<ServerEvent['type']>(['chrome', 'jobs']);
   const clientEvent = (event: ServerEvent) =>
     event.type === 'refresh'
       ? { type: 'refresh' }

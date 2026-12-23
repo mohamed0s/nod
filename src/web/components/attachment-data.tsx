@@ -40,10 +40,12 @@ import {
   documentFrame,
   documentHtml,
   escapeForwarder,
+  linkCatcher,
   SandboxedFrame,
   sandboxedDocument,
 } from './attachment-frame';
 import { SlidesView } from './attachment-slides';
+import { pageLink } from '../../shared/pages';
 import { Tabs } from '../ui/tabs';
 
 type DataKind =
@@ -951,8 +953,18 @@ export default function AttachmentData({
     } else if (kind === 'html') onDetail('');
   }, [content, source, kind, mode, onDetail]);
   const frame = useMemo(
-    () => (kind === 'html' && text !== null ? sandboxedDocument(text, escapeForwarder) : null),
+    () =>
+      kind === 'html' && text !== null
+        ? sandboxedDocument(text, `${escapeForwarder}${linkCatcher}`)
+        : null,
     [kind, text],
+  );
+  const openLink = useCallback(
+    (href: string) => {
+      const url = text === null ? null : pageLink(href, text, window.location.origin);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    [text],
   );
   const sheetEditable =
     !thumbnail &&
@@ -1084,6 +1096,7 @@ export default function AttachmentData({
         title={item.name}
         scripts={!thumbnail}
         onLeave={() => setLeft(true)}
+        {...(thumbnail ? {} : { onLink: openLink })}
       />
     );
   return <PreviewUnavailable item={item} />;

@@ -41,7 +41,6 @@ const NewTaskChat = lazy(() =>
   import('./pages/task-chat').then((m) => ({ default: m.NewTaskChat })),
 );
 const Jobs = lazy(() => import('./pages/jobs').then((m) => ({ default: m.Jobs })));
-const Pages = lazy(() => import('./pages/pages').then((m) => ({ default: m.Pages })));
 const Apps = lazy(() => import('./pages/apps').then((m) => ({ default: m.Apps })));
 const Channels = lazy(() => import('./pages/channels').then((m) => ({ default: m.Channels })));
 const Artifacts = lazy(() => import('./pages/artifacts').then((m) => ({ default: m.Artifacts })));
@@ -181,6 +180,9 @@ export default function WorkspaceView({
     return () => window.removeEventListener('nod:open-chat', open);
   }, []);
   const main = useMainMessages(state);
+  useEffect(() => {
+    if (path === '/pages') replaceNavigation('/artifacts');
+  }, [path]);
   const mainState = useMemo(
     () =>
       state && {
@@ -493,7 +495,6 @@ export default function WorkspaceView({
                     />
                   )}
                   {path === '/jobs' && <Jobs />}
-                  {path === '/pages' && <Pages />}
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}
                 </Suspense>
