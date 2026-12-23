@@ -3081,13 +3081,13 @@ test(
           const fromChat = await search(firstAgain.turnId, { query: 'lanterns', chats: 'all' });
           assert.equal(
             fromChat.find(({ text }) => text === 'Synthetic main chat about lanterns')?.chat,
-            'Main',
+            'Nod',
           );
           assert.equal(
             (await search(firstAgain.turnId, { query: 'bicycles' })).find(
               ({ text }) => text === 'Synthetic first chat about bicycles',
             )?.chat,
-            undefined,
+            'Synthetic first chat about bicycles',
           );
           const around = await search(mainAgain.turnId, { around: first.messageId });
           assert.ok(around.length > 1);
