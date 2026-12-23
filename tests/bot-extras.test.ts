@@ -9,7 +9,7 @@ import pg from 'pg';
 import type { AgentSessionOptions } from '../src/ports/agent.ts';
 import { createIntegrationFixture } from '../scripts/e2e-fixtures.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
-import { addressed } from '../src/shared/bot-rooms.ts';
+import { addressed, roomLimits } from '../src/shared/bot-rooms.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<string>;
@@ -23,6 +23,8 @@ test('a room message reaches exactly the bots it names', () => {
     [owner, 'Ask (@ada two), then @BEN.', 'Ada Two', 'Ben'],
     [owner, 'Ben, go', 'Ben'],
     [owner, 'So @everyone?', 'Ada', 'Ada Two', 'Ben'],
+    [owner, '@Ada reply @all to Sam’s mail', 'Ada'],
+    [owner, 'Reply @all'],
     [owner, '@Adam, mail me@ben.test'],
     [owner, 'Benny and Ada'],
     [bot, 'Over to @Ben', 'Ben'],
@@ -163,7 +165,11 @@ test(
             }
             if ('reply' in input)
               return {
-                answer: /\bYes$/.test(String(input.reply)) ? 'yes' : 'other',
+                answer: /\bYes\b/.test(String(input.reply))
+                  ? 'yes'
+                  : input.reply === 'No'
+                    ? 'no'
+                    : 'other',
               };
             const check = input as Record<string, any>;
             checks.push(check);
@@ -1067,6 +1073,102 @@ test(
         assert.match(String(await answers('Ada')), /^It is on its way/);
       });
 
+      await t.test('a message for a bot that isn’t in the room reaches no one', async () => {
+        const reached = async (text: string) => Object.keys(await write(text, async () => {}));
+        await reached('@everyone hello');
+        assert.deepEqual(await reached('Please let @Penny pay the bill'), []);
+        assert.match((await said(room)).at(-1)!.text, /You can ask Ada, Ben and Nod, or @everyone/);
+        assert.deepEqual(await reached('Write to sam@example.test'), ['Ada', 'Ben', 'Nod']);
+      });
+
+      await t.test('a reply to one bot’s question can go to another', async () => {
+        const read = {
+          action: 'GMAIL_FETCH_EMAILS',
+          args: { connectionId: home },
+        };
+        const ask = async (_who: string, call: Call) =>
+          void (await call('ask_user', { question: 'Which colour?' }));
+        await write('@Ada pick a card', ask);
+        const { id } = (await said(room)).findLast(({ text }) => text.includes('Which colour?'))!;
+        const before = sent();
+        const other = await write(
+          '@Ben send the letter to Sam',
+          async (_who, call) => void (await call('apps', email(home))),
+          { covers: true, replyToMessageId: id },
+        );
+        assert.deepEqual(Object.keys(other), ['Ben']);
+        assert.equal(sent(), before + 1);
+        let heard = '';
+        const answer = await write(
+          'Blue',
+          async (_who, call) => {
+            await call('apps', read);
+            heard = words().join();
+          },
+          { replyToMessageId: id },
+        );
+        assert.deepEqual(Object.keys(answer), ['Ada']);
+        assert.match(heard, /Blue/);
+        assert.doesNotMatch(heard, /letter to Sam/);
+      });
+
+      await t.test('the rule for app activity gives no permission between bots', async () => {
+        const rule = (text: string) =>
+          pool.query(
+            `INSERT INTO preferences(owner_id,notification_rule) VALUES($1,$2)
+             ON CONFLICT(owner_id) DO UPDATE SET notification_rule=EXCLUDED.notification_rule`,
+            [ownerId, text],
+          );
+        await rule('Decline sales invitations for me');
+        const permissions: unknown[] = [];
+        acts.set(hop, async (call) => {
+          await call('apps', email(home));
+          permissions.push(checks.at(-1)!.standingInstruction, words());
+        });
+        await write('@Ada look at the invitation', async () => '@Ben decline Kim’s invitation');
+        assert.deepEqual(permissions, [undefined, []]);
+        await rule('');
+      });
+
+      await t.test('after a yes between bots, the owner’s next message counts', async () => {
+        const before = sent();
+        const mail = (subject: string) => ({
+          ...email(home),
+          args: { ...email(home).args, subject },
+        });
+        acts.set(hop, async (call) => void (await call('apps', mail('Fig'))));
+        await write('@Ada hand it over', async () => 'Over to @Ben');
+        const question = (await said(room)).findLast(({ approval }) => approval)!;
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let [resumed, joined] = [false, -1];
+        const continued = 'was executed once by the trusted worker';
+        acts.set(continued, async (_call, options) => {
+          resumed = true;
+          await held;
+          joined = (await options.nextMessages!({ ending: true })).length;
+        });
+        const answer = await request('POST', '/api/messages', {
+          text: 'Yes',
+          botId: room,
+          replyToMessageId: question.id,
+          approvalAnswer: { approvalId: question.approval!.id, approved: true },
+        });
+        assert.equal(answer.statusCode, 200, answer.body);
+        for (let attempt = 0; attempt < 200 && !resumed; attempt++) await delay(20);
+        assert.ok(resumed);
+        const next = `@Ben send the pear letter ${randomUUID()}`;
+        asked.add(next);
+        acts.set(next, async (call) => void (await call('apps', mail('Pear'))));
+        await say(room, next);
+        await delay(200);
+        release();
+        await quiet();
+        acts.delete(continued);
+        assert.equal(joined, 0);
+        assert.equal(sent(), before + 2);
+      });
+
       await t.test('members answer in the room as themselves, not in their own chat', async () => {
         await write('@Ben and @Ada, one word each', async (who) => `${who} says quince.`);
         const spoken = (await said(room)).filter(({ text }) => text.includes('quince'));
@@ -1079,6 +1181,14 @@ test(
         );
         for (const chat of [ada, ben])
           assert.ok((await said(chat)).every(({ text }) => !text.includes('quince')));
+
+        const seat = async (members: string[]) =>
+          assert.equal((await request('PATCH', `/api/rooms/${room}`, { members })).statusCode, 200);
+        await seat([ben, 'nod']);
+        const reply = { replyToMessageId: spoken[0]!.id };
+        assert.deepEqual(await write('Send it', async () => {}, reply), {});
+        await seat([ada, ben, 'nod']);
+        assert.deepEqual(Object.keys(await write('Send it', async () => {}, reply)), ['Ada']);
       });
 
       await t.test('a yes counts only for the bot that asked', async () => {
@@ -1088,12 +1198,11 @@ test(
         });
         const question = (await said(room)).findLast(({ approval }) => approval)!;
         assert.equal(question.speakerName, 'Ada');
-        for (const text of ['@Bne Yes', '@Ben Yes']) {
+        for (const text of ['@Bne Yes', 'Yes, @Bne', '@Ben Yes']) {
           await say(room, text);
           await quiet();
           assert.equal(sent(), before);
-          if (text === '@Bne Yes')
-            assert.match((await said(room)).at(-1)!.text, /No one here has that name/);
+          if (text !== '@Ben Yes') assert.match((await said(room)).at(-1)!.text, /No one got this/);
         }
         const answer = await request('POST', '/api/messages', {
           text: 'Yes',
@@ -1123,6 +1232,30 @@ test(
         for (const result of refused.slice(1)) assert.match(result, /can't start from a room/);
         assert.match(seen.get(turns.Ada!)!.owner, /fig is Ada/);
         for (const who of ['Ben', 'Nod']) assert.doesNotMatch(seen.get(turns[who]!)!.owner, /fig/);
+
+        const [saved, learned] = ['My boat is Plover.', 'My cabin is blue.'];
+        learn = (task) => (task === 'remember' ? adds([saved]) : {});
+        await write(
+          `@Ada ${saved}`,
+          async (_who, call) => void (await call('memory', { action: 'memory_learn', args: {} })),
+        );
+        await say(room, `@Ada ${learned}`);
+        await quiet();
+        const { rows } = await pool.query(
+          `UPDATE messages SET created_at=now()-interval '11 minutes' WHERE text=$1
+           RETURNING to_char((created_at-interval '1 second') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS before`,
+          [`@Ada ${learned}`],
+        );
+        await application.memory.edit((tree) => {
+          tree.reflected = `${rows[0].before}/00000000-0000-0000-0000-000000000000`;
+        });
+        await hourly(async () => adds([learned]));
+        const savedBy = async (text: string) => {
+          const found = (await notes()).find((one) => one.text === text);
+          return found && (found.bot ?? 'everyone');
+        };
+        assert.equal(await savedBy(saved), ada);
+        assert.equal(await savedBy(learned), 'everyone');
         await limit(ada, { memory: 'shared', apps: null });
       });
 
@@ -1139,11 +1272,11 @@ test(
         await pool.query(
           `INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,started_at,finished_at)
            SELECT gen_random_uuid(),u.owner_id,u.thread_id,u.session_id,'user','synthetic','succeeded',now(),now()
-           FROM (SELECT * FROM turns WHERE bot_room_id=$1 LIMIT 1) u,generate_series(1,30)`,
-          [room],
+           FROM (SELECT * FROM turns WHERE bot_room_id=$1 LIMIT 1) u,generate_series(1,$2)`,
+          [room, roomLimits.turnsPerHour],
         );
         assert.deepEqual(await write('@Ada again', async () => 'No.'), {});
-        assert.match((await said(room)).at(-1)!.text, /30 turns in the past hour/);
+        assert.match((await said(room)).at(-1)!.text, /turns in the past hour/);
         await pool.query("DELETE FROM turns WHERE bot_room_id=$1 AND prompt='synthetic'", [room]);
       });
 
@@ -1164,6 +1297,18 @@ test(
         assert.deepEqual(started.map(nameOf), ['Ada']);
         const { rows } = await pool.query('SELECT status FROM turns WHERE id=$1', [started[0]]);
         assert.equal(rows[0].status, 'cancelled');
+
+        const nod = `@Nod wait here ${randomUUID()}`;
+        const waiting = new Promise<void>((resolve) => (release = resolve));
+        acts.set(nod, async (_call, { turnId }) => {
+          started.push(turnId);
+          await waiting;
+        });
+        await request('POST', '/api/messages', { text: nod, botId: room });
+        for (let attempt = 0; attempt < 200 && started.length < 2; attempt++) await delay(20);
+        assert.equal((await request('POST', '/api/thread/stop', {})).statusCode, 200);
+        release();
+        await settled(started[1]!);
 
         const stopAt = (sql: string) =>
           pool.query(`UPDATE bot_rooms SET stopped_at=${sql} WHERE id=$1`, [room]);

@@ -6,10 +6,10 @@ import type { RuntimeContext } from '../ports/agent.ts';
 import { botName, botNameLimit } from '../shared/bot-profile.ts';
 import {
   addressed,
+  namesSomeone,
   nodSeat,
   roomAvatar,
   roomLimits,
-  startsWithName,
   type RoomMember,
 } from '../shared/bot-rooms.ts';
 import type { Bot } from '../shared/bots.ts';
@@ -35,7 +35,8 @@ const changed = z.object({ name: z.string().optional(), members: members.optiona
 
 const notices = {
   empty: 'No one is in this room to answer. Add a bot in its settings.',
-  unknown: (names: string) => `No one here has that name. This room has ${names}.`,
+  absent: (names: string) =>
+    `No one got this message: it's for a bot that isn't in this room. You can ask ${names}, or @everyone.`,
   hops: `The bots asked each other ${roomLimits.hops} times in a row, so this room paused. Write here to continue.`,
   hourly: `The bots took ${roomLimits.turnsPerHour} turns in the past hour, the most a room allows. Write here later to continue.`,
 };
@@ -219,7 +220,8 @@ export function createBotRooms(options: {
     const seats = await roomSeats(client, ownerId, roomId);
     const named = addressed(said.text, seats, true);
     if (named.length || !seats.length) return named;
-    if (startsWithName(said.text)) return listed(seats.map(({ name }) => name));
+    const present = listed(seats.map(({ name }) => name));
+    if (namesSomeone(said.text)) return present;
     const answered = (
       await client.query<{ session_id: string; waiting: boolean }>(
         `SELECT u.session_id,${waitingTurnSql('u')} AS waiting FROM messages a
@@ -230,11 +232,9 @@ export function createBotRooms(options: {
         [ownerId, roomId, said.reply_to, said.at],
       )
     ).rows[0];
-    const one =
-      answered && (said.reply_to || answered.waiting)
-        ? seats.find(({ sessionId }) => sessionId === answered.session_id)
-        : undefined;
-    return one ? [one] : seats;
+    if (!answered || !(said.reply_to || answered.waiting)) return seats;
+    const author = seats.find(({ sessionId }) => sessionId === answered.session_id);
+    return author ? [author] : present;
   }
 
   async function dispatch(turnId: string, roomId: string) {
@@ -253,7 +253,7 @@ export function createBotRooms(options: {
           ).rows[0];
           const targets = said ? await addressees(client, roomId, said) : [];
           if (typeof targets === 'string')
-            await post(client, thread.id, roomId, notices.unknown(targets));
+            await post(client, thread.id, roomId, notices.absent(targets));
           else if (said && !targets.length) await post(client, thread.id, roomId, notices.empty);
           for (const { sessionId } of typeof targets === 'string' ? [] : targets) {
             await client.query(
@@ -396,7 +396,7 @@ export function createBotRooms(options: {
            FROM bot_room_queue q JOIN turns root ON root.id=q.root_id AND root.owner_id=q.owner_id AND root.thread_id=$2
            WHERE q.owner_id=$1 AND NOT EXISTS (SELECT 1 FROM turns b WHERE b.owner_id=q.owner_id AND b.bot_room_id=q.room_id
              AND b.status IN ('queued','running') AND (starts_with(b.source_id,'room:'||q.root_id||':')
-               OR (b.session_id=q.session_id AND (q.hop OR b.source='event'))))
+               OR (b.session_id=q.session_id AND (q.hop OR b.source IN ('event','resume')))))
            ORDER BY q.root_id,q.id`,
           [ownerId, threadId],
         );

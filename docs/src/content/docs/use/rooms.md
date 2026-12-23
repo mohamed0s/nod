@@ -29,23 +29,23 @@ Type `@` to pick a member from the list.
 | "@Scout find flights, @Penny check my budget"   | Scout and Penny                                 |
 | "Scout, any news?"                              | Scout, because the message starts with its name |
 | "@everyone what do you think?", or no name      | Every member                                    |
-| A reply to a bot's message, without a name      | That bot                                        |
+| A reply to a bot's message, without an `@name`  | That bot                                        |
 | A message right after a bot's question, no name | The bot that asked                              |
 
-If a message starts with a name that isn't in the room, such as a typo, no one gets it, and the room tells you who is there.
+If the only `@name` in a message isn't in the room, such as a typo, no one gets it. The same goes for a reply to a bot that has left. The room then tells you who you can ask.
 
 Members answer one after another, so each one can use the answers before its own. If a bot is still working on your last message, it reads the new one after its current step.
 
 Each answer is a turn of its own on that bot's model, so asking everyone in a room of five costs about as much as asking five bots.
 
-**Stop** ends everything the room is doing, also for the members that haven't answered yet. Stopping a bot in its own chat ends its work in rooms too.
+**Stop** ends everything the room is doing, also for the members that haven't answered yet. Stopping a bot in its own chat ends its work in rooms too. **Stop** in Nod's main chat leaves rooms alone.
 
 ## Bots can ask each other
 
 A member can write `@` and another member's name in its answer. That starts the other bot's turn in the room. Two limits keep this short:
 
 - The bots can ask each other 4 times in a row. Then the room pauses until you write.
-- A room allows 30 answers an hour.
+- A room allows 60 answers an hour, counting every bot.
 
 When a room reaches a limit, it says so in the chat.
 

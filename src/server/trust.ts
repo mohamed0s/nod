@@ -2,6 +2,7 @@ import { logFailure } from './failure-log.ts';
 import type { Pool } from 'pg';
 import type { DecisionModel, DecisionQuestion, ModelReview } from '../ports/decisions.ts';
 import { withTurnLock, type TurnRef } from './thread.ts';
+import { roomOf } from './bot-room-scope.ts';
 import { turnOrigin, type ApprovalRepeat } from './approvals.ts';
 import {
   evaluateTrustBasis,
@@ -135,6 +136,7 @@ export function createTrust(options: {
     const origin = await turnOrigin(turn.turnId);
     if (!origin) throw new Error('This turn is no longer running.');
     const instruction = origin.scheduleInstruction;
+    const room = origin.source === 'event' && (await roomOf(pool, ownerId, turn.turnId));
     const context = async () => {
       if (origin.source === 'schedule') validateScheduledInstructions(instruction);
       const preferences = (
@@ -179,13 +181,14 @@ export function createTrust(options: {
               timeZone: origin.timeZone,
             }
           : {}),
-        ...(standing ? { standingInstruction: standing } : {}),
+        ...(standing && !room ? { standingInstruction: standing } : {}),
         ...(rules ? { userRules: rules } : {}),
       };
       return {
         words,
         ...(task ? { task: { id: origin.taskId!, revision: task.revision } } : {}),
         evidence: said?.evidence,
+        standing,
         chatRevision,
       };
     };
@@ -194,9 +197,7 @@ export function createTrust(options: {
       ...(captured.chatRevision ? { chatRevision: captured.chatRevision } : {}),
       instructionRevision: {
         rules: captured.words.userRules ?? '',
-        ...(origin.source === 'event'
-          ? { standingInstruction: captured.words.standingInstruction ?? '' }
-          : {}),
+        ...(origin.source === 'event' ? { standingInstruction: captured.standing ?? '' } : {}),
         ...(captured.task ? { task: captured.task } : {}),
         ...(captured.chatRevision
           ? { chat: { threadId: turn.threadId, id: captured.chatRevision } }

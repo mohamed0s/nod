@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { addressed, startsWithName } from '../shared/bot-rooms.ts';
+import { addressed, namesSomeone } from '../shared/bot-rooms.ts';
 import { presentationSchema, presentationText } from '../shared/presentation.ts';
 import { openRoomSql } from './bot-room-sql.ts';
 import type { OwnerInput, OwnerInstructions } from './owner-instructions.ts';
@@ -64,8 +64,8 @@ export async function answersSeat(db: Database, ownerId: string, turnId: string,
   if (!room) return true;
   const named = addressed(text, await roomSeats(db, ownerId, room.id), true);
   return named.length
-    ? named.some(({ sessionId }) => sessionId === room.session_id)
-    : !startsWithName(text);
+    ? named.every(({ sessionId }) => sessionId === room.session_id)
+    : !namesSomeone(text);
 }
 
 export async function roomOwnerWords(
