@@ -6260,6 +6260,35 @@ test(
           await body('DELETE', `/api/jobs/companies/${met.companyId}`, undefined, q);
         });
 
+        await t.test('a chat moves someone back only to undo a mistake', async () => {
+          const invited = ago(4 * day);
+          const entry = person('chat-back', 'Chat Back Example', 'invited', invited);
+          const { id, companyId } = await logged(entry);
+          await logged({ id, status: 'accepted' });
+          await logged({ id, status: 'asked' });
+          const saved = async () => (await pageOf(companyId)).people[0];
+          const before = await saved();
+          assert.ok(before.draft && before.times.accepted && before.times.asked);
+          const { at: _at, ...sent } = entry as typeof entry & { at?: string };
+          for (const earlier of [sent, { id, status: 'accepted' }])
+            await assert.rejects(logged(earlier), /already asked.*undo: true/);
+          assert.deepEqual(await saved(), before);
+          await logged({ profileUrl: entry.profileUrl, headline: 'Analyst' });
+          assert.equal((await saved()).status, 'asked');
+          const back = (await logged({ id, status: 'invited', undo: true })) as unknown as {
+            status: string;
+            times: Record<string, string>;
+            draft: string;
+          };
+          assert.deepEqual([back.status, back.times, back.draft], ['invited', { invited }, '']);
+          await logged({ id, status: 'declined', at: ago(day) });
+          await logged({ id, status: 'replied' });
+          const replied = await saved();
+          assert.deepEqual(Object.keys(replied.times).sort(), ['invited', 'replied']);
+          assert.ok(Date.now() - Date.parse(replied.times.replied) < 60_000);
+          await body('DELETE', `/api/jobs/companies/${companyId}`, undefined, q);
+        });
+
         await t.test('a person can be added on the page, once', async () => {
           const before = (await body('GET', '/api/jobs/companies', undefined, q)).invites.today;
           const invited = await body(

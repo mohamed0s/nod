@@ -5,6 +5,8 @@ import { z } from 'zod';
 import {
   jobCompanyFilters,
   jobPersonStatuses,
+  jobStatusOrder,
+  laterStatuses,
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
@@ -146,14 +148,6 @@ const stage: Record<JobPersonStatus, number> = {
   referred: 4,
   declined: 3,
 };
-const statusOrder: JobPersonStatus[] = [
-  'invited',
-  'accepted',
-  'asked',
-  'replied',
-  'declined',
-  'referred',
-];
 const peopleOrder: Record<JobPersonStatus, number> = {
   accepted: 0,
   replied: 1,
@@ -490,6 +484,7 @@ const personEntry = z
     company: companyName.optional(),
     companyId: z.uuid().optional(),
     at: when.optional(),
+    undo: z.boolean().optional(),
     ...personFields,
   })
   .strict()
@@ -916,11 +911,8 @@ export function createJobCompanies(options: {
     );
     if (!stamp && !differs) return current;
     const column = timeColumn[status];
-    const place = statusOrder.indexOf(status);
-    const undone =
-      place < statusOrder.indexOf(current.status)
-        ? statusOrder.slice(place + 1).map((name) => timeColumn[name])
-        : [];
+    const later = laterStatuses(status);
+    const undone = later.includes(current.status) ? later.map((name) => timeColumn[name]) : [];
     const cleared = [
       ...undone,
       ...(undone.includes('asked_at') ? ['follow_up', 'follow_up_at'] : []),
@@ -929,7 +921,9 @@ export function createJobCompanies(options: {
       ? 'now()'
       : status === 'invited'
         ? column
-        : `${column},LEAST(${undone.join(',')}),now()`;
+        : stage[status] === stage[current.status]
+          ? `${column},now()`
+          : `${column},LEAST(${undone.join(',')}),now()`;
     return write(label, { profile: fields.profile_key, urn: fields.member_urn }, async () => {
       await client.query(
         `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,
@@ -1008,7 +1002,7 @@ export function createJobCompanies(options: {
         a.created_at.getTime() - b.created_at.getTime(),
     ) as [PersonRow, PersonRow];
     const status =
-      statusOrder.indexOf(drop.status) > statusOrder.indexOf(keep.status)
+      jobStatusOrder.indexOf(drop.status) > jobStatusOrder.indexOf(keep.status)
         ? drop.status
         : keep.status;
     await client.query(
@@ -1088,6 +1082,11 @@ export function createJobCompanies(options: {
         : found[0];
     const companyId = await companyFor(client, entry, label);
     if (current) {
+      if (entry.status && stage[entry.status] < stage[current.status] && !entry.undo)
+        throw failure(
+          `${label}: this person is already ${current.status}, which is further than ${entry.status}, so nothing was saved. Leave status out to change anything else about them. Only when the owner says ${current.status} was a mistake, send undo: true too; it clears the later dates, the follow-up and the prepared message.`,
+          409,
+        );
       const readable = !memberId.test(current.profile_key);
       return {
         created: false,

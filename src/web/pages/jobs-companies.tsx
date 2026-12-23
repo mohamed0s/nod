@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import {
   jobCompanyFilters,
   jobPersonStatuses,
+  laterStatuses,
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
@@ -784,6 +785,22 @@ function missingText(missing: string[]) {
   ].join(' ');
 }
 
+function clearedBy(person: JobPerson, status: JobPersonStatus) {
+  const later = laterStatuses(status);
+  if (!later.includes(person.status)) return [];
+  const dates = later.filter((name) => person.times[name]).map((name) => statusLabels[name]);
+  const draft = person.draftInfo;
+  const own = draft?.state === 'edited' && draft.editedBy !== 'nod';
+  const followedUp = person.followUp?.state === 'done' || person.followUp?.state === 'dismissed';
+  return [
+    ...(dates.length
+      ? [`the ${listed.format(dates)} ${dates.length === 1 ? 'date' : 'dates'}`]
+      : []),
+    ...(later.includes('asked') && followedUp ? ['the follow-up'] : []),
+    ...(status === 'invited' && person.draft && !own ? ['the prepared message'] : []),
+  ];
+}
+
 function PersonCard({
   person,
   languages,
@@ -809,8 +826,13 @@ function PersonCard({
       onChanged();
     }
   };
+  const [back, setBack] = useState<JobPersonStatus | null>(null);
   const move = (status: JobPersonStatus) =>
     send(`/api/jobs/people/${person.id}`, 'PATCH', { status, revision: person.revision });
+  const pick = (status: JobPersonStatus) => {
+    if (clearedBy(person, status).length) setBack(status);
+    else void move(status);
+  };
   const follow = (state: 'done' | 'dismissed') =>
     send(`/api/jobs/people/${person.id}/follow-up`, 'PUT', { state });
   return (
@@ -852,9 +874,9 @@ function PersonCard({
           <select
             id={statusId}
             className="input"
-            value={person.status}
+            value={back ?? person.status}
             disabled={busy}
-            onChange={(event) => void move(event.target.value as JobPersonStatus)}
+            onChange={(event) => pick(event.target.value as JobPersonStatus)}
           >
             {jobPersonStatuses.map((status) => (
               <option key={status} value={status}>
@@ -864,6 +886,27 @@ function PersonCard({
           </select>
         </label>
       </div>
+      {back && (
+        <div className="jobs-actions jobs-status-back" role="alert">
+          <span className="jobs-meta">
+            Going back to {statusLabels[back]} clears {listed.format(clearedBy(person, back))}.
+          </span>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => {
+              setBack(null);
+              void move(back);
+            }}
+          >
+            Go back to {statusLabels[back]}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setBack(null)}>
+            Keep {statusLabels[person.status]}
+          </Button>
+        </div>
+      )}
       {person.followUp && (
         <div className="jobs-follow-up">
           {person.followUp.state === 'due' && (
