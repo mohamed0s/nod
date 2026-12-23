@@ -764,11 +764,13 @@ test(
         const crane = 'The code bird is a crane.';
         const swapped = await swap(crane, stork);
         learn = (task) => (task === 'remember' ? swapped : {});
+        let saved = '';
         await say(
           scout,
           crane,
-          async (call) => void (await call('memory', { action: 'memory_learn', args: {} })),
+          async (call) => void (saved = await call('memory', { action: 'memory_learn', args: {} })),
         );
+        assert.match(saved, new RegExp(`about/${slug}`));
         assert.deepEqual(
           [(await learned(crane))?.slug, (await learned(crane))?.bot],
           [slug, scout],
