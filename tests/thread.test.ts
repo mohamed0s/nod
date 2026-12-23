@@ -3092,6 +3092,15 @@ test(
           const around = await search(mainAgain.turnId, { around: first.messageId });
           assert.ok(around.length > 1);
           assert.ok(around.every(({ chat }) => chat === 'Synthetic first chat about bicycles'));
+          const nearby = async (id: string) => [
+            ...new Set(
+              (await request('GET', `/api/messages/around/${id}`))
+                .json<Array<{ taskId?: string | null }>>()
+                .map(({ taskId }) => taskId ?? null),
+            ),
+          ];
+          assert.deepEqual(await nearby(main.messageId), [null]);
+          assert.deepEqual(await nearby(first.messageId), [bikes]);
           const recalled = async (chat?: string | null) =>
             (await personal.recall('bicycles lanterns', undefined, null, null, chat)).map(
               ({ text }) => text,

@@ -781,6 +781,8 @@ export function Chat({
   const aroundScope = chat ? `?botId=${chat.id}` : '';
   const ownTask = scope?.taskId;
   const historyScope: Record<string, string> = chat ? {} : { task: ownTask ?? 'main' };
+  const inThisChat = (message: Message) =>
+    Boolean(chat) || (message.taskId ?? undefined) === ownTask;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const [traceOpen, setTraceOpen] = useState(() => readUiPreference('nod.trace-open') === 'true');
@@ -1707,10 +1709,10 @@ export function Chat({
               return;
             focusLoading.current = false;
             const found = messages.find((message) => message.id === id);
-            if (!chat && found?.taskId && found.taskId !== ownTask) {
+            if (found && !inThisChat(found)) {
               setCanReturn(false);
               returnPosition.current = null;
-              openTaskChat(found.taskId, id);
+              if (found.taskId) openTaskChat(found.taskId, id);
               return;
             }
             anchorHistoryPage((current) => ({
@@ -1720,7 +1722,7 @@ export function Chat({
                 current.threadId === expectedThread && current.epoch === expectedEpoch
                   ? current.messages
                   : [],
-                messages,
+                messages.filter(inThisChat),
                 hiddenMessageIds.current,
               ),
               hasMore:
@@ -2449,7 +2451,7 @@ export function Chat({
                 current.threadId === threadId && current.epoch === historyEpoch
                   ? current.messages
                   : [],
-                messages,
+                messages.filter((message) => message.id === id || inThisChat(message)),
                 hiddenMessageIds.current,
               ),
               hasMore:
