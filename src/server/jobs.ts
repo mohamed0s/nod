@@ -42,6 +42,7 @@ import {
   aliasCompanies,
   createJobCompanies,
   jobCompanyTables,
+  linkedInPerson,
   linkPostings,
 } from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
@@ -487,6 +488,10 @@ export function createJobs(options: {
   const mail = createJobMail({
     pool,
     ownerId,
+    ownProfiles: async (client) =>
+      (await profileState(client)).profile.links.flatMap(
+        (entry) => linkedInPerson(entry.url)?.key ?? [],
+      ),
     companies: companies.helper,
     followUpDays,
     timeZone,

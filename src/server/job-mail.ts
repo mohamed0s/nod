@@ -619,6 +619,7 @@ export function createJobMail(options: {
   ownerId: string;
   companies: Pick<JobCompaniesHelper, 'setStatus'>;
   followUpDays: (client: Query) => Promise<number>;
+  ownProfiles: (client: Query) => Promise<string[]>;
   timeZone: () => Promise<string>;
   mailboxes?: () => Promise<Array<{ id: string; address: string }>>;
   mail?: JobMailAccess;
@@ -884,8 +885,14 @@ export function createJobMail(options: {
     mail: Mail,
     name: string,
     open: JobPersonStatus[],
+    accept: boolean,
   ): Promise<Match> {
     const { slugs, members } = profileKeys(mail.links);
+    const own = accept ? await options.ownProfiles(client) : [];
+    const [sender, ...more] = [...slugs].filter((slug) => !own.includes(slug));
+    const other = accept && sender && !more.length;
+    const could = (row: Person) =>
+      nameKey(row.name) === key && (!other || /^ACoAA/.test(row.profile_key));
     const key = nameKey(name);
     const linked =
       slugs.size || members.size
@@ -909,14 +916,10 @@ export function createJobMail(options: {
       return pick(row, slugs.has(row.profile_key) ? 'slug' : 'member id');
     }
     if (found.length > 1) return { kind: 'ambiguous', name, people: found };
-    const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(
-      (row) => nameKey(row.name) === key,
-    );
+    const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(could);
     if (named.length === 1) return pick(named[0]!, 'name');
     if (named.length > 1) return { kind: 'ambiguous', name, people: named };
-    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
-      (row) => nameKey(row.name) === key,
-    );
+    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(could);
     if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
     if (nameless.length) return { kind: 'ambiguous', name, people: nameless };
@@ -1165,6 +1168,7 @@ export function createJobMail(options: {
           mail,
           name,
           isAccept ? ['invited'] : ['invited', 'accepted', 'asked'],
+          isAccept,
         );
         const kind = isAccept ? 'accept' : 'reply';
         if (found.kind === 'ambiguous' || found.kind === 'unmatched') {

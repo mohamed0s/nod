@@ -6739,6 +6739,79 @@ test(
           await u.app.close();
         });
 
+        await t.test(
+          'an accept from someone else with the same name waits in the list',
+          async () => {
+            const inbox: Array<{ id: string; name: string; links: string[] }> = [];
+            const w = owner('synthetic-owner-w', false, {
+              mailboxes: async () => [{ id: 'gmail-w', address: 'sam@example.test' }],
+              mail: {
+                list: async () => ({ ids: inbox.map((entry) => entry.id), more: false }),
+                read: async (_connection, ids) =>
+                  inbox
+                    .filter((entry) => ids.includes(entry.id))
+                    .map((entry) => ({
+                      id: entry.id,
+                      receivedAt: Date.now() - 60_000,
+                      sender: 'invitations@linkedin.com',
+                      recipients: ['sam@example.test'],
+                      senderName: 'LinkedIn',
+                      subject: `${entry.name} accepted your invitation`,
+                      authenticatedDomain: 'linkedin.com',
+                      signedDomains: ['linkedin.com'],
+                      text: '',
+                      links: entry.links,
+                    })),
+              },
+            });
+            await w.app.ready();
+            await settle(w, { links: [{ label: 'LinkedIn', url: profile('sam-owner') }] });
+            await body('PUT', '/api/jobs/mail', { account: 'gmail-w', revision: 0 }, w);
+            const link = (slug: string) => `https://www.linkedin.com/comm/in/${slug}?trk=synthetic`;
+            const cases: Array<[string, string[], string]> = [
+              ['stranger', [link('someone-else')], 'invited'],
+              ['stranger-and-me', [link('someone-else'), link('sam-owner')], 'invited'],
+              ['only-me', [link('sam-owner')], 'accepted'],
+              ['nobody', [], 'accepted'],
+              ['member', [link('ACoAASyntheticMemberWWWW01')], 'accepted'],
+              ['several', [link('someone-else'), link('one-more')], 'accepted'],
+              ['them', [link('them-w')], 'accepted'],
+            ];
+            const saved = new Map<string, string>();
+            let companyId = '';
+            for (const [name, links] of cases) {
+              const added = await logged(person(`${name}-w`, 'Same Name Example', 'invited'), w);
+              saved.set(name, added.id);
+              companyId = added.companyId;
+              inbox.push({ id: name, name: `Synthetic ${name}-w`, links });
+            }
+            const keyed = await logged(
+              {
+                ...person('ACoAASyntheticMemberWWWW02', 'Same Name Example', 'invited'),
+                name: 'Keyed Example',
+              },
+              w,
+            );
+            inbox.push({ id: 'keyed', name: 'Keyed Example', links: [link('keyed-example')] });
+            await w.jobs.execute(await turn(w, 'user'), { action: 'match_mail' });
+            const people = (await pageOf(companyId, w)).people as Array<{
+              id: string;
+              status: string;
+            }>;
+            const statusOf = (id: string) => people.find((entry) => entry.id === id)!.status;
+            for (const [name, , status] of cases)
+              assert.equal(statusOf(saved.get(name)!), status, name);
+            assert.equal(statusOf(keyed.id), 'accepted');
+            assert.deepEqual(
+              (await body('GET', '/api/jobs/accepts', undefined, w)).accepts
+                .map((entry: { name: string }) => entry.name)
+                .sort(),
+              ['Synthetic stranger-and-me-w', 'Synthetic stranger-w'],
+            );
+            await w.app.close();
+          },
+        );
+
         await t.test('accepts read before the list existed are read once more', async () => {
           const { jobTables } = await import('../src/server/jobs.ts');
           const old = Date.now() - 5 * day;
