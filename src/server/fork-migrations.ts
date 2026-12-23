@@ -19,6 +19,50 @@ export const pageTables = `
   );
 `;
 
+const roomTables = `
+  CREATE TABLE IF NOT EXISTS bot_rooms (
+    id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), stopped_at timestamptz, archived_at timestamptz
+  );
+  CREATE TABLE IF NOT EXISTS bot_room_members (
+    session_id uuid PRIMARY KEY, owner_id text NOT NULL,
+    room_id uuid NOT NULL REFERENCES bot_rooms(id) ON DELETE CASCADE,
+    bot_id uuid, position integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    removed_at timestamptz
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS bot_room_members_bot ON bot_room_members(room_id,COALESCE(bot_id,room_id));
+  CREATE TABLE IF NOT EXISTS bot_room_queue (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, owner_id text NOT NULL,
+    room_id uuid NOT NULL REFERENCES bot_rooms(id) ON DELETE CASCADE,
+    root_id uuid NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    session_id uuid NOT NULL REFERENCES bot_room_members(session_id) ON DELETE CASCADE,
+    hop boolean NOT NULL DEFAULT false, UNIQUE (root_id,session_id)
+  );
+  ALTER TABLE turns ADD COLUMN IF NOT EXISTS bot_room_id uuid;
+  CREATE INDEX IF NOT EXISTS turns_bot_room ON turns(bot_room_id,created_at) WHERE bot_room_id IS NOT NULL;
+  CREATE OR REPLACE FUNCTION turns_bot_room() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE room uuid; member uuid; BEGIN
+    SELECT s.room_id,s.bot_id INTO room,member FROM bot_room_members s
+      WHERE s.session_id=NEW.session_id AND s.owner_id=NEW.owner_id;
+    IF FOUND THEN NEW.bot_room_id := room; NEW.bot_id := member; END IF;
+    RETURN NEW;
+  END $$;
+  DROP TRIGGER IF EXISTS turns_session_bot_room ON turns;
+  CREATE TRIGGER turns_session_bot_room BEFORE INSERT ON turns FOR EACH ROW EXECUTE FUNCTION turns_bot_room();
+  CREATE OR REPLACE FUNCTION messages_bot_room() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE room uuid; member uuid; BEGIN
+    IF NEW.turn_id IS NULL THEN RETURN NEW; END IF;
+    SELECT u.bot_room_id,u.bot_id INTO room,member FROM turns u WHERE u.id=NEW.turn_id AND u.owner_id=NEW.owner_id;
+    IF room IS NOT NULL THEN
+      NEW.bot_id := room;
+      IF NEW.role='assistant' THEN NEW.speaker_bot_id := member; END IF;
+    END IF;
+    RETURN NEW;
+  END $$;
+  DROP TRIGGER IF EXISTS messages_bot_room ON messages;
+  CREATE TRIGGER messages_bot_room BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION messages_bot_room();
+`;
+
 type Client = Pick<PoolClient, 'query'>;
 
 interface AgentRow {
@@ -202,6 +246,7 @@ export async function extendBots(pool: Pool, ownerId: string) {
       ADD COLUMN IF NOT EXISTS skill_limit text[],
       ADD COLUMN IF NOT EXISTS memory_mode text NOT NULL DEFAULT 'shared'
         CHECK (memory_mode IN ('shared','private','separate'))`);
+    await client.query(roomTables);
     if (!known.rowCount && (await present(client, 'agents'))) await carryLimits(client, ownerId);
   }, pool);
 }

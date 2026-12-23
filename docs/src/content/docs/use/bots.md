@@ -35,9 +35,13 @@ For one combined answer, try “Have @Scout check flights and @Penny check my bu
 
 To stop one task, open it and select **Stop**. “Stop @Scout” stops all of Scout's current work, including work you started in Scout's chat. **Stop** in main chat stops Nod and its assignments. It leaves independent bot work and future schedules alone.
 
+## Ask several bots in one chat
+
+Make a [room](/use/rooms/) to have several bots, and Nod if you like, answer you in the same chat. In a room, bots can also ask each other for their part, within fixed limits.
+
 ## Send a draft manually
 
-Bots don't assign work to each other. When a bot or Nod writes something another bot should work on, such as a draft for your writing bot, it shows the text with a **Send to** button in that bot's avatar and color. Select it to send the text in that bot's chat as your message without leaving this chat; the button then becomes **Sent to**, which opens that chat when you want to check on it. If that bot is waiting for your answer in its own chat, Nod asks you to answer there first instead of sending over it. Read the text first: once sent, it counts as your words, like anything you type. If you keep talking here instead of sending it, the button hides. `/clear` works in Nod's chat only.
+Outside a room, bots don't assign work to each other. When a bot or Nod writes something another bot should work on, such as a draft for your writing bot, it shows the text with a **Send to** button in that bot's avatar and color. Select it to send the text in that bot's chat as your message without leaving this chat; the button then becomes **Sent to**, which opens that chat when you want to check on it. If that bot is waiting for your answer in its own chat, Nod asks you to answer there first instead of sending over it. Read the text first: once sent, it counts as your words, like anything you type. If you keep talking here instead of sending it, the button hides. `/clear` works in Nod's chat only.
 
 ## What each bot owns
 
@@ -80,7 +84,7 @@ You always see every note in **Settings > Memory**, where a private one says **O
 
 A private or separate bot's chat stays closed too. Nod and the other bots can't find its messages when they search past chats, and Nod doesn't use them for schedule ideas, a new bot's first ideas or updates about your open tasks. They see how many tasks and schedules the bot has and when a schedule runs, but not their titles, instructions or results. A separate bot can't look into the other chats either.
 
-Some things stay readable by Nod and every bot: the bot's files, its team note, what it posts in main chat, and work you gave it from main chat. If you ask Nod to change something of a private bot, that request and its record belong to Nod's chat. Nod can pause one of its schedules or change when it runs, but it can't rewrite the instruction, because it can't read what it would replace. Ask for that in the bot's own chat, or edit it in **Scheduled**. When Nod asks you about such a schedule, it can't say its title, so it names it by when it runs and when it was created, for example "(private) every day at 09:00, created 2 January 2026 at 14:05". Its details in the app show the same date. A [skill](/use/skills/) Nod learned from its work is shared as well, and Nod is told to leave personal details out of it. What another bot read or wrote before you made the setting stays where it is.
+Some things stay readable by Nod and every bot: the bot's files, its team note, what it posts in main chat or in a [room](/use/rooms/), and work you gave it from main chat. If you ask Nod to change something of a private bot, that request and its record belong to Nod's chat. Nod can pause one of its schedules or change when it runs, but it can't rewrite the instruction, because it can't read what it would replace. Ask for that in the bot's own chat, or edit it in **Scheduled**. When Nod asks you about such a schedule, it can't say its title, so it names it by when it runs and when it was created, for example "(private) every day at 09:00, created 2 January 2026 at 14:05". Its details in the app show the same date. A [skill](/use/skills/) Nod learned from its work is shared as well, and Nod is told to leave personal details out of it. What another bot read or wrote before you made the setting stays where it is.
 
 You can also ask in chat, for example "Keep Penny's memory private." Nod asks you first if your words don't cover the exact change.
 

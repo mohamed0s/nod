@@ -148,7 +148,7 @@ export function createBots(options: {
       `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,${botLimitColumns},t.status,q.text AS question,
          last.role AS last_role,last.text AS last_text,last.created_at AS last_at,latest.id AS latest_id,latest.created_at AS latest_at
        FROM bots b
-       LEFT JOIN LATERAL (SELECT u.id,u.status FROM turns u WHERE u.owner_id=b.owner_id AND u.bot_id=b.id
+       LEFT JOIN LATERAL (SELECT u.id,u.status FROM turns u WHERE u.owner_id=b.owner_id AND u.bot_id=b.id AND u.bot_room_id IS NULL
          ORDER BY CASE WHEN ${waitingTurnSql('u')} THEN 0 WHEN u.status='running' THEN 1 ELSE 2 END,
            u.created_at DESC,u.id DESC LIMIT 1) t ON true
        LEFT JOIN LATERAL (SELECT m.text FROM messages m WHERE t.status='waiting' AND m.owner_id=b.owner_id

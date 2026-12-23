@@ -3,6 +3,7 @@ import type { Activity } from '../shared/contracts.ts';
 import { events, type ServerEvent } from './events.ts';
 import { logFailure } from './failure-log.ts';
 import { ownerStarted } from './thread.ts';
+import { turnRoomSql } from './bot-room-sql.ts';
 import { toolTitle } from './action-presentation.ts';
 import type { KeepAwake } from '../ports/keep-awake.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
@@ -49,7 +50,7 @@ const query = (
   runs: boolean,
 ) => `SELECT DISTINCT ON (u.session_id) u.id,u.channel,u.status,COALESCE(u.started_at,u.created_at) AS since,
     ${ownerStarted()} AS owner_started,t.id AS task_id,t.title,o.site,o.detail,o.calling,o.tool,h.recent,
-    u.bot_id,
+    ${turnRoomSql('u')} AS bot_id,
     GREATEST(COALESCE(u.started_at,u.created_at),w.last) AS quiet_since,
     COALESCE(t.message_id,(SELECT m.id FROM messages m WHERE m.turn_id=u.id AND m.owner_id=u.owner_id
       AND m.role='assistant' ORDER BY m.created_at,m.id LIMIT 1)) AS message_id,
@@ -95,7 +96,7 @@ const query = (
        AND type IN ('started','steered','step','thought','tool_start','tool_complete','tool_failed','agent_start')) AS worked,
     (SELECT max(created_at) FROM turn_events WHERE turn_id=u.id AND type='final') AS finished) w
   WHERE u.owner_id=$1 AND u.status IN ('queued','running')
-    AND (${ownerStarted()} OR t.id IS NOT NULL OR r.id IS NOT NULL)
+    AND (${ownerStarted()} OR t.id IS NOT NULL OR r.id IS NOT NULL OR u.bot_room_id IS NOT NULL)
     AND (w.finished IS NULL OR w.worked>w.finished)
   ORDER BY u.session_id,u.status='running' DESC,u.created_at,u.id`;
 

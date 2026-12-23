@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { withdrawnSql } from './turn-chain.ts';
+import { roomOwnerWords } from './bot-room-scope.ts';
 import { turnChatSql } from './chat-scope.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
 import { presentationSchema, presentationText } from '../shared/presentation.ts';
@@ -186,6 +187,8 @@ export async function recentOwnerWords(
   taskId: string | null = null,
   turnId?: string,
 ) {
+  const room = await roomOwnerWords(pool, ownerId, threadId, requestIds, excerpt, turnId);
+  if (room) return room;
   const topics = Boolean(
     (await pool.query("SELECT to_regclass('channel_main_topics') AS name")).rows[0]?.name,
   );

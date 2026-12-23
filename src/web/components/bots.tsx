@@ -17,6 +17,7 @@ import type { Activity, Schedule, Task } from '../../shared/contracts';
 import { botEmojis, pickBotName, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultNodClayAvatar, parseClayAvatar, pickBotClayAvatar } from '../../shared/clay-avatar';
 import { botActivity, botPath, botsChanged, toast, type Bot } from '../lib/bots';
+import { openRoomDialog } from '../lib/bot-rooms';
 import { clayRoles } from '../lib/clay-avatar';
 import {
   Blocks,
@@ -31,6 +32,7 @@ import {
 } from '../ui/common-icons';
 import { Tooltip } from '../ui/tooltip';
 import { NodAvatar, BotAvatar } from './bot-avatar';
+import { NewRoomButton } from './bot-room-host';
 import { LiveLine } from './live-line';
 import { sidebarItems } from '../lib/navigation';
 import { Button, Dialog, DialogContent, DialogTitle, Loading } from '../ui/ui';
@@ -162,7 +164,7 @@ function ContextMenu({
           onEdit();
         }}
       >
-        Edit nod
+        {bot.room ? 'Edit room' : 'Edit nod'}
       </button>
       <button
         type="button"
@@ -361,6 +363,7 @@ export function BotNav({
         <Button variant="ghost" size="icon" aria-label="New nod" onClick={() => newBot('sidebar')}>
           <Plus size={16} aria-hidden="true" />
         </Button>
+        {bots.some((bot) => !bot.room) && <NewRoomButton />}
       </div>
       <Tooltip
         content={rail ? 'Nod' : undefined}
@@ -501,7 +504,7 @@ export function BotNav({
           bot={menu.bot}
           point={menu.point}
           onClose={() => setMenu(undefined)}
-          onEdit={() => setEditing(menu.bot)}
+          onEdit={() => (menu.bot.room ? openRoomDialog(menu.bot.id) : setEditing(menu.bot))}
           onRemove={() => setRemoving(menu.bot)}
         />
       )}

@@ -24,7 +24,7 @@ A few things look different:
 - **Memory of its own** doesn't move. The bot starts with shared memory, and you can [make it private](/use/bots/#keep-a-bots-memory-private).
 - **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary chat. To reach the bot from your phone, write `@` and its name to Nod.
 
-A group room becomes an ordinary chat.
+A group room becomes an ordinary chat. You can make a new [room](/use/rooms/) with your bots.
 
 ## Related resources
 

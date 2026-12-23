@@ -151,6 +151,7 @@ export function BotChat({
           <Chat
             key={bot.id}
             chat={bot}
+            activeStreams={bot.room && streams}
             ownerId={ownerId}
             state={scoped}
             streams={chatStreams}

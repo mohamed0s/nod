@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { turnRoomSql } from './bot-room-sql.ts';
 
 type Database = Pick<Pool | PoolClient, 'query'>;
 
@@ -6,6 +7,7 @@ export interface Chat {
   id: string | null;
   title: string;
   bot?: string | null;
+  reader?: string | null;
 }
 
 export const turnChatSql = (turn: string) =>
@@ -40,11 +42,11 @@ export async function taskChat(
 ): Promise<Chat | undefined> {
   if (!turnId || !(await chatsReady(db))) return undefined;
   const row = (
-    await db.query<{ id: string | null; title: string; bot: string | null }>(
-      `SELECT c.id,c.bot_id AS bot,${chatNameSql('c.id', 'c.owner_id')} AS title
-       FROM (SELECT ${turnChatSql('u')} AS id,u.owner_id,u.bot_id FROM turns u WHERE u.id=$1 AND u.owner_id=$2) c`,
+    await db.query<{ id: string | null; title: string; bot: string | null; reader: string | null }>(
+      `SELECT c.id,c.bot_id AS bot,c.reader,${chatNameSql('c.id', 'c.owner_id')} AS title
+       FROM (SELECT ${turnChatSql('u')} AS id,u.owner_id,${turnRoomSql('u')} AS bot_id,u.bot_id AS reader FROM turns u WHERE u.id=$1 AND u.owner_id=$2) c`,
       [turnId, ownerId],
     )
   ).rows[0];
-  return row ? { id: row.id, title: row.title, bot: row.bot } : undefined;
+  return row ? { id: row.id, title: row.title, bot: row.bot, reader: row.reader } : undefined;
 }

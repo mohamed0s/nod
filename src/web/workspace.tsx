@@ -2,6 +2,7 @@ import { plainText } from '../shared/plain-text';
 import { lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from './ui/common-icons';
 import { ChatTop, BotNav, PanelProvider, NewBotDialog, Toasts, newBot } from './components/bots';
+import { RoomDialogHost } from './components/bot-room-host';
 import {
   ChatBots,
   chatUnread,
@@ -10,6 +11,7 @@ import {
   botPath,
   writeChatCursor,
 } from './lib/bots';
+import { roomBots } from './lib/bot-rooms';
 import { streamsForChat } from './lib/streams';
 import type { useAppState } from './hooks/use-app-state';
 import type { Artifact } from '../shared/contracts';
@@ -150,6 +152,10 @@ export default function WorkspaceView({
   );
   const bots = state?.bots ?? [];
   const openBot = bots.find((bot) => bot.id === openBotId);
+  const chatBots = useMemo(
+    () => (openBot?.room ? roomBots(openBot) : bots),
+    [state?.bots, openBotId],
+  );
   const shownBot = useRef<string | undefined>(undefined);
   if (openBot) shownBot.current = openBot.id;
   const botRemoved = Boolean(state && openBotId && !openBot && shownBot.current === openBotId);
@@ -359,7 +365,7 @@ export default function WorkspaceView({
           onToggle={toggleSidebar}
           onNavigate={navigate}
         />
-        <ChatBots.Provider value={bots}>
+        <ChatBots.Provider value={chatBots}>
           <div className="workspace-frame">
             <div className="workspace-body">
               <main id="workspace" className="main-workspace" tabIndex={-1}>
@@ -531,6 +537,7 @@ export default function WorkspaceView({
         </ChatBots.Provider>
       </PanelProvider>
       <NewBotDialog bots={bots} onCreated={(bot) => navigate(botPath(bot.id))} />
+      <RoomDialogHost bots={bots} onCreated={(room) => navigate(botPath(room.id))} />
       {state && !account.botsIntroSeen && !introClosed && (
         <Suspense fallback={null}>
           <MeetNods

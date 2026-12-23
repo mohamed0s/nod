@@ -199,6 +199,11 @@ export interface RuntimeContext {
     memory?: 'private' | 'separate';
     closed?: string[];
   };
+  room?: {
+    name: string;
+    members: Array<{ name: string; job: string }>;
+    messages: Array<{ id: string; at: string; from: string; to?: string[]; text: string }>;
+  };
   mentions?: Array<{ id: string; name: string; job: string; label: string }>;
   bots?: Array<{ id: string; name: string; job: string }>;
   workspacePath: string;

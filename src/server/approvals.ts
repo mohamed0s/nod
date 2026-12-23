@@ -20,6 +20,7 @@ import { localTimestamp } from '../shared/date-locale.ts';
 import { lockKey, locksTable } from './locks.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { turnChatSql } from './chat-scope.ts';
+import { answersSeat } from './bot-room-scope.ts';
 import { afterCommit, transaction } from './transaction.ts';
 import { chromeRequestArgs, isChromeAction } from './chrome-browser.ts';
 import { computerRequestArgs, isComputerAction } from './computer-use.ts';
@@ -957,6 +958,8 @@ export async function createApprovals(
     if (!interpret) return undefined;
     const approval = await confirmationFor(input);
     if (!approval) return undefined;
+    if (!(await answersSeat(pool, ownerId, approval.turn_id as string, input.text)))
+      return undefined;
     const approvalId = approval.id as string;
     if (input.hasAttachments) return { approvalId };
     try {

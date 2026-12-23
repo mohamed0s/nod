@@ -96,9 +96,12 @@ import { messageChatSql } from './chat-scope.ts';
 import { validateRequestText } from './request-text.ts';
 import { confirmationChangedEvent } from './approvals.ts';
 import { createCardInteractions } from './card-interactions.ts';
+import { nodSeat } from '../shared/bot-rooms.ts';
+import { openRoom } from './bot-room-scope.ts';
+import { openRoomSql, turnRoomSql } from './bot-room-sql.ts';
 
 const messageTaskSql = messageChatSql('m');
-const messageFields = `m.id,m.mentions,m.speaker_bot_id AS "speakerBotId",(SELECT b.name FROM bots b WHERE b.owner_id=m.owner_id AND b.id=m.speaker_bot_id) AS "speakerName",m.role,m.text,m.bot_id AS "botId",${messageTaskSql} AS "taskId",CASE WHEN m.role='user' THEN m.display_text END AS "displayText",m.audio_caption AS "audioCaption",m.turn_id AS "turnId",m.created_at AS "createdAt",m.attachments,m.stream_id AS "streamId",m.reaction,m.assistant_reaction AS "assistantReaction",m.reply_to_message_id AS "replyToMessageId",m.suggestions,m.presentation,m.answer_choices AS "answerChoices",(${pendingAnswerChoicesSql}) AS "answerChoicesPending",
+const messageFields = `m.id,m.mentions,m.speaker_bot_id AS "speakerBotId",COALESCE((SELECT b.name FROM bots b WHERE b.owner_id=m.owner_id AND b.id=m.speaker_bot_id),CASE WHEN m.role='assistant' AND m.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM bot_rooms br WHERE br.id=m.bot_id AND br.owner_id=m.owner_id) THEN 'Nod' END) AS "speakerName",m.role,m.text,m.bot_id AS "botId",${messageTaskSql} AS "taskId",CASE WHEN m.role='user' THEN m.display_text END AS "displayText",m.audio_caption AS "audioCaption",m.turn_id AS "turnId",m.created_at AS "createdAt",m.attachments,m.stream_id AS "streamId",m.reaction,m.assistant_reaction AS "assistantReaction",m.reply_to_message_id AS "replyToMessageId",m.suggestions,m.presentation,m.answer_choices AS "answerChoices",(${pendingAnswerChoicesSql}) AS "answerChoicesPending",
  (m.role='user' AND (m.approval_answer IS NOT NULL OR (m.question_answer IS NOT NULL AND m.text<>'' AND jsonb_array_length(m.attachments)=0))) AS "cardAnswer",
  (m.role='user' AND m.card_choice) AS "cardChoice",
  CASE WHEN m.role='assistant' AND m.answer_choices IS NOT NULL THEN (SELECT json_build_object('answer',a.question_answer,'text',a.text) FROM messages a
@@ -150,7 +153,8 @@ const messageFields = `m.id,m.mentions,m.speaker_bot_id AS "speakerBotId",(SELEC
    json_build_object('id',target.id,'role',target.role,'text',COALESCE(m.reply_quote,''),'isQuote',m.reply_quote IS NOT NULL)) END AS "replyTo"`;
 const chatScopeSql = (bot: string) =>
   `NOT ${reactionReplySql('m')} AND m.bot_id IS NOT DISTINCT FROM ${bot}::uuid
-   AND (m.bot_id IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=m.bot_id AND b.owner_id=m.owner_id AND b.archived_at IS NULL))`;
+   AND (m.bot_id IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=m.bot_id AND b.owner_id=m.owner_id AND b.archived_at IS NULL)
+     OR ${openRoomSql('m.bot_id', 'm.owner_id')})`;
 const chatMessageSql = `NOT ${reactionReplySql('m')} AND m.bot_id IS NULL`;
 const textMessageOptions = {
   bodyLimit: 8 * 1024 * 1024,
@@ -536,7 +540,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       };
     });
   const turnFields = `u.id,u.status,u.source,u.error,u.created_at AS "createdAt",u.finished_at AS "finishedAt",
-    u.bot_id AS "botId",
+    ${turnRoomSql('u')} AS "botId",CASE WHEN u.bot_room_id IS NOT NULL THEN COALESCE(u.bot_id::text,'${nodSeat}') END AS "speakerBotId",
     CASE WHEN ${activeHandoffSql}
       THEN (SELECT m.id FROM messages m WHERE m.turn_id=u.id AND m.owner_id=u.owner_id AND m.role='assistant' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) END AS "handoffMessageId"`;
   async function messageTurns(threadId: string, ids: string[]): Promise<Turn[]> {
@@ -781,7 +785,8 @@ export async function createApp(dependencies: AppDependencies = {}) {
           botId,
           ownerId,
         ])
-      ).rowCount
+      ).rowCount &&
+      !(await openRoom(pool, ownerId, botId))
     )
       throw Object.assign(new Error('This bot was removed.'), { statusCode: 404 });
     const rows = await pool.query(
@@ -986,7 +991,8 @@ export async function createApp(dependencies: AppDependencies = {}) {
           'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL',
           [row.bot_id, ownerId],
         );
-        if (!sourceBot.rowCount) return { ok: false as const, code: 'not_found' as const };
+        if (!sourceBot.rowCount && !(await openRoom(client, ownerId, row.bot_id)))
+          return { ok: false as const, code: 'not_found' as const };
       } else {
         const cleared = await client.query<{ chat_cleared_at: Date | null }>(
           'SELECT chat_cleared_at FROM threads WHERE id=$1 AND owner_id=$2',

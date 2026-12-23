@@ -54,6 +54,8 @@ import { ChatTools } from '../components/chat-tools';
 import { ServiceLogo } from '../components/service-logo';
 import { Composer, type ComposerHandle, type ComposerSendResult } from '../components/composer';
 import type { Bot } from '../lib/bots';
+import { roomWorker, speakerOf } from '../lib/bot-rooms';
+import type { ActiveStream } from '../lib/streams';
 import { usePanel } from '../components/bots';
 import { AnswerChoices, MessageBubble, type MessageWork } from '../components/message';
 import { conversationFiles, reuseFile } from '../components/attachment-files';
@@ -748,11 +750,13 @@ export function Chat({
   onDismissFeedbackDiscovery,
   onReturnToMemory,
   chat,
+  activeStreams,
   scope,
   turnTraces = false,
   onReset,
 }: {
   chat?: Bot;
+  activeStreams?: Record<string, ActiveStream>;
   scope?: ChatScope;
   turnTraces?: boolean;
   onReset?(threadId: string): Promise<unknown>;
@@ -1375,10 +1379,19 @@ export function Chat({
           turnId: null,
           attachments: [],
           createdAt: streamTimes.current.get(id)!,
+          ...(chat?.room
+            ? speakerOf(
+                chat,
+                state.turns.find((turn) => turn.id === activeStreams?.[id]?.turnId),
+              )
+            : {}),
         };
       }),
-    [streamEntries],
+    [streamEntries, state.turns],
   );
+  const worker = chat?.room ? roomWorker(chat, state.turns) : chat;
+  const authorOf = (id: string) =>
+    (chat?.room && allMessages.find((message) => message.id === id)?.speakerName) || chat?.name;
   const hasActiveStreams = streamingMessages.length > 0;
   const visiblePersistedMessages = useMemo(() => {
     const persistedUnreadIndex = persistedDisplayMessages.findIndex(
@@ -3096,7 +3109,9 @@ export function Chat({
                 key={message.streamId ?? message.id}
                 message={message}
                 speakerName={chat?.name}
-                replyFrom={message.replyTo?.role === 'assistant' ? chat?.name : undefined}
+                replyFrom={
+                  message.replyTo?.role === 'assistant' ? authorOf(message.replyTo.id) : undefined
+                }
                 workTitle={work?.title}
                 workStatus={workStatus}
                 workDone={workTask?.status === 'done'}
@@ -3401,7 +3416,11 @@ export function Chat({
                         key={message.streamId ?? message.id}
                         message={message}
                         speakerName={chat?.name}
-                        replyFrom={message.replyTo?.role === 'assistant' ? chat?.name : undefined}
+                        replyFrom={
+                          message.replyTo?.role === 'assistant'
+                            ? authorOf(message.replyTo.id)
+                            : undefined
+                        }
                         answersDisabled={sending || !state.configuration.llmReady || welcoming}
                         handoffPaused={spendingPaused}
                         connectedAppIds={connectedAppIds}
@@ -3418,7 +3437,7 @@ export function Chat({
               ]}
               {planning ? (
                 <Working
-                  bot={chat}
+                  bot={worker}
                   label={
                     connected
                       ? state.planningStep || 'Pulling together a few ideas to get started'
@@ -3427,7 +3446,7 @@ export function Chat({
                 />
               ) : (
                 <Working
-                  bot={chat}
+                  bot={worker}
                   items={connected ? (holding && finishing ? [finishing, ...live] : live) : []}
                   sending={sending}
                   writing={Boolean(streamEntries.length) && finishing?.doing !== 'tool'}
@@ -3633,7 +3652,9 @@ export function Chat({
               busy={connected && working}
               onEdit={replyNotice ? () => setReplyNotice('') : undefined}
               replyTo={
-                replyTo?.role === 'assistant' && chat ? { ...replyTo, from: chat.name } : replyTo
+                replyTo?.role === 'assistant' && chat
+                  ? { ...replyTo, from: authorOf(replyTo.id) }
+                  : replyTo
               }
               replyPreviewPending={Boolean(
                 replyTo && replyNeedsValidation(replyTo.id) && !replyValidationFailed(replyTo.id),
@@ -3647,7 +3668,7 @@ export function Chat({
                 taskReply.current = null;
                 setReplyTo(null);
               }}
-              enableMentions={!chat && !scope && !!state.bots?.length}
+              enableMentions={chat ? Boolean(chat.room) : !scope && !!state.bots?.length}
               onSend={(value, attachments, recording, displayText, mentions) =>
                 send(
                   value,
@@ -3659,7 +3680,7 @@ export function Chat({
                   displayText,
                   undefined,
                   false,
-                  mentions,
+                  chat ? undefined : mentions,
                 )
               }
               onStop={

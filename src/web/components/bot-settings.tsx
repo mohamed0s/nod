@@ -28,6 +28,7 @@ import './emoji-picker.css';
 
 const EmojiCatalog = lazy(() => import('./emoji-catalog'));
 const BotModel = lazy(() => import('./model-choices').then((m) => ({ default: m.BotModel })));
+const RoomPanel = lazy(() => import('./bot-room').then((m) => ({ default: m.RoomPanel })));
 const BotLimitRows = lazy(() => import('./bot-limits').then((m) => ({ default: m.BotLimitRows })));
 function NodModelName() {
   const models = useModels();
@@ -657,6 +658,12 @@ export function BotPanelContent({
   onAsk(text: string): void;
 }) {
   const [tab, setTab] = useState<'work' | 'settings'>('work');
+  if (bot?.room)
+    return (
+      <Suspense fallback={<div className="panel-head-top">{close}</div>}>
+        <RoomPanel room={bot} close={close} />
+      </Suspense>
+    );
   return (
     <>
       <div className="panel-head">

@@ -134,6 +134,7 @@ function describe(row: Record<string, any>): Pick<TrustEntry, 'title' | 'source'
   if (task?.started) return { source: 'started', title: task.title };
   if (id.startsWith('job-apply:'))
     return { source: 'started', title: task?.title || 'Job application' };
+  if (id.startsWith('room:')) return { source: 'chat', title: 'Answered a bot in a room' };
   return { source: 'event', title: 'Woke for an email or app event' };
 }
 

@@ -8,6 +8,7 @@ import type { ChannelPresentation } from './channels.ts';
 import { redactSecretText, withoutSecretKeys } from './redaction.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { inChatSql, taskChat } from './chat-scope.ts';
+import { turnRoomSql } from './bot-room-sql.ts';
 import { appPageLinks, appPages } from '../shared/app-links.ts';
 import {
   conversationLanguage,
@@ -328,7 +329,7 @@ export function createCommunication(options: {
             background: boolean;
             bot_id: string | null;
           }>(
-            'SELECT session_id,background,bot_id FROM turns WHERE id=$1 AND owner_id=$2 AND thread_id=$3',
+            `SELECT session_id,background,${turnRoomSql('turns')} AS bot_id FROM turns WHERE id=$1 AND owner_id=$2 AND thread_id=$3`,
             [turnId, options.ownerId, threadId],
           )
         ).rows[0]

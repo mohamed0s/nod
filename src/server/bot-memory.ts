@@ -24,9 +24,11 @@ export async function privateBots(
   return new Map(rows.map(({ id, ...bot }) => [id, bot]));
 }
 
-export function readableChatSql(row: string, reader: Reader) {
-  const me = reader === null ? 'NULL::uuid' : `'${z.uuid().parse(reader)}'::uuid`;
-  return `(${row}.bot_id IS NOT DISTINCT FROM ${me} OR NOT EXISTS (SELECT 1 FROM bots pb WHERE pb.owner_id=${row}.owner_id
+export function readableChatSql(row: string, reader: Reader, chat = reader) {
+  const id = (value: Reader) =>
+    value === null ? 'NULL::uuid' : `'${z.uuid().parse(value)}'::uuid`;
+  const me = id(reader);
+  return `(${row}.bot_id IS NOT DISTINCT FROM ${id(chat)} OR ${row}.bot_id IS NOT DISTINCT FROM ${me} OR NOT EXISTS (SELECT 1 FROM bots pb WHERE pb.owner_id=${row}.owner_id
     AND ((pb.id=${row}.bot_id AND ${modeOf('pb')}<>'shared') OR (pb.id=${me} AND ${modeOf('pb')}='separate'))))`;
 }
 

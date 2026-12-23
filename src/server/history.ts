@@ -4,6 +4,7 @@ import { ownerTimeZoneSql } from './preferences.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { chatNameSql, messageChatSql, turnChatSql, type Chat } from './chat-scope.ts';
 import { readableChatSql } from './bot-memory.ts';
+import { chatLabelSql } from './bot-room-sql.ts';
 export function activeThreadSql(alias = 'm') {
   return `${alias}.thread_id=(SELECT th.id FROM threads th WHERE th.owner_id=${alias}.owner_id AND th.archived_at IS NULL)`;
 }
@@ -58,7 +59,9 @@ export function createHistorySearch({
     const { query, before, cursor, from, to, around, order, chats } = inputSchema.parse(raw);
     const scoped = chat !== undefined;
     const current = scoped && chats === 'current';
-    const readable = (alias: string) => ` AND ${readableChatSql(alias, chat?.bot ?? null)}`;
+    const own = chat?.bot ?? null;
+    const reader = chat?.reader === undefined ? own : chat.reader;
+    const readable = (alias: string) => ` AND ${readableChatSql(alias, reader, own)}`;
     const near = (alias: string, chatOf: string) =>
       scoped ? ` AND ${messageChatSql(alias)} IS NOT DISTINCT FROM ${chatOf}` : '';
     const label = (alias: string, bot: string) =>
@@ -79,7 +82,7 @@ export function createHistorySearch({
            UNION ALL (SELECT m.* FROM messages m,hit WHERE m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')} AND m.bot_id IS NOT DISTINCT FROM hit.bot_id AND (m.created_at,m.id)>(hit.created_at,hit.id)${near('m', '(SELECT chat FROM place)')} ORDER BY m.created_at,m.id LIMIT 5))
          SELECT id,role,CASE WHEN id=(SELECT id FROM hit) THEN text ELSE left(text,6000) END AS text,
            id<>(SELECT id FROM hit) AND length(text)>6000 AS shortened,turn_id,created_at,
-           ${label('nearby', "COALESCE((SELECT b.name FROM bots b WHERE b.id=nearby.bot_id AND b.owner_id=$1),'Nod')")} AS chat
+           ${label('nearby', chatLabelSql('nearby.bot_id', '$1'))} AS chat
          FROM nearby ORDER BY created_at,id`,
         [ownerId, around],
       );
@@ -200,9 +203,8 @@ export function createHistorySearch({
            SELECT s.id,s.role,CASE WHEN length(s.text)<=1200 THEN s.text
              ELSE ts_headline('english',s.text,terms.q,'StartSel="",StopSel="",MaxWords=60,MinWords=20,MaxFragments=3,FragmentDelimiter=" … "') END AS text,
              length(s.text)>1200 AS shortened,s.turn_id,s.created_at,
-             split_part(COALESCE(u.channel,'web'),':',1) AS channel,s.match,${label('s', "COALESCE(b.name,'Nod')")} AS chat
+             split_part(COALESCE(u.channel,'web'),':',1) AS channel,s.match,${label('s', chatLabelSql('s.bot_id', '$1'))} AS chat
            FROM shown s CROSS JOIN terms LEFT JOIN turns u ON u.id=s.turn_id AND u.owner_id=$1
-           LEFT JOIN bots b ON b.id=s.bot_id AND b.owner_id=$1
            WHERE TRUE${kept('s')} ORDER BY s.place,s.created_at,s.id`,
           [ownerId, picked.map((row) => row.id), query ? 1 : 0, query ?? null],
         )

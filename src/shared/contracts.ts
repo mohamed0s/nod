@@ -111,6 +111,7 @@ export interface Turn {
   finishedAt?: string | null;
   error?: string | null;
   botId?: string | null;
+  speakerBotId?: string | null;
 }
 export interface Activity {
   turnId: string;

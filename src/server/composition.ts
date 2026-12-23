@@ -260,6 +260,7 @@ import { chatWaiting } from './jobs-shared.ts';
 import { createPages } from './pages.ts';
 import { botAction, botChange, botCreate, botDelete, createBots } from './bots.ts';
 import { createBotLimits } from './bot-limits.ts';
+import { createBotRooms } from './bot-rooms.ts';
 import { privateBots, readableBy } from './bot-memory.ts';
 import { createActivity, createActivityLine } from './activity.ts';
 import {
@@ -1663,6 +1664,12 @@ async function initializeApplication(
       ? { validateModel: (choice: ModelSelection) => adapters.models!.validateChoice(choice) }
       : {}),
   });
+  const rooms = createBotRooms({
+    pool,
+    ownerId,
+    closeQuestions: (client, sessionId, turnId) => approvals.chat.close(client, sessionId, turnId),
+    clearBrowser: (id) => adapters.computer.clear(id),
+  });
   async function describeModelChoice(input: Record<string, unknown>, turnId?: string) {
     const chat = turnId ? (await taskChat(pool, ownerId, turnId))?.id : undefined;
     const models = adapters.models;
@@ -2756,7 +2763,9 @@ async function initializeApplication(
     await procedureCurator.start();
     startThreadConsumers = startThreadWorkers.bind(undefined, {
       present: communication.present,
-      taskChecks: tasks.resumeDue,
+      taskChecks: async (threadId) => {
+        await Promise.all([tasks.resumeDue(threadId), rooms.advance(threadId)]);
+      },
       analytics: captureAnalytics,
       currentModel: () => adapters.model,
       ...(adapters.models
@@ -2793,7 +2802,8 @@ async function initializeApplication(
             })(),
           }
         : {}),
-      observeTurn: (turnId, operation, sessionId, analyticsSession) => {
+      observeTurn: (turnId, work, sessionId, analyticsSession) => {
+        const operation = () => rooms.run(turnId, sessionId, work);
         const observe = (ids?: { thread_id: string; turn_id: string }) =>
           analytics
             .withRun(
@@ -2843,7 +2853,7 @@ async function initializeApplication(
       reactToMessage: reactions.react,
       proactivity: proactivity.context,
       runTurn: async (given) => {
-        const context = await botLimits.narrow(given);
+        const context = await rooms.context(await botLimits.narrow(given));
         const automaticWork =
           !context.currentMessageId &&
           (Boolean(context.proactivity) ||
@@ -2920,6 +2930,8 @@ async function initializeApplication(
       taskLedger: tasks.read,
       task: async (turn, raw, sourceMessageId, priorMessageId, priorHandoff, sourcePrompt) => {
         const request = raw as { action?: unknown; model?: unknown } | undefined;
+        if (request?.action === 'start' || request?.action === 'reply')
+          await rooms.assertOutside(turn.turnId, 'A task');
         if (request?.action === 'start' && request.model) {
           const current = (
             await pool.query<{ proactive: boolean; chat: boolean }>(
@@ -3137,6 +3149,7 @@ async function initializeApplication(
         return async (turn, action, args, input) => {
           const { admit, signal, ...provenance } = input;
           await botLimits.managed(turn.turnId, action, args);
+          if (action === 'schedule_create') await rooms.assertOutside(turn.turnId, 'A schedule');
           if (action === 'pages') return pages.execute({ ...turn, signal }, args);
           if (action === 'jobs')
             return runJobs(turn, args, {
@@ -3729,7 +3742,14 @@ async function initializeApplication(
     attributeAudioUsage: ledger.attributeMediaUsage,
     verification: chatVerification,
     taskLedger: tasks.read,
-    bots: { list: () => bots.list() },
+    bots: {
+      list: async () =>
+        (await Promise.all([bots.list(), rooms.list()]))
+          .flat()
+          .toSorted((a, b) =>
+            (b.lastMessage?.at ?? b.createdAt).localeCompare(a.lastMessage?.at ?? a.createdAt),
+          ),
+    },
     forgetLearned: devTools ? async () => void (await memory.control({ clear: true })) : undefined,
     activity: activity.current,
     planningTasks: onboardingSuggestions.planning,
@@ -3838,6 +3858,7 @@ async function initializeApplication(
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);
   bots.registerRoutes(app);
+  rooms.registerRoutes(app);
   botLimits.registerRoutes(app);
   jobs.registerRoutes(app);
   pages.registerRoutes(app);

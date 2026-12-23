@@ -104,6 +104,7 @@ import {
 import { resemblesTaskAcknowledgement } from '../shared/task-ack.ts';
 import { inChatSql, taskChat } from './chat-scope.ts';
 import { createCardInteractions } from './card-interactions.ts';
+import { clearRoomQueue, openRoom, roomOf } from './bot-room-scope.ts';
 
 const queue = 'thread-drain';
 const cardInteractions = createCardInteractions(pool, ownerId);
@@ -775,7 +776,13 @@ export async function insertAssistantMessage(
   const botId = turn.chat !== undefined ? turn.chat : await turnChat(turn.turnId, client);
   if (visual?.type === 'pass') await assertPassTarget(client, visual.botId, botId);
   if (replyToMessageId)
-    await assertReplyTarget(client, turn.threadId, replyToMessageId, false, botId);
+    await assertReplyTarget(
+      client,
+      turn.threadId,
+      replyToMessageId,
+      false,
+      (await roomOf(client, ownerId, turn.turnId))?.id ?? botId,
+    );
   const id = randomUUID();
   await client.query(
     'INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,attachments,stream_id,reply_to_message_id,presentation,answer_choices,bot_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
@@ -1092,7 +1099,8 @@ export async function submitUserMessage(
           'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR SHARE',
           [botId, ownerId],
         )
-      ).rowCount
+      ).rowCount &&
+      !(await openRoom(client, ownerId, botId))
     )
       throw httpError('This bot was removed.', 404);
     if (options.clientMessageId) {
@@ -1413,7 +1421,7 @@ export async function cancelTurns(
   const scoped = (alias: string) =>
     `($3::uuid IS NULL OR ${alias}session_id=$3 OR EXISTS(SELECT 1 FROM tasks child
        WHERE child.owner_id=$2 AND child.coordinator_id=$3 AND child.state='open' AND child.session_id=${alias}session_id))
-     AND ($6 OR $3::uuid IS NOT NULL OR ${alias}bot_id IS NOT DISTINCT FROM $5::uuid OR
+     AND ($6 OR $3::uuid IS NOT NULL OR ${alias}bot_id IS NOT DISTINCT FROM $5::uuid OR ${alias}bot_room_id=$5::uuid OR
        ($5::uuid IS NULL AND EXISTS(SELECT 1 FROM tasks delegated WHERE delegated.owner_id=$2 AND delegated.session_id=${alias}session_id AND (delegated.report_main OR delegated.coordinator_id IS NOT NULL))))
      AND (NOT $4 OR ${alias}session_id NOT IN ($1,COALESCE($5::uuid,$1)))`;
   const candidates = await client.query<{ id: string; live: boolean }>(
@@ -1433,6 +1441,7 @@ export async function cancelTurns(
        AND ${scoped('turns.')} AND status IN ('queued','running','waiting') RETURNING id,session_id,bot_id`,
     values,
   );
+  await clearRoomQueue(client, ownerId, scope);
   if (actor === 'owner' && scope.withdrawRequest !== false) {
     const stopped = new Set(current.rows.map((row) => row.id));
     await withdraw(
@@ -2566,7 +2575,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       threadId,
       undefined,
       turn.background ? { turnId: turn.id, sessionId: turn.session_id } : undefined,
-      turn.bot_id ?? null,
+      turn.bot_room_id ?? turn.bot_id ?? null,
     ),
     pool.query<{ id: string; uid: number; name: string; job: string; instructions: string }>(
       'SELECT id,uid,name,job,instructions FROM bots WHERE owner_id=$1 AND archived_at IS NULL ORDER BY created_at,id',
@@ -3451,7 +3460,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             channel: turn.channel,
             threadId,
             turnId,
-            botId: turn.bot_id ?? null,
+            botId: turn.bot_room_id ?? turn.bot_id ?? null,
             text,
             streamId,
             done,

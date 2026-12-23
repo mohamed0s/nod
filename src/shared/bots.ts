@@ -4,6 +4,7 @@ import { isMessageReaction } from './emoji.ts';
 import type { ModelSelection } from './models';
 import { uploadedAvatarPattern } from './bot-profile.ts';
 import type { BotLimits } from './bot-limits.ts';
+import type { RoomMember } from './bot-rooms.ts';
 
 export {
   avatarUpload,
@@ -41,4 +42,5 @@ export interface Bot extends BotLimits {
   question: string | null;
   lastMessage: { from: 'owner' | 'bot'; text: string; at: string } | null;
   latestReply: { id: string; at: string } | null;
+  room?: { members: RoomMember[] };
 }

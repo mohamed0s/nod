@@ -322,6 +322,9 @@ function ScheduleActions({ scheduleId }: { scheduleId?: string }) {
 const BotAvatar = lazy(() =>
   import('./bot-avatar').then((module) => ({ default: module.BotAvatar })),
 );
+const NodAvatar = lazy(() =>
+  import('./bot-avatar').then((module) => ({ default: module.NodAvatar })),
+);
 
 function withMentions(text: string, message: Message, bots: Bot[]) {
   if (!message.mentions?.length) return text;
@@ -1168,7 +1171,7 @@ export const MessageBubble = memo(function MessageBubble({
         className={speakerTone ? 'message-content bot-tone' : 'message-content'}
         data-tone={speakerTone}
       >
-        {message.speakerBotId &&
+        {message.speakerName &&
           (speaker ? (
             <a className="delegated-speaker" href={botPath(speaker.id)}>
               <Suspense fallback={null}>
@@ -1176,8 +1179,15 @@ export const MessageBubble = memo(function MessageBubble({
               </Suspense>
               {speaker.name}
             </a>
-          ) : (
+          ) : message.speakerBotId ? (
             <strong>{message.speakerName}</strong>
+          ) : (
+            <a className="delegated-speaker" href="/">
+              <Suspense fallback={null}>
+                <NodAvatar size="sm" paused />
+              </Suspense>
+              {message.speakerName}
+            </a>
           ))}
         {work && <WorkLabel work={work} />}
         {run && (

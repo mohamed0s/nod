@@ -14,6 +14,7 @@ import {
   type Privacy,
   type Reader,
 } from './bot-memory.ts';
+import { chatLabelSql } from './bot-room-sql.ts';
 import { activeThreadSql } from './history.ts';
 import {
   archive,
@@ -584,7 +585,7 @@ export function createMemoryService(options: {
     const { rows } = await options.pool.query(
       `SELECT m.id,m.text,m.created_at,split_part(COALESCE(u.channel,'web'),':',1) AS channel,
        (COALESCE(${activeThreadSql()},false) AND (m.bot_id IS NULL OR b.archived_at IS NULL)) AS can_open,
-       m.bot_id,COALESCE(b.name,'Nod') AS chat
+       m.bot_id,${chatLabelSql('m.bot_id', 'm.owner_id')} AS chat
        FROM messages m LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
        LEFT JOIN bots b ON b.id=m.bot_id AND b.owner_id=m.owner_id
        WHERE m.owner_id=$1 AND m.role='user' AND m.id=ANY($2::uuid[])`,
