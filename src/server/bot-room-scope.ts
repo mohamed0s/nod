@@ -59,13 +59,35 @@ export async function roomSeats(db: Database, ownerId: string, roomId: string) {
   ).rows;
 }
 
-export async function answersSeat(db: Database, ownerId: string, turnId: string, text: string) {
+export async function answersSeat(
+  db: Database,
+  ownerId: string,
+  turnId: string,
+  text: string,
+  reply: boolean,
+) {
   const room = await roomOf(db, ownerId, turnId);
   if (!room) return true;
-  const named = addressed(text, await roomSeats(db, ownerId, room.id), true);
+  const seats = await roomSeats(db, ownerId, room.id);
+  const named = addressed(text, seats, reply ? 'reply' : 'message');
   return named.length
     ? named.every(({ sessionId }) => sessionId === room.session_id)
     : !namesSomeone(text);
+}
+
+export async function answersReply(
+  db: Database,
+  ownerId: string,
+  messageId: string | undefined,
+  text: string,
+) {
+  const asked = (
+    await db.query<{ turn_id: string }>(
+      'SELECT turn_id FROM messages WHERE id=$1 AND owner_id=$2 AND turn_id IS NOT NULL',
+      [messageId ?? null, ownerId],
+    )
+  ).rows[0];
+  return Boolean(asked) && answersSeat(db, ownerId, asked!.turn_id, text, true);
 }
 
 export async function roomOwnerWords(

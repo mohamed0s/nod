@@ -24,9 +24,13 @@ function mentionsOf(text: string, name: string) {
 
 export const namesSomeone = (text: string) => /(^|[^\p{L}\p{N}_])@[\p{L}\p{N}_]/u.test(text);
 
-export function addressed<T extends { name: string }>(text: string, members: T[], owner = false) {
+export function addressed<T extends { name: string }>(
+  text: string,
+  members: T[],
+  from: 'message' | 'reply' | 'bot',
+) {
   let rest = text.toLowerCase();
-  if (owner && mentionsOf(rest, 'everyone').length) return members;
+  if (from !== 'bot' && mentionsOf(rest, 'everyone').length) return members;
   const hit = new Set<T>();
   const longest = members.toSorted((a, b) => b.name.length - a.name.length);
   for (const member of longest)
@@ -34,7 +38,7 @@ export function addressed<T extends { name: string }>(text: string, members: T[]
       hit.add(member);
       rest = `${rest.slice(0, from)}${' '.repeat(to - from)}${rest.slice(to)}`;
     }
-  if (owner && !hit.size) {
+  if (from === 'message' && !hit.size) {
     const start = rest.trimStart();
     const first = longest.find(
       ({ name }) => start.startsWith(name.toLowerCase()) && !wordy.test(start[name.length] ?? ''),

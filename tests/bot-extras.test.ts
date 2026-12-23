@@ -17,7 +17,7 @@ type Act = (call: Call, options: AgentSessionOptions) => Promise<string | void>;
 
 test('a room message reaches exactly the bots it names', () => {
   const members = ['Ada', 'Ada Two', 'Ben'].map((name) => ({ name }));
-  const [owner, bot] = [true, false];
+  const [owner, reply, bot] = ['message', 'reply', 'bot'] as const;
   for (const [from, text, ...names] of [
     [owner, '@Ada go', 'Ada'],
     [owner, 'Ask (@ada two), then @BEN.', 'Ada Two', 'Ben'],
@@ -25,6 +25,8 @@ test('a room message reaches exactly the bots it names', () => {
     [owner, 'So @everyone?', 'Ada', 'Ada Two', 'Ben'],
     [owner, '@Ada reply @all to Sam’s mail', 'Ada'],
     [owner, 'Reply @all'],
+    [reply, 'Ben, of course'],
+    [reply, 'Then @Ben', 'Ben'],
     [owner, '@Adam, mail me@ben.test'],
     [owner, 'Benny and Ada'],
     [bot, 'Over to @Ben', 'Ben'],
@@ -1014,7 +1016,40 @@ test(
           role: string;
           speakerName: string | null;
           approval: { id: string; status: string } | null;
+          answerChoices: { options: Array<{ id: string; label: string }> } | null;
+          cardAnswer?: boolean;
         }>;
+      const mail = (subject: string) => ({
+        ...email(home),
+        args: { ...email(home).args, subject },
+      });
+      const approve = async (question: Awaited<ReturnType<typeof said>>[number]) => {
+        const answer = await request('POST', '/api/messages', {
+          text: 'Yes',
+          botId: room,
+          replyToMessageId: question.id,
+          approvalAnswer: { approvalId: question.approval!.id, approved: true },
+        });
+        assert.equal(answer.statusCode, 200, answer.body);
+      };
+      const goesOn = async (act: Act, meanwhile: () => Promise<unknown>) => {
+        const continued = 'was executed once by the trusted worker';
+        let release = () => {};
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let resumed = false;
+        acts.set(continued, async (call, options) => {
+          resumed = true;
+          await held;
+          return act(call, options);
+        });
+        await approve((await said(room)).findLast(({ approval }) => approval)!);
+        for (let attempt = 0; attempt < 200 && !resumed; attempt++) await delay(20);
+        assert.ok(resumed);
+        await meanwhile();
+        release();
+        await quiet();
+        acts.delete(continued);
+      };
       const hop = 'asked you for your part';
       const words = () => (checks.at(-1)!.userMessages ?? []).map((m: { text: string }) => m.text);
 
@@ -1081,36 +1116,54 @@ test(
         assert.deepEqual(await reached('Write to sam@example.test'), ['Ada', 'Ben', 'Nod']);
       });
 
-      await t.test('a reply to one bot’s question can go to another', async () => {
-        const read = {
-          action: 'GMAIL_FETCH_EMAILS',
-          args: { connectionId: home },
-        };
-        const ask = async (_who: string, call: Call) =>
-          void (await call('ask_user', { question: 'Which colour?' }));
-        await write('@Ada pick a card', ask);
-        const { id } = (await said(room)).findLast(({ text }) => text.includes('Which colour?'))!;
-        const before = sent();
-        const other = await write(
-          '@Ben send the letter to Sam',
-          async (_who, call) => void (await call('apps', email(home))),
-          { covers: true, replyToMessageId: id },
-        );
-        assert.deepEqual(Object.keys(other), ['Ben']);
-        assert.equal(sent(), before + 1);
-        let heard = '';
-        const answer = await write(
-          'Blue',
-          async (_who, call) => {
-            await call('apps', read);
-            heard = words().join();
-          },
-          { replyToMessageId: id },
-        );
-        assert.deepEqual(Object.keys(answer), ['Ada']);
-        assert.match(heard, /Blue/);
-        assert.doesNotMatch(heard, /letter to Sam/);
-      });
+      await t.test(
+        'a typed reply goes to the bot it names, a click to the bot that asked',
+        async () => {
+          const ask = async (_who: string, call: Call) =>
+            void (await call('ask_user', {
+              question: 'Who pays?',
+              choices: [{ label: 'Ben' }, { label: 'Nod' }],
+            }));
+          const asked = async () =>
+            (await said(room)).findLast(({ text }) => text.includes('Who pays?'))!;
+          await write('@Ada find out who pays', ask);
+          const reply = { replyToMessageId: (await asked()).id, questionAnswer: { custom: true } };
+          const before = sent();
+          const letter = '@Ben send the letter to Sam';
+          const other = await write(
+            letter,
+            async (_who, call) => void (await call('apps', email(home))),
+            { covers: true, ...reply },
+          );
+          assert.deepEqual(Object.keys(other), ['Ben']);
+          assert.equal(sent(), before + 1);
+          const shown = (await said(room)).find(({ text }) => text.startsWith(letter))!;
+          assert.ok(!shown.cardAnswer);
+
+          let heard = '';
+          const own = await write(
+            'Ben, of course',
+            async (_who, call) => {
+              await call('apps', { action: 'GMAIL_FETCH_EMAILS', args: { connectionId: home } });
+              heard = words().join();
+            },
+            reply,
+          );
+          assert.deepEqual(Object.keys(own), ['Ada']);
+          assert.match(heard, /Ben, of course/);
+          assert.doesNotMatch(heard, /letter to Sam/);
+
+          await write('@Ada find out again', ask);
+          const { id, answerChoices } = await asked();
+          const { id: choice, label } = answerChoices!.options[1]!;
+          const clicked = await say(room, label, undefined, {
+            replyToMessageId: id,
+            questionAnswer: { choiceIds: [choice] },
+          });
+          assert.equal(nameOf(clicked), 'Ada');
+          await quiet();
+        },
+      );
 
       await t.test('the rule for app activity gives no permission between bots', async () => {
         const rule = (text: string) =>
@@ -1132,41 +1185,50 @@ test(
 
       await t.test('after a yes between bots, the owner’s next message counts', async () => {
         const before = sent();
-        const mail = (subject: string) => ({
-          ...email(home),
-          args: { ...email(home).args, subject },
-        });
         acts.set(hop, async (call) => void (await call('apps', mail('Fig'))));
         await write('@Ada hand it over', async () => 'Over to @Ben');
-        const question = (await said(room)).findLast(({ approval }) => approval)!;
-        let release = () => {};
-        const held = new Promise<void>((resolve) => (release = resolve));
-        let [resumed, joined] = [false, -1];
-        const continued = 'was executed once by the trusted worker';
-        acts.set(continued, async (_call, options) => {
-          resumed = true;
-          await held;
-          joined = (await options.nextMessages!({ ending: true })).length;
-        });
-        const answer = await request('POST', '/api/messages', {
-          text: 'Yes',
-          botId: room,
-          replyToMessageId: question.id,
-          approvalAnswer: { approvalId: question.approval!.id, approved: true },
-        });
-        assert.equal(answer.statusCode, 200, answer.body);
-        for (let attempt = 0; attempt < 200 && !resumed; attempt++) await delay(20);
-        assert.ok(resumed);
         const next = `@Ben send the pear letter ${randomUUID()}`;
         asked.add(next);
         acts.set(next, async (call) => void (await call('apps', mail('Pear'))));
-        await say(room, next);
-        await delay(200);
-        release();
-        await quiet();
-        acts.delete(continued);
+        let joined = -1;
+        await goesOn(
+          async (_call, options) => {
+            joined = (await options.nextMessages!({ ending: true })).length;
+          },
+          async () => {
+            await say(room, next);
+            await delay(200);
+          },
+        );
         assert.equal(joined, 0);
         assert.equal(sent(), before + 2);
+      });
+
+      await t.test('a correction reaches the bot that is still at work', async () => {
+        const before = sent();
+        await write(
+          '@Ada send both letters',
+          async (_who, call) => void (await call('apps', mail('First'))),
+        );
+        let heard = '';
+        await goesOn(
+          async (call, options) => {
+            await options.nextMessages!({ ending: false });
+            await call('apps', mail('Second'));
+            heard = words().at(-1);
+          },
+          async () => {
+            await say(room, '@Ada not the second');
+            const arrived = `SELECT 1 FROM turns u JOIN messages m ON m.id=u.message_id
+              WHERE u.bot_room_id=$1 AND m.text='@Ada not the second'`;
+            for (let attempt = 0; attempt < 50; attempt++) {
+              if ((await pool.query(arrived, [room])).rowCount) break;
+              await delay(20);
+            }
+          },
+        );
+        assert.equal(heard, '@Ada not the second');
+        assert.equal(sent(), before + 1);
       });
 
       await t.test('members answer in the room as themselves, not in their own chat', async () => {
@@ -1199,18 +1261,12 @@ test(
         const question = (await said(room)).findLast(({ approval }) => approval)!;
         assert.equal(question.speakerName, 'Ada');
         for (const text of ['@Bne Yes', 'Yes, @Bne', '@Ben Yes']) {
-          await say(room, text);
+          await say(room, text, undefined, { replyToMessageId: question.id });
           await quiet();
           assert.equal(sent(), before);
           if (text !== '@Ben Yes') assert.match((await said(room)).at(-1)!.text, /No one got this/);
         }
-        const answer = await request('POST', '/api/messages', {
-          text: 'Yes',
-          botId: room,
-          replyToMessageId: question.id,
-          approvalAnswer: { approvalId: question.approval!.id, approved: true },
-        });
-        assert.equal(answer.statusCode, 200, answer.body);
+        await approve(question);
         await quiet();
         assert.equal(sent(), before + 1);
       });
