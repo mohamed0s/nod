@@ -1,4 +1,4 @@
-import type { JobProfile } from '../shared/jobs.ts';
+import { programmeLine, type JobProfile } from '../shared/jobs.ts';
 import { scanPlaces, scanTitles } from './job-scan-filters.ts';
 import { jobUrlKey } from './job-urls.ts';
 
@@ -55,12 +55,7 @@ ${profile.workAuthorization || 'Not set.'}
 ${bullets(profile.languages, 'Not set.')}
 
 ## Programmes and tracks
-${bullets(
-  profile.programmes.map((entry) =>
-    entry.tracks.length ? `${entry.name}: ${entry.tracks.join(', ')}` : entry.name,
-  ),
-  'None.',
-)}
+${bullets(profile.programmes.map(programmeLine), 'None.')}
 `;
 }
 

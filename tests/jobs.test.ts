@@ -2691,6 +2691,62 @@ test(
         );
       });
 
+      await t.test('a programme goes only to people at its own company', async () => {
+        const { fromForm, toForm } = await import('../src/web/pages/jobs-profile-form.ts');
+        const q = owner('synthetic-owner-programmes');
+        await q.app.ready();
+        await setUpOwner(q);
+        const body = async (text: string) => {
+          const { revision } = (await request(q, 'GET', '/api/jobs/templates')).json();
+          const saved = await request(q, 'PUT', '/api/jobs/templates', {
+            revision,
+            templates: [{ language: 'en', body: text, greetings: { default: 'Hello' } }],
+          });
+          assert.equal(saved.statusCode, 200, saved.body);
+        };
+        const programmes = async (entries: unknown[]) => {
+          const page = (await request(q, 'GET', '/api/jobs/profile')).json();
+          const saved = await request(q, 'PUT', '/api/jobs/profile', {
+            revision: page.revision,
+            profile: { ...page.profile, programmes: entries },
+          });
+          assert.equal(saved.statusCode, 200, saved.body);
+          assert.deepEqual(fromForm(toForm(saved.json().profile)), saved.json().profile);
+        };
+        const made = (id: string) => prepare(q, { personId: id });
+        const inside = await invite(q, 'rob-example', 'Programme Example');
+        const outside = await invite(q, 'sol-example', 'Elsewhere Example');
+        const unknown = await invite(q, 'tim-example', 'Nowhere Example');
+        for (const at of [inside, outside])
+          await posting(q, at.companyId, { title: 'Junior Data Analyst', score: 4 });
+        await programmes([{ name: 'Synthetic Programme', tracks: ['Data'] }]);
+        await body('{greeting} {first_name}: {programme} at {company} ({track}).');
+        assert.match(
+          (await made(outside.id)).raw,
+          /: Junior Data Analyst at Elsewhere Example \(Data\)/,
+        );
+        assert.match(
+          (await made(unknown.id)).raw,
+          /: Synthetic Programme at Nowhere Example \(Data\)/,
+        );
+        await programmes([
+          { name: 'Synthetic Programme', company: 'Programme Example Ltd', tracks: ['Cloud'] },
+          { name: 'Second Programme', company: 'Another Example', tracks: ['Data'] },
+        ]);
+        assert.match(
+          (await made(inside.id)).raw,
+          /: Synthetic Programme at Programme Example \(Cloud\)/,
+        );
+        assert.match(
+          (await made(outside.id)).raw,
+          /: Junior Data Analyst at Elsewhere Example \(Data\)/,
+        );
+        assert.deepEqual((await made(unknown.id)).missing, ['programme', 'track']);
+        await body('{first_name}: {role} at {company}, {programme} ({track}).');
+        assert.deepEqual((await made(outside.id)).missing, ['programme']);
+        await q.app.close();
+      });
+
       await t.test('the owner’s language wins, then the guess, then the default', async () => {
         const person1 = await invite(g, 'pia-example', 'Mu Example');
         const set = async (id: string, companyId: string, language: string) => {

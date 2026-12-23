@@ -5,7 +5,7 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { JobDraft, JobDraftState } from '../shared/job-companies.ts';
 import { jobPlaceholders, type JobProfile, type JobTemplate } from '../shared/jobs.ts';
 import { logFailure } from './failure-log.ts';
-import { linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
+import { fold, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import { failure, type Query } from './jobs-shared.ts';
 import { redactSecretText } from './redaction.ts';
@@ -260,6 +260,7 @@ export function createJobDrafts(options: {
   ownerId: string;
   profile: (client: Query) => Promise<JobProfile>;
   templates: (client: Query) => Promise<DraftTemplate[]>;
+  companyId: (client: Query, name: string) => Promise<string | undefined>;
   timeZone: () => Promise<string>;
   curator?: MemoryCurator;
   notify?: (client: Query, notice: DraftNotice) => Promise<boolean>;
@@ -351,22 +352,43 @@ export function createJobDrafts(options: {
         ).rows[0];
     if (inputs.postingId && !posting)
       throw failure("That posting isn't one of this person's company's postings.", 404);
-    const only = profile.programmes.length === 1 ? profile.programmes[0]! : undefined;
-    const programme = word(inputs.programme) || word(posting?.programme) || word(only?.name);
-    const matching = profile.programmes.find(
+    const role =
+      word(inputs.role) ||
+      word(posting?.title) ||
+      (profile.targetRoles.length === 1 ? word(profile.targetRoles[0]) : '');
+    const here: JobProfile['programmes'] = [];
+    for (const entry of profile.programmes)
+      if (entry.company && (await options.companyId(client, entry.company)) === row.company_id)
+        here.push(entry);
+    const jobStandsIn = !uses.has('role');
+    const fitting = here.length
+      ? here
+      : posting && jobStandsIn
+        ? []
+        : profile.programmes.filter((entry) => !entry.company);
+    const named =
+      word(inputs.programme) ||
+      word(posting?.programme) ||
+      (fitting.length === 1 ? word(fitting[0]!.name) : '');
+    const programme = named || (fitting.length || !jobStandsIn ? '' : role);
+    const matching = [...here, ...profile.programmes].find(
       (entry) => entry.name.toLowerCase() === programme.toLowerCase(),
     );
+    const tracks = [
+      ...new Set(
+        named ? (matching?.tracks ?? []) : profile.programmes.flatMap((entry) => entry.tracks),
+      ),
+    ].map((entry) => word(entry));
+    const inTitle = named
+      ? []
+      : tracks.filter((entry) => ` ${fold(role)} `.includes(` ${fold(entry)} `));
     const samePosting =
       posting &&
       (!posting.programme || posting.programme.toLowerCase() === programme.toLowerCase());
     const track =
       word(inputs.track) ||
       (samePosting ? word(posting.track) : '') ||
-      (matching?.tracks.length === 1 ? word(matching.tracks[0]) : '');
-    const role =
-      word(inputs.role) ||
-      word(posting?.title) ||
-      (profile.targetRoles.length === 1 ? word(profile.targetRoles[0]) : '');
+      (tracks.length === 1 ? tracks[0]! : inTitle.length === 1 ? inTitle[0]! : '');
     return {
       first_name: word(row.name).split(/\s+/)[0] ?? '',
       company: word(row.company_name),

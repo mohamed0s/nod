@@ -658,7 +658,7 @@ function Profile() {
         area: true,
       })}
       {field('programmes', 'Programmes and tracks', {
-        hint: 'One per line: programme: track, track.',
+        hint: 'One per line: programme @ company: track, track. People at other companies get the job Nod found there instead.',
         area: true,
       })}
       {field('workAuthorization', 'Work authorization')}

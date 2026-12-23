@@ -4,7 +4,7 @@ The owner asks someone who accepted their LinkedIn invite for a referral with a 
 
 ## How a message is made
 
-When a person becomes `accepted`, Nod fills the template for them by itself, without a model: `{first_name}` from their name, `{company}`, `{my_name}` and `{my_intro}` from the profile, and `{programme}`, `{track}` and `{role}` from the company's best open posting or the profile. `{greeting}` stays as it is and becomes the greeting for the time of day when the message is shown. Then Nod's small model tailors it once, and the owner gets the message on their chat channel with the person's **Open profile** and **Message** links. The Companies tab of the Jobs page shows the same message with **Copy**, **Edit**, **Remake** and the language.
+When a person becomes `accepted`, Nod fills the template for them by itself, without a model: `{first_name}` from their name, `{company}`, `{my_name}` and `{my_intro}` from the profile, and `{programme}`, `{track}` and `{role}` from the company's best open posting or the profile. At a company whose opening isn't part of a programme, `{programme}` is the job's title when the template doesn't use `{role}`. `{greeting}` stays as it is and becomes the greeting for the time of day when the message is shown. Then Nod's small model tailors it once, and the owner gets the message on their chat channel with the person's **Open profile** and **Message** links. The Companies tab of the Jobs page shows the same message with **Copy**, **Edit**, **Remake** and the language.
 
 The language is the owner's choice for that person, otherwise the guess from the person's country through the profile's `languageRule`, otherwise its default.
 
