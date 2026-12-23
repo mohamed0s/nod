@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { fileName } from '../shared/files.ts';
@@ -187,7 +188,7 @@ export function createPages(options: {
         const name = existing?.title ?? input.title!;
         const saved = await options.artifacts.publishArtifact(
           turn.threadId,
-          path,
+          `/workspace/${turn.threadId}/pages/${existing?.id ?? randomUUID()}.html`,
           `${fileName(name.replace(/[/\\]/g, '-'))}.html`,
           async () => bytes,
           client,

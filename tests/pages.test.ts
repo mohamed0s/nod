@@ -259,6 +259,32 @@ test(
         assert.equal(await count(a), 1);
       });
 
+      await t.test('pages made from the same file stay separate', async () => {
+        const chat = await turn(a, 'user');
+        const before = await count(a);
+        const from = async (text: string, target: { title: string } | { pageId: string }) => {
+          write(chat, 'report.html', html(text));
+          return publish(a, chat, { ...target, workspaceFile: 'report.html' });
+        };
+        const hotels = await from('hotels', { title: 'Hotels' });
+        const flights = await from('flights', { title: 'Flights' });
+        assert.notEqual(flights.pageId, hotels.pageId);
+        const updated = await from('more hotels', { pageId: hotels.pageId });
+        assert.deepEqual([updated.pageId, updated.revision], [hotels.pageId, 2]);
+        const trains = await from('trains', { title: 'Trains' });
+        assert.deepEqual([trains.created, trains.revision], [true, 1]);
+        for (const [page, title, version] of [
+          [hotels, 'Hotels', 2],
+          [flights, 'Flights', 1],
+          [trains, 'Trains', 1],
+        ] as const) {
+          const saved = await latest(page.pageId);
+          assert.deepEqual([saved.artifact_title, saved.artifact_version], [title, version]);
+        }
+        assert.equal(await count(a), before + 3);
+        for (const page of [hotels, flights, trains]) await a.artifacts.deleteArtifact(page.pageId);
+      });
+
       await t.test('publish takes one .html file of at most 2 MB in UTF-8', async () => {
         const started = await turn(a, 'user');
         write(started, 'notes.txt', 'plain text');
