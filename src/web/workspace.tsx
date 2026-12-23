@@ -141,7 +141,7 @@ export default function WorkspaceView({
     botId?: string;
   } | null>();
   const [chatRequests, setChatRequests] = useState<
-    Array<{ id: string; text: string; botId?: string }>
+    Array<{ id: string; text: string; botId?: string; newChat?: boolean }>
   >([]);
   const ownerId = session.user!.id;
   const openBotId = botIdOf(path);
@@ -222,9 +222,9 @@ export default function WorkspaceView({
   };
   const handleAttachmentRequest = (id: string) =>
     setAttachmentRequests((current) => current.filter((request) => request.id !== id));
-  const askInChat = (text: string, botId?: string) => {
-    setChatRequests((current) => [...current, { id: crypto.randomUUID(), text, botId }]);
-    if (!botId) setTaskChat({});
+  const askInChat = (text: string, botId?: string, newChat = false) => {
+    setChatRequests((current) => [...current, { id: crypto.randomUUID(), text, botId, newChat }]);
+    if (!botId) setTaskChat(newChat ? { fresh: true } : {});
     navigate(botId ? botPath(botId) : '/');
   };
   const handleRequest = (id: string) =>
@@ -400,6 +400,10 @@ export default function WorkspaceView({
                                       onStarted={(id) => setTaskChat({ id })}
                                       {...chatProps}
                                       state={state}
+                                      requestedMessage={chatRequests.find(
+                                        (request) => request.newChat,
+                                      )}
+                                      onRequestHandled={handleRequest}
                                     />
                                   )}
                                 </Suspense>
@@ -428,7 +432,9 @@ export default function WorkspaceView({
                                 onReadLatest={unread.markRead}
                                 onFeedback={onFeedback}
                                 onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
-                                requestedMessage={chatRequests.find((request) => !request.botId)}
+                                requestedMessage={chatRequests.find(
+                                  (request) => !request.botId && !request.newChat,
+                                )}
                                 onRequestHandled={handleRequest}
                                 requestedAttachment={attachmentRequests.find(
                                   (request) => !request.botId,
@@ -496,7 +502,9 @@ export default function WorkspaceView({
                       activity={connected ? state?.activity : undefined}
                     />
                   )}
-                  {path === '/jobs' && <Jobs onAsk={askInChat} />}
+                  {path === '/jobs' && (
+                    <Jobs onAsk={(text, newChat) => askInChat(text, undefined, newChat)} />
+                  )}
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}
                 </Suspense>

@@ -18,6 +18,8 @@ interface TaskChatProps {
   covered?: boolean;
   toolbarActions?: HTMLElement | null;
   onFeedback?(): void;
+  requestedMessage?: { id: string; text: string };
+  onRequestHandled?(id: string): void;
 }
 
 const noMessages: Message[] = [];

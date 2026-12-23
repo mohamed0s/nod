@@ -6574,9 +6574,17 @@ test(
           async () => {
             const { scanPlaces, scanTitles } = await import('../src/server/job-scan-filters.ts');
             const egypt = scanPlaces(['Egypt', 'Remote'], 'Egypt');
-            for (const place of ['Egypt', 'Remote', 'Anywhere', 'Middle East', 'Africa', 'EMEA'])
+            for (const place of [
+              'Egypt',
+              'Cairo',
+              'Remote',
+              'Anywhere',
+              'Middle East',
+              'Africa',
+              'EMEA',
+            ])
               assert.ok(egypt.includes(place), place);
-            for (const place of ['Europe', 'Latin America', 'APAC'])
+            for (const place of ['Europe', 'Berlin', 'Latin America', 'APAC'])
               assert.ok(!egypt.includes(place));
             assert.ok(scanPlaces(['Remote'], 'Synthetic City, Brazil').includes('Latin America'));
             assert.ok(scanPlaces(['uk']).includes('Europe'));

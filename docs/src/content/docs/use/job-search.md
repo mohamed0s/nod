@@ -77,7 +77,7 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 A scan keeps a posting when both match:
 
 - **Its title** contains one of your target roles, or a looser form of it: "DevOps Engineer" also finds "DevOps Specialist", and "Cloud Engineer" also finds "Cloud Security Engineer". Add the other names of your work as roles too, such as Site Reliability Engineer.
-- **Its place** is one of your regions, a wider area that contains your country, such as EMEA or the Middle East, or open to everyone. Remote jobs name who may apply as their place, so "US only" is left out.
+- **Its place** is one of your regions, a main city of your country, a wider area that contains your country, such as EMEA or the Middle East, or open to everyone. Remote jobs name who may apply as their place, so "US only" is left out. When a job names only a smaller town, add that town to your regions.
 
 The job boards in the scan list mostly remote jobs at foreign companies. For local jobs, add your country's job boards and employers under **Careers pages**: a job board's search results work as a page too.
 
@@ -107,7 +107,7 @@ Nod also suggests a few public Telegram job channels for your regions and roles.
 
 ## Postings
 
-The **Postings** tab lists the jobs Nod found, best score first. Search by title, company or place, and filter by status (new, shortlisted, applied, skipped or all), score and source. The number on each status counts what matches your search and filters, and **Show more** goes on until every match is shown. When there are no new postings, **Look for jobs now** asks Nod in chat to look in your sources once. Each posting shows its score (a short check, or **full** for a full score), Nod's one-line reason and where it came from. Its title opens the job in a new tab. A posting Nod [applied to](#applying) shows **Applied on** with the date, the site's reference and its tailored CV, and **Apply chat** opens the chat that applied.
+The **Postings** tab lists the jobs Nod found, best score first. Search by title, company or place, and filter by status (new, shortlisted, applied, skipped or all), score and source. The number on each status counts what matches your search and filters, and **Show more** goes on until every match is shown. **Look for jobs now** opens a chat in which Nod looks in your sources once. Each posting shows its score (a short check, or **full** for a full score), Nod's one-line reason and where it came from. Its title opens the job in a new tab. A posting Nod [applied to](#applying) shows **Applied on** with the date, the site's reference and its tailored CV, and **Apply chat** opens the chat that applied.
 
 Select **Shortlist** or **Skip**, or **Back to new**. Select **I applied** when you applied yourself, for example in your own browser. Your choice stays: the Job radar changes the status of new postings only. If a posting changed since you loaded the list, Nod doesn't save your change and asks you to reload.
 

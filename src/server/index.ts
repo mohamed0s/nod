@@ -92,16 +92,8 @@ if (!desktopMode && process.env.NODE_ENV !== 'production') {
     await vite.close();
   });
 } else {
-  await app.register((await import('@fastify/static')).default, {
-    root: webRoot,
-    index: 'index.html',
-    wildcard: false,
-  });
-  app.setNotFoundHandler((request, reply) =>
-    request.url.startsWith('/api/')
-      ? reply.code(404).send({ error: 'Route not found.' })
-      : reply.sendFile('index.html'),
-  );
+  const { registerWebApp } = await import('./web-app.ts');
+  await registerWebApp(app, webRoot);
 }
 async function shutdown(fenced = false) {
   if (stopping) return;

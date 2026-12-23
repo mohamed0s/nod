@@ -244,7 +244,13 @@ export function PostingCard({
 const lookRequest =
   'Look for new jobs now: read my job sources that are on, import what is new, give each new posting a short check, fully score the five best, and tell me here which ones are worth a look.';
 
-export function Postings({ radar, onAsk }: { radar: boolean; onAsk(text: string): void }) {
+export function Postings({
+  radar,
+  onAsk,
+}: {
+  radar: boolean;
+  onAsk(text: string, newChat?: boolean): void;
+}) {
   const tabsId = useId();
   const [status, setStatus] = useState<StatusFilter>('new');
   const [minScore, setMinScore] = useState('');
@@ -269,6 +275,12 @@ export function Postings({ radar, onAsk }: { radar: boolean; onAsk(text: string)
   const total = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : undefined;
   return (
     <div className="jobs-panel">
+      <div className="jobs-toolbar">
+        <p>Each job once, best score first.</p>
+        <Button size="sm" onClick={() => onAsk(lookRequest, true)}>
+          Look for jobs now
+        </Button>
+      </div>
       <div className="jobs-filters">
         <Tabs
           id={tabsId}
@@ -361,11 +373,6 @@ export function Postings({ radar, onAsk }: { radar: boolean; onAsk(text: string)
                   ? `No new postings.${radar ? ' The Job radar adds new ones each time it runs.' : ''}`
                   : 'No postings here.'}
             </p>
-            {!filtered && status === 'new' && (
-              <Button size="sm" onClick={() => onAsk(lookRequest)}>
-                Look for jobs now
-              </Button>
-            )}
           </div>
         )}
       </div>

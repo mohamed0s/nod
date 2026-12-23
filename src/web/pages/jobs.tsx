@@ -927,14 +927,14 @@ const edited: Array<{ name: JobView; panel: ReactNode }> = [
   { name: 'templates', panel: <Templates /> },
 ];
 
-export function Jobs({ onAsk }: { onAsk(text: string): void }) {
+export function Jobs({ onAsk }: { onAsk(text: string, newChat?: boolean): void }) {
   const tabsId = useId();
   const address = useJobsAddress();
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
   const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
   const unsaved = useUnsavedJobs();
-  const ask = (text: string) => unsaved.leaving(() => onAsk(text));
+  const ask = (text: string, newChat?: boolean) => unsaved.leaving(() => onAsk(text, newChat));
   const [opened, setOpened] = useState<ReadonlySet<JobView>>(new Set());
   if (!opened.has(view)) setOpened(new Set([...opened, view]));
   const label = (name: string, tab: string) =>

@@ -11,6 +11,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { registerCompression } from '../src/server/compression.ts';
+import { registerWebApp } from '../src/server/web-app.ts';
 import { parseIntoClientConfig } from 'pg-connection-string';
 import type { Agent, RuntimeContext, RuntimeResult } from '../src/ports/agent.ts';
 import type { Artifact, AppState, MessageHistoryPage } from '../src/shared/contracts.ts';
@@ -50,8 +51,7 @@ test('web assets and the entry page use compression but only versioned assets st
     await writeFile(join(root, file + '.br'), brotli);
     await registerCompression(app, { root });
     await rm(join(root, file + '.br'));
-    await app.register(fastifyStatic, { root, wildcard: false });
-    app.setNotFoundHandler((_request, reply) => reply.sendFile('index.html'));
+    await registerWebApp(app, root);
     app.get('/api/download', (_, reply) =>
       reply
         .type('application/javascript')
@@ -140,6 +140,17 @@ test('web assets and the entry page use compression but only versioned assets st
     assert.equal(local.headers['content-encoding'], undefined);
     assert.match(String(local.headers['cache-control']), /immutable/);
     assert.deepEqual(local.rawPayload, source);
+    const rebuilt = Buffer.from('const rebuilt = true;');
+    await writeFile(join(root, 'assets/app-Rebuilt1.js'), rebuilt);
+    await writeFile(join(root, 'private.txt'), 'not a built file');
+    const newer = await app.inject({ url: '/assets/app-Rebuilt1.js' });
+    assert.equal(newer.statusCode, 200);
+    assert.match(String(newer.headers['content-type']), /javascript/);
+    assert.deepEqual(newer.rawPayload, rebuilt);
+    assert.equal((await app.inject({ url: '/assets/app-Missing1.js' })).statusCode, 404);
+    assert.equal((await app.inject({ url: '/api/missing' })).statusCode, 404);
+    for (const outside of ['/assets/../private.txt', '/assets/%2e%2e/private.txt'])
+      assert.doesNotMatch((await app.inject({ url: outside })).body, /not a built file/);
     const range = await app.inject({
       url,
       headers: { 'accept-encoding': 'br', range: 'bytes=4-1200' },

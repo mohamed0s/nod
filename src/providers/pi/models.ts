@@ -53,6 +53,7 @@ import {
   waitOutLimits,
   type RequestPatience,
 } from './request-wait.ts';
+import { runWrittenCalls } from './written-calls.ts';
 import {
   ModelRequestError,
   PreparationLimitError,
@@ -1790,12 +1791,14 @@ export async function createPiModelRuntime(
     }
     return events;
   };
-  runtime.streamSimple = waitOutLimits(runtime.streamSimple, {
-    connection: access.connectionId ?? provider,
-    patience,
-    facts: (message) => requestFacts.get(message),
-    waiting,
-  }) as typeof runtime.streamSimple;
+  runtime.streamSimple = runWrittenCalls(
+    waitOutLimits(runtime.streamSimple, {
+      connection: access.connectionId ?? provider,
+      patience,
+      facts: (message) => requestFacts.get(message),
+      waiting,
+    }),
+  ) as typeof runtime.streamSimple;
   const model = runtime.getModel(provider, access.definition.choice.id);
   if (!model) throw new Error('The selected model is unavailable. Refresh the model list.');
   return {

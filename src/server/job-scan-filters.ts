@@ -34,6 +34,7 @@ const aliases: Record<string, string> = {
   uk: 'GB',
   britain: 'GB',
   england: 'GB',
+  us: 'US',
   usa: 'US',
   america: 'US',
   turkey: 'TR',
@@ -52,6 +53,11 @@ const countries = new Map([
 
 const openToAll = ['Remote', 'Anywhere', 'Worldwide', 'Global'];
 
+const mainCities = (code: string) =>
+  ((new Intl.Locale(`und-${code}`) as { getTimeZones?(): string[] }).getTimeZones?.() ?? [])
+    .map((zone) => zone.split('/'))
+    .flatMap((parts) => (parts.length === 2 ? parts[1]!.replaceAll('_', ' ') : []));
+
 export function scanPlaces(regions: string[], home = '') {
   const codes = [...regions, ...home.split(/[,/·|]/)].flatMap(
     (place) => countries.get(fold(place)) ?? [],
@@ -59,7 +65,7 @@ export function scanPlaces(regions: string[], home = '') {
   const wider = areas
     .filter(([, list]) => codes.some((code) => list.split(' ').includes(code)))
     .flatMap(([labels]) => labels);
-  const own = codes.map((code) => countryNames.of(code) ?? code);
+  const own = codes.flatMap((code) => [countryNames.of(code) ?? code, ...mainCities(code)]);
   return [...new Set([...regions, ...own, ...openToAll, ...wider])];
 }
 

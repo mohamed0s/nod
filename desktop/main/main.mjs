@@ -330,6 +330,7 @@ let stopWakeMonitor;
 let disposeArtifactFiles;
 let closingEngine = false;
 let keepEngineWindows = false;
+let engineRestartWaiting = false;
 let stopSourceWatch;
 let webBuild;
 let webReload;
@@ -3391,6 +3392,12 @@ async function restartForUpdate() {
 }
 
 async function restartForSource() {
+  const result = await restartForChanges();
+  engineRestartWaiting = result.outcome === 'waiting';
+  return result;
+}
+
+async function restartForChanges() {
   await preparing;
   if (quitting || remoteConnection || status.phase === 'updating') return { outcome: 'skipped' };
   if (!engine && status.phase === 'error')
@@ -3469,7 +3476,8 @@ function reloadWebApp(wait = 300) {
       (window) => !window.isDestroyed() && !pendingRenderers.has(window),
     );
     if (quitting || !windows.length) return;
-    if (!engineBound || closingEngine || status.phase !== 'ready') return reloadWebApp(1000);
+    if (!engineBound || closingEngine || engineRestartWaiting || status.phase !== 'ready')
+      return reloadWebApp(1000);
     const typed = Math.max(
       0,
       ...windows.map((window) => keyboardInput.get(window.webContents) ?? 0),
