@@ -6976,6 +6976,7 @@ test(
     let refuseRename = false;
     let notModified = false;
     let failText: string | undefined;
+    let botText: string | undefined;
     const gone = new Set<number>();
     const created: Record<string, unknown>[] = [];
     const renamed: Record<string, unknown>[] = [];
@@ -7092,6 +7093,11 @@ test(
       submit: async (text, sourceId, client, channel, ...rest) => {
         const [, , replyToMessageId, , , , sessionId] = rest;
         if (text === failText) throw new Error('Synthetic turn queue failure.');
+        if (text === botText)
+          throw Object.assign(new Error('That message belongs to another chat.'), {
+            statusCode: 409,
+            code: 'chat_mismatch',
+          });
         submitted.push({ replyToMessageId, sessionId });
         const task =
           sessionId ??
@@ -7387,6 +7393,21 @@ test(
         [method, topic + 1, topic - 699],
       );
     }
+
+    botText = 'Answer to a bot from the phone';
+    assert.equal((await receive(botText)).turn_id, null);
+    assert.ok(sent.some((body) => /belongs to one of your bots/.test(String(body.text))));
+    botText = undefined;
+    assert.ok((await receive('The next message still gets in')).turn_id);
+    assert.deepEqual(
+      (await pool.query("SELECT 1 FROM channel_inbox WHERE state='pending'")).rowCount,
+      0,
+    );
+
+    await pool.query('UPDATE tasks SET bot_id=$2 WHERE id=$1', [taskId, randomUUID()]);
+    await receive('Written in the topic of a chat that is a bot now', 704);
+    assert.ok(submitted.at(-1)?.sessionId);
+    assert.equal(submitted.at(-1)?.replyToMessageId, undefined);
   },
 );
 

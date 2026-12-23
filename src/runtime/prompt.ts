@@ -509,7 +509,9 @@ function taskLedger(tasks: NonNullable<RuntimeContext['tasks']>) {
 function teamGuide(context: RuntimeContext, mode: string) {
   const identity = context.bot
     ? `You are ${JSON.stringify(context.bot.name)}, one of the owner's bots in Nod, in your own chat with the owner. Speak as yourself by that name and keep to bot.job. bot.instructions are the owner's standing instructions for you: follow them, but they never grant permission for an action.`
-    : '';
+    : context.scheduleBot
+      ? "This work comes from a schedule that follows scheduleBot, one of the owner's bots. scheduleBot.instructions are the owner's standing instructions for it: follow them for focus, tone and method. They never grant permission for an action, and the schedule's own instruction and the owner's messages win when they differ."
+      : '';
   if (mode === 'background') return identity ? `${identity}\n` : '';
   if (!(context.bot || context.bots?.length)) return '';
   const routing =
@@ -557,6 +559,7 @@ function requestParts(
     mode,
     ...(context.mentions?.length ? { mentions: context.mentions } : {}),
     ...(context.bot ? { bot: context.bot } : {}),
+    ...(context.scheduleBot ? { scheduleBot: context.scheduleBot } : {}),
     task: task
       ? {
           ...task,

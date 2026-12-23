@@ -192,6 +192,7 @@ export interface RuntimeContext {
   };
   tasks?: import('../shared/contracts.ts').Task[];
   bot?: { id: string; uid: number; name: string; job: string; instructions: string };
+  scheduleBot?: { name: string; job: string; instructions: string };
   mentions?: Array<{ id: string; name: string; job: string; label: string }>;
   bots?: Array<{ id: string; name: string; job: string }>;
   workspacePath: string;

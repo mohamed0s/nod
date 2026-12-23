@@ -530,6 +530,15 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     );
   }
 
+  async function threadIdNow(client: PoolClient): Promise<string | null> {
+    if (options.activeThread) return (await options.activeThread(client)).id;
+    const { rows } = await client.query<{ id: string }>(
+      'SELECT id FROM threads WHERE owner_id=$1 AND archived_at IS NULL',
+      [ownerId],
+    );
+    return rows[0]?.id ?? null;
+  }
+
   async function replyWithoutTurn(
     client: PoolClient,
     inbox: ChannelIdentity & {
@@ -726,7 +735,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       await pool.query<{ id: string | null; notice: boolean | null }>(
         `WITH topic AS (
            SELECT c.owner_id,c.provider,c.account_id,c.sender_id,c.topic_id,t.id AS task_id,t.message_id AS start_id,th.id AS thread_id
-           FROM channel_topics c JOIN tasks t ON t.id=c.task_id AND t.owner_id=c.owner_id
+           FROM channel_topics c JOIN tasks t ON t.id=c.task_id AND t.owner_id=c.owner_id AND t.bot_id IS NULL
            JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
            JOIN threads th ON th.id=u.thread_id AND th.owner_id=t.owner_id AND th.archived_at IS NULL
            WHERE c.owner_id=$1 AND c.provider=$2 AND c.account_id=$3 AND c.sender_id=$4 AND c.topic_id=$5),
@@ -1539,17 +1548,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       if (!topic && !replyToMessageId && answer && (await latestOutbox(client))?.bot)
         throw replyTargetChanged;
       if (hiddenNow && retiredBeforeAnswer && !command && retiredAnswer === 'uncertain') {
-        const threadId =
-          currentThread?.id ??
-          (options.activeThread
-            ? (await options.activeThread(client)).id
-            : ((
-                await client.query(
-                  'SELECT id FROM threads WHERE owner_id=$1 AND archived_at IS NULL',
-                  [ownerId],
-                )
-              ).rows[0]?.id ?? null));
-        await saveReply(client, row.source_id, threadId, {
+        await saveReply(client, row.source_id, currentThread?.id ?? (await threadIdNow(client)), {
           text: 'That confirmation has expired. Please send your request again as a new message.',
         });
         await client.query(
@@ -1646,6 +1645,18 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       return { acceptedChannel: inserted ? row.provider : undefined };
     }, pool).catch(async (cause) => {
       if (cause === replyTargetChanged) return true;
+      if (cause instanceof Error && 'code' in cause && cause.code === 'chat_mismatch')
+        return transaction(async (client) => {
+          const { rowCount } = await client.query(
+            "UPDATE channel_inbox SET state='submitted',channel=$3 WHERE source_id=$1 AND owner_id=$2 AND state='pending'",
+            [pending.source_id, ownerId, channel],
+          );
+          if (rowCount)
+            await saveReply(client, pending.source_id, await threadIdNow(client), {
+              text: 'That message belongs to one of your bots, so I did nothing with your reply. Open the bot in the Nod app, or send it again as a new message.',
+            });
+          return true;
+        }, pool);
       if (
         retiredBeforeAnswer ||
         !replyToMessageId ||

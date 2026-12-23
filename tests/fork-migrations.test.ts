@@ -20,7 +20,9 @@ const oldTables = `
     agent_id uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     use_agent_model boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now()
   );
+  CREATE TABLE rooms (id uuid PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, owner_id text NOT NULL);
   CREATE TABLE room_members (session_id uuid PRIMARY KEY, owner_id text NOT NULL, room_id uuid NOT NULL);
+  CREATE TABLE channel_topics (owner_id text NOT NULL, topic_id text NOT NULL, task_id uuid NOT NULL);
   CREATE FUNCTION turns_room() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
   CREATE TRIGGER turns_session_room BEFORE INSERT ON turns FOR EACH ROW EXECUTE FUNCTION turns_room();
 `;
@@ -74,12 +76,23 @@ test(
         );
         return { turn, message };
       };
-      const [scoutChat, looseChat] = [randomUUID(), randomUUID()];
-      const [mine, loose, main] = [
+      const [scoutChat, looseChat, roomChat] = [randomUUID(), randomUUID(), randomUUID()];
+      const [mine, loose, main, room] = [
         await chat(scoutChat, chosen),
         await chat(looseChat),
         await chat(thread),
+        await chat(roomChat),
       ];
+      await db.pool.query('INSERT INTO rooms VALUES($1,$2)', [roomChat, ownerId]);
+      for (const [topic, session] of [
+        ['701', scoutChat],
+        ['702', looseChat],
+      ])
+        await db.pool.query('INSERT INTO channel_topics VALUES($1,$2,$3)', [
+          ownerId,
+          topic,
+          session,
+        ]);
       const [scout, plain] = [randomUUID(), randomUUID()];
       const purpose = 'Finds synthetic listings every morning. '.repeat(3).trim();
       await db.pool.query(
@@ -88,7 +101,8 @@ test(
            ($2,$3,'Nod','','',NULL,'🤖',now())`,
         [scout, plain, ownerId, purpose, scoutChat],
       );
-      await db.pool.query('INSERT INTO agent_chats VALUES($1,$2,$3)', [ownerId, scout, scoutChat]);
+      for (const session of [scoutChat, roomChat])
+        await db.pool.query('INSERT INTO agent_chats VALUES($1,$2,$3)', [ownerId, scout, session]);
       const [follows, keeps] = [randomUUID(), randomUUID()];
       for (const [id, own] of [
         [follows, true],
@@ -126,19 +140,24 @@ test(
       assert.equal(await botOf('tasks', scoutChat), scout);
       assert.equal(await botOf('turns', mine.turn), scout);
       assert.equal(await botOf('messages', mine.message), scout);
-      for (const other of [loose, main]) {
+      for (const other of [loose, main, room]) {
         assert.equal(await botOf('turns', other.turn), null);
         assert.equal(await botOf('messages', other.message), null);
       }
       assert.equal(await botOf('tasks', looseChat), null);
-      const schedule = (id: string) => one('SELECT bot_id,model FROM schedules WHERE id=$1', [id]);
-      assert.deepEqual(await schedule(follows), { bot_id: scout, model: null });
-      assert.equal((await schedule(keeps)).bot_id, scout);
+      assert.equal(await botOf('tasks', roomChat), null);
+      assert.deepEqual((await db.pool.query('SELECT topic_id FROM channel_topics')).rows, [
+        { topic_id: '702' },
+      ]);
+      const schedule = (id: string) => one('SELECT * FROM schedules WHERE id=$1', [id]);
+      const named = { owner_id: ownerId, title: 'Synthetic run', guide_bot_id: scout };
+      assert.deepEqual(await schedule(follows), { id: follows, ...named, model: chosen });
+      assert.deepEqual(await schedule(keeps), { id: keeps, ...named, model: null });
 
       await db.pool.query("UPDATE bots SET archived_at=now(),name='Gone' WHERE id=$1", [scout]);
-      await db.pool.query('UPDATE schedules SET bot_id=NULL WHERE id=$1', [keeps]);
+      await db.pool.query('UPDATE schedules SET guide_bot_id=NULL WHERE id=$1', [keeps]);
       assert.equal(await migrateAgents(db.pool, ownerId), 0);
-      assert.equal((await schedule(keeps)).bot_id, null);
+      assert.equal((await schedule(keeps)).guide_bot_id, null);
       assert.equal((await one('SELECT count(*)::int AS n FROM bots', [])).n, 2);
       assert.equal((await one('SELECT count(*)::int AS n FROM agents', [])).n, 2);
       assert.equal((await one('SELECT count(*)::int AS n FROM agent_schedules', [])).n, 2);
