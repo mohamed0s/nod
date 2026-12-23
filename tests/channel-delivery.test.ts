@@ -4868,7 +4868,7 @@ test(
   async (t) => {
     const { createActivity } = await import('../src/server/activity.ts');
     const { pool, threadId, receive, turnOf, reply, create } = await outboxFixture(t);
-    await pool.query(`ALTER TABLE turns ADD COLUMN IF NOT EXISTS bot_id uuid;
+    await pool.query(`ALTER TABLE turns ADD COLUMN IF NOT EXISTS bot_id uuid, ADD COLUMN IF NOT EXISTS bot_room_id uuid;
       CREATE TABLE turn_events(id uuid DEFAULT gen_random_uuid(),turn_id uuid,type text,summary text,site text,detail text,call_id uuid,run_id uuid,created_at timestamptz DEFAULT clock_timestamp());`);
     const channels = await create();
     const activity = createActivity({ pool, ownerId: 'local-development' });
