@@ -6419,13 +6419,20 @@ test(
 
           const { id, companyId } = await logged(person('gone-one', 'Gone Example', 'accepted'));
           await logged(person('gone-two', 'Gone Example', 'invited'));
+          await logged(person('gone-three', 'Gone Example', 'invited', ago(2 * day)));
+          const invites = async () => {
+            const { today, week } = (await body('GET', '/api/jobs/companies', undefined, q))
+              .invites;
+            return [today, week];
+          };
+          const sent = await invites();
           assert.equal((await request(p, 'DELETE', `/api/jobs/people/${id}`)).statusCode, 404);
           await body('DELETE', `/api/jobs/people/${id}`, undefined, q);
           assert.deepEqual(
-            (await pageOf(companyId)).people.map(
-              (entry: { profileKey: string }) => entry.profileKey,
-            ),
-            ['gone-two'],
+            (await pageOf(companyId)).people
+              .map((entry: { profileKey: string }) => entry.profileKey)
+              .sort(),
+            ['gone-three', 'gone-two'],
           );
           const chat = randomUUID();
           await db.pool.query(
@@ -6439,10 +6446,11 @@ test(
           const path = `/api/jobs/companies/${companyId}`;
           assert.equal((await request(p, 'DELETE', path)).statusCode, 404);
           assert.equal((await request(q, 'DELETE', path)).statusCode, 409);
-          assert.equal((await pageOf(companyId)).people.length, 1);
+          assert.equal((await pageOf(companyId)).people.length, 2);
           await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
           await body('DELETE', path, undefined, q);
           assert.equal((await request(q, 'GET', path)).statusCode, 404);
+          assert.deepEqual(await invites(), sent);
           assert.deepEqual(await all(), []);
           assert.equal((await scan(jobs)).new, 0);
           assert.equal(await q.jobs.initialize(), 0);

@@ -686,9 +686,9 @@ export function createJobCompanies(options: {
     const zone = await options.timeZone();
     const now = new Date();
     const { rows } = await client.query<{ today: number; week: number }>(
-      `SELECT count(*) FILTER (WHERE invited_at>=$2)::int AS today,
-         count(*) FILTER (WHERE invited_at>=$3)::int AS week
-       FROM job_people WHERE owner_id=$1`,
+      `SELECT count(*) FILTER (WHERE at>=$2)::int AS today,count(*) FILTER (WHERE at>=$3)::int AS week
+       FROM (SELECT invited_at AS at FROM job_people WHERE owner_id=$1
+         UNION ALL SELECT created_at FROM job_events WHERE owner_id=$1 AND kind='deleted_invite') sent`,
       [ownerId, localDayStart(zone, now), localDayStart(zone, now, 6)],
     );
     return rows[0] ?? { today: 0, week: 0 };
@@ -1468,6 +1468,12 @@ export function createJobCompanies(options: {
   }
 
   async function removePeople(client: Query, ids: string[]) {
+    await client.query(
+      `INSERT INTO job_events(id,owner_id,kind,source,source_ref,created_at)
+       SELECT gen_random_uuid(),owner_id,'deleted_invite','deleted-invite',id::text,invited_at FROM job_people
+       WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND invited_at>now()-interval '8 days' ON CONFLICT DO NOTHING`,
+      [ownerId, ids],
+    );
     await client.query(
       `DELETE FROM job_events WHERE owner_id=$1 AND source IN ('draft','accept','accept-missing')
          AND source_ref=ANY($2::text[])`,
