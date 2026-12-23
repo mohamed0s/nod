@@ -7,7 +7,7 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import { repair } from './memory-lint.ts';
 import { applyOps, type Rejection } from './memory-ops.ts';
 import { localTimestamp } from '../shared/date-locale.ts';
-import { indexLayout, pathOf, unsafe } from './memory-tree.ts';
+import { indexLayout, unsafe } from './memory-tree.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { chatsReady, messageChatSql } from './chat-scope.ts';
 import {
@@ -164,16 +164,20 @@ export function createMemoryLearning(options: {
     const result = await options.memory.edit((fresh) => {
       if (fresh.reflected !== tree.reflected) return;
       const operations = proposals.flatMap(({ reader, messages, ops }) =>
-        learnWithin(fresh, privacy, reader, (mine) => {
-          const known = new Set(mine.entries.map(pathOf));
-          const { applied } = applyOps(mine, ops, messages, new Date().toISOString());
-          const chats = new Map(messages.map((message) => [message.id, message.bot_id]));
-          for (const entry of mine.entries) {
-            const bot = known.has(pathOf(entry)) ? undefined : chats.get(entry.sources[0] ?? '');
-            if (bot) entry.bot = bot;
-          }
-          return applied;
-        }),
+        learnWithin(
+          fresh,
+          privacy,
+          reader,
+          (mine) =>
+            applyOps(
+              mine,
+              ops,
+              messages,
+              new Date().toISOString(),
+              'inferred',
+              (message) => message.bot_id,
+            ).applied,
+        ),
       );
       fresh.reflected = mark;
       fresh.retries = 0;
@@ -267,6 +271,7 @@ export function createMemoryLearning(options: {
             ordered,
             new Date().toISOString(),
             'stated',
+            () => chat,
           );
           if (rejected.length) throw new Error(`Nothing was saved. ${notSaved(rejected)}`);
           return applied;

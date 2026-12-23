@@ -725,6 +725,47 @@ test(
         assert.equal((await learned(bird))?.bot, scout);
         assert.equal((await learned(tea))?.bot, undefined);
 
+        const stork = 'The code bird is a stork.';
+        const swap = async (text: string, found: string) => {
+          const path = `about/${(await learned(found))!.slug}`;
+          const [add] = adds([text]).ops;
+          return {
+            ops: [
+              { op: 'archive', path, reason: 'contradicted', m: [1], quote: text },
+              { ...add, slug: path.slice(6) },
+            ],
+          };
+        };
+        await say(scout, stork);
+        await pool.query(
+          "UPDATE messages SET created_at=now()-CASE WHEN text=$1 THEN interval '11 minutes' ELSE interval '2 hours' END WHERE text=ANY($2::text[])",
+          [stork, [stork, bird, tea]],
+        );
+        await application.memory.edit((tree) => {
+          const hourAgo = new Date(Date.now() - 3_600_000).toISOString().slice(0, -1);
+          tree.reflected = `${hourAgo}000Z/00000000-0000-0000-0000-000000000000`;
+        });
+        const { slug } = (await learned(bird))!;
+        await hourly(() => swap(stork, bird));
+        assert.equal(await learned(bird), undefined);
+        assert.deepEqual(
+          [(await learned(stork))?.slug, (await learned(stork))?.bot],
+          [slug, scout],
+        );
+
+        const crane = 'The code bird is a crane.';
+        const swapped = await swap(crane, stork);
+        learn = (task) => (task === 'remember' ? swapped : {});
+        await say(
+          scout,
+          crane,
+          async (call) => void (await call('memory', { action: 'memory_learn', args: {} })),
+        );
+        assert.deepEqual(
+          [(await learned(crane))?.slug, (await learned(crane))?.bot],
+          [slug, scout],
+        );
+
         const created = await request('POST', '/api/bots', {
           name: 'Fresh',
           model: { connectionId: randomUUID(), modelId: 'fixture', effort: 'medium' },
