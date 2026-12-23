@@ -339,7 +339,7 @@ export function Postings() {
   );
 }
 
-export function Sources() {
+export function Sources({ onAsk }: { onAsk(text: string): void }) {
   const format = useDateFormat();
   const data = usePageData<JobSourcesView>(sourcesPath);
   const [name, setName] = useState('');
@@ -496,7 +496,7 @@ export function Sources() {
           ))}
         </ul>
       </section>
-      <JobMail />
+      <JobMail onAsk={onAsk} />
     </div>
   );
 }

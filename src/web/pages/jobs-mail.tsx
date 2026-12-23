@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import type { JobMailCount, JobMailView } from '../../shared/job-mail';
-import { Field, Loading, Notice } from '../ui/ui';
+import { Button, Field, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { navigate } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 
-const mailPath = '/api/jobs/mail';
+export const mailPath = '/api/jobs/mail';
+const setupPath = '/api/jobs/setup';
+const scheduleRequest = (address: string) =>
+  `Set up the Job mail schedule: check my job mail in ${address} every 30 minutes from 8:00 to 22:30, and message me only about accepts or replies you can't match, or a problem. That's the Gmail account linked to my LinkedIn; I chose it on the Jobs page.`;
 
 export function refreshJobMail() {
   void pageDataCache.refresh(mailPath, true);
@@ -27,14 +31,11 @@ const countLabels: Array<[JobMailCount, string, string]> = [
   ['unreadable', 'unreadable', 'unreadable'],
 ];
 
-export function JobMail() {
-  const format = useDateFormat();
-  const data = usePageData<JobMailView>(mailPath);
+type Ask = (text: string) => void;
+
+export function MailSetup({ view, onAsk }: { view: JobMailView; onAsk: Ask }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  if (data.error) return <Notice>Could not load the job mail settings. {data.error}</Notice>;
-  if (!data.data) return <Loading label="Loading job mail…" />;
-  const view = data.data;
   const choose = async (account: string) => {
     setBusy(true);
     setError('');
@@ -43,14 +44,87 @@ export function JobMail() {
         method: 'PUT',
         body: JSON.stringify({ account: account || null, revision: view.revision }),
       });
-      data.update(() => next);
+      pageDataCache.update<JobMailView>(mailPath, () => next);
+      void pageDataCache.refresh(setupPath, true);
     } catch (cause) {
       setError(errorMessage(cause));
-      void data.refresh();
+      refreshJobMail();
     } finally {
       setBusy(false);
     }
   };
+  const { account, schedule } = view;
+  return (
+    <>
+      {view.accounts.length ? (
+        <Field
+          label="Gmail account linked to LinkedIn"
+          hint="Nod never guesses: it reads job mail only in the account you choose."
+        >
+          <select
+            className="input"
+            value={account?.id ?? ''}
+            disabled={busy}
+            onChange={(event) => void choose(event.target.value)}
+          >
+            <option value="">Not chosen</option>
+            {view.accounts.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.address}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : (
+        <div className="jobs-actions jobs-mail-setup">
+          <span className="jobs-meta">Connect the Gmail account linked to your LinkedIn.</span>
+          <Button size="sm" variant="secondary" onClick={() => navigate('/apps')}>
+            Open Apps
+          </Button>
+        </div>
+      )}
+      {view.accountGone && (
+        <Notice>
+          The account you chose isn't connected anymore. Reconnect it on the Apps page, or choose
+          another.
+        </Notice>
+      )}
+      <div className="jobs-actions jobs-mail-setup">
+        <span className="jobs-meta">
+          {schedule?.enabled
+            ? `Schedule "${schedule.title}" is on. It checks every 30 minutes and skips the run when the account has no new mail.`
+            : schedule
+              ? `Schedule "${schedule.title}" is paused, so Nod doesn't notice accepts by email.`
+              : account
+                ? 'The button asks Nod in chat to check it every 30 minutes from 8:00 to 22:30.'
+                : 'Choose the account first. Then Nod can check it every 30 minutes.'}
+        </span>
+        {schedule && !schedule.enabled && (
+          <Button size="sm" variant="secondary" onClick={() => navigate('/tasks')}>
+            Open Scheduled
+          </Button>
+        )}
+        {!schedule && (
+          <Button
+            size="sm"
+            disabled={!account || busy}
+            onClick={() => account && onAsk(scheduleRequest(account.address))}
+          >
+            Check it every 30 minutes
+          </Button>
+        )}
+      </div>
+      {error && <Notice>{error}</Notice>}
+    </>
+  );
+}
+
+export function JobMail({ onAsk }: { onAsk: Ask }) {
+  const format = useDateFormat();
+  const data = usePageData<JobMailView>(mailPath);
+  if (data.error) return <Notice>Could not load the job mail settings. {data.error}</Notice>;
+  if (!data.data) return <Loading label="Loading job mail…" />;
+  const view = data.data;
   const run = view.lastRun;
   const counts = run
     ? countLabels.flatMap(([key, one, many]) =>
@@ -65,39 +139,7 @@ export function JobMail() {
         contacted, in the Gmail account linked to your LinkedIn. It only records them and tells you:
         it never replies or changes your calendar.
       </p>
-      {view.accounts.length ? (
-        <Field
-          label="Gmail account linked to LinkedIn"
-          hint="Nod never guesses: it reads job mail only in the account you choose."
-        >
-          <select
-            className="input"
-            value={view.account?.id ?? ''}
-            disabled={busy}
-            onChange={(event) => void choose(event.target.value)}
-          >
-            <option value="">Not chosen</option>
-            {view.accounts.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {entry.address}
-              </option>
-            ))}
-          </select>
-        </Field>
-      ) : (
-        <p className="muted">Connect Gmail on the Apps page to read job mail.</p>
-      )}
-      {view.accountGone && (
-        <Notice>
-          The account you chose isn't connected anymore. Reconnect it on the Apps page, or choose
-          another.
-        </Notice>
-      )}
-      <p className="jobs-meta">
-        {view.schedule
-          ? `Schedule "${view.schedule.title}" is ${view.schedule.enabled ? 'on' : 'paused'}. It checks every 30 minutes and skips the run when the account has no new mail.`
-          : 'No Job mail schedule yet. Ask Nod in chat to check your job mail every 30 minutes.'}
-      </p>
+      <MailSetup view={view} onAsk={onAsk} />
       {run ? (
         <>
           <p className="jobs-meta">
@@ -117,7 +159,6 @@ export function JobMail() {
       ) : (
         <p className="muted">Nod hasn't read job mail yet.</p>
       )}
-      {error && <Notice>{error}</Notice>}
     </section>
   );
 }

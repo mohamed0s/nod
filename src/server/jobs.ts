@@ -42,6 +42,7 @@ import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
 import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } from './job-mail.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
+import { createApplyRule, jobRuleTables } from './job-rule.ts';
 import { careerOpsFiles, scanConfig, scanSummary } from './jobs-files.ts';
 import { failure, parse, rootedIn as lineage, type Query, type TurnRef } from './jobs-shared.ts';
 import { lockKey } from './locks.ts';
@@ -712,11 +713,13 @@ export function createJobs(options: {
     const profile = await profileState(client);
     const saved = await savedTemplates(client);
     const missing = missingProfile(profile.profile, saved);
+    const jobMail = await mail.view(client);
     return {
       items: [
         { key: 'cv', done: Boolean(main?.markdown) },
         { key: 'profile', done: !missing.length, missing },
         { key: 'templates', done: saved.length > 0 },
+        { key: 'mail', done: Boolean(jobMail.account && jobMail.schedule?.enabled) },
       ],
       mainCv: main ? { id: main.id, label: main.label, status: cvView(main).status } : null,
     };

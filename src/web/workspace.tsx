@@ -492,7 +492,7 @@ export default function WorkspaceView({
                       activity={connected ? state?.activity : undefined}
                     />
                   )}
-                  {path === '/jobs' && <Jobs />}
+                  {path === '/jobs' && <Jobs onAsk={askInChat} />}
                   {path === '/pages' && <Pages />}
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}

@@ -5883,6 +5883,33 @@ test(
           assert.equal((await profileStep()).done, true);
         });
 
+        await t.test('job mail stays a step until it has an account and a schedule', async () => {
+          const k = owner('synthetic-owner-k', false, {
+            mailboxes: async () => [{ id: 'gmail-one', address: 'sam@example.com' }],
+          });
+          await k.app.ready();
+          const done = async () =>
+            (await body('GET', '/api/jobs/setup', undefined, k)).items.find(
+              (item: { key: string }) => item.key === 'mail',
+            ).done;
+          const id = randomUUID();
+          await db.pool.query(
+            `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone) VALUES($1,$2,'Job mail','synthetic','*/30 8-22 * * *','UTC')`,
+            [id, k.ownerId],
+          );
+          await db.pool.query('INSERT INTO job_profile(owner_id,mail_schedule_id) VALUES($1,$2)', [
+            k.ownerId,
+            id,
+          ]);
+          assert.equal(await done(), false);
+          const { revision } = await body('GET', '/api/jobs/mail', undefined, k);
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-one', revision }, k);
+          assert.equal(await done(), true);
+          await db.pool.query('UPDATE schedules SET enabled=false WHERE id=$1', [id]);
+          assert.equal(await done(), false);
+          await k.app.close();
+        });
+
         const saveProfile = async (change: Record<string, unknown>) => {
           const page = await body('GET', '/api/jobs/profile');
           return request(p, 'PUT', '/api/jobs/profile', {

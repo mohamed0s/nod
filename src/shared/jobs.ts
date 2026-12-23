@@ -280,7 +280,7 @@ export function missingProfile(profile: JobProfile, templates: Array<Pick<JobTem
 
 export type JobSetup = {
   items: Array<
-    | { key: 'cv' | 'templates'; done: boolean }
+    | { key: 'cv' | 'templates' | 'mail'; done: boolean }
     | {
         key: 'profile';
         done: boolean;

@@ -1820,5 +1820,11 @@ export function createJobMail(options: {
     });
   }
 
-  return { handles, execute, registerRoutes, report: (since: Date) => report(pool, since) };
+  return {
+    handles,
+    execute,
+    registerRoutes,
+    view,
+    report: (since: Date) => report(pool, since),
+  };
 }

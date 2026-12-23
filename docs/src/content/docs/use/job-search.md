@@ -257,11 +257,11 @@ It reads no other email for this, and it never replies to one, messages anyone, 
 
 ### The mailbox
 
-Nod reads job mail only in the Gmail account you linked to LinkedIn. Choose it once on the **Sources** tab, under **Job mail**, or tell Nod in chat. Nod never guesses it, even when you have one Gmail account connected.
+Nod reads job mail only in the Gmail account you linked to LinkedIn. Choose it once on the **Sources** tab, under **Job mail**, or tell Nod in chat. Nod never guesses it, even when you have one Gmail account connected. Until the account is chosen and the schedule is on, **Get started** at the top of the page keeps the step, because job mail is the main way Nod notices an accept.
 
 ### The Job mail schedule
 
-Once your Gmail is connected and you invited someone, Nod offers the **Job mail** schedule once, in chat or in a Job radar message: every 30 minutes from 08:00 to 22:30 in your time zone, it checks that account for job mail since the last run, and up to 14 days back after a pause. It watches the account, so when no new mail arrived, the run is skipped without a model call. Pausing automatic preparation doesn't stop it: the watch checks the account itself. Like any schedule, you change or pause it on the **Scheduled** page.
+Choose the account, then select **Check it every 30 minutes**, in **Get started** or on the **Sources** tab: it sends Nod the request in chat, and Nod makes the **Job mail** schedule there. Once your Gmail is connected and you invited someone, Nod also offers the schedule once, in chat or in a Job radar message: every 30 minutes from 08:00 to 22:30 in your time zone, it checks that account for job mail since the last run, and up to 14 days back after a pause. It watches the account, so when no new mail arrived, the run is skipped without a model call. Pausing automatic preparation doesn't stop it: the watch checks the account itself. Like any schedule, you change or pause it on the **Scheduled** page.
 
 Each run asks Nod's server to read the job mail. The server searches the account itself, through your Gmail connection, and matches the emails without a model, so their text never passes through the conversation and the model can't supply emails of its own. Nod messages you only about an accept or reply it couldn't match, or a problem.
 

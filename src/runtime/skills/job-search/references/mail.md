@@ -10,6 +10,8 @@ The owner may have several Gmail accounts connected. Job mail reads only the one
 
 `jobs mail_status` returns `offer: true` once the owner has Gmail connected and someone invited, until the offer is made. Offer it once, in a chat with the owner or in the Job radar's message, in one short message: every 30 minutes from 08:00 to 22:30 in their time zone, Nod checks the linked Gmail account for accepts and replies, and skips the check when no new mail arrived. Then call `jobs offer_made {offer: "job_mail"}`, whatever they answer.
 
+The owner can also ask for it first, for example with **Check it every 30 minutes** on the Jobs page, which sends a message naming the account they chose there. That message is their yes: skip step 1 and save the same account.
+
 When the owner says yes, in the chat where they said it:
 
 1. Choose the account with them, as above.

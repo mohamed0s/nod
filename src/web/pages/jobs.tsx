@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Artifact } from '../../shared/contracts';
+import type { JobMailView } from '../../shared/job-mail';
 import {
   brokenPlaceholders,
   jobNumbers,
@@ -28,6 +29,7 @@ import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
 import { fromForm, toForm, type ProfileForm } from './jobs-profile-form';
+import { mailPath, MailSetup } from './jobs-mail';
 import { Postings, refreshPostings, Sources } from './jobs-postings';
 import { openJobs, useJobsAddress, type JobView } from './jobs-address';
 import { UnsavedJobs, useUnsaved, useUnsavedJobs } from './jobs-unsaved';
@@ -36,7 +38,7 @@ import './jobs.css';
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 
 type SetupItem = JobSetup['items'][number];
-const setupViews: Record<SetupItem['key'], { view: JobView; label: string }> = {
+const setupViews: Partial<Record<SetupItem['key'], { view: JobView; label: string }>> = {
   cv: { view: 'cvs', label: 'CVs' },
   profile: { view: 'profile', label: 'Profile' },
   templates: { view: 'templates', label: 'Templates' },
@@ -58,6 +60,10 @@ function setupText(item: SetupItem) {
       : `Finish your profile: add ${listed.format(item.missing.map((need) => needLabels[need]))}.`;
   if (item.key === 'cv')
     return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
+  if (item.key === 'mail')
+    return item.done
+      ? 'Job mail is on'
+      : 'Let Nod notice accepts and replies in your job mail. This is the main way it sees them.';
   return item.done ? 'Message templates saved' : 'Save your message templates.';
 }
 
@@ -95,28 +101,45 @@ const greetingFields = [
   { key: 'default', label: 'Any time' },
 ] as const;
 
-function Checklist({ setup, view }: { setup: JobSetup; view: JobView }) {
+function Checklist({
+  setup,
+  view,
+  onAsk,
+}: {
+  setup: JobSetup;
+  view: JobView;
+  onAsk(text: string): void;
+}) {
+  const mail = usePageData<JobMailView>(mailPath);
   if (setup.items.every((item) => item.done)) return null;
   return (
     <section className="jobs-checklist" aria-labelledby="jobs-checklist-title">
       <h2 id="jobs-checklist-title">Get started</h2>
       <ul>
-        {setup.items.map((item) => (
-          <li key={item.key} data-done={item.done}>
-            {item.done ? (
-              <CircleCheck size={16} aria-label="Done" />
-            ) : (
-              <Circle size={16} aria-label="To do" />
-            )}
-            <span>{setupText(item)}</span>
-            {!item.done && view !== setupViews[item.key].view && (
-              <Button size="sm" variant="ghost" onClick={() => openJobs(setupViews[item.key].view)}>
-                Open {setupViews[item.key].label}
-              </Button>
-            )}
-          </li>
-        ))}
+        {setup.items.map((item) => {
+          const target = setupViews[item.key];
+          return (
+            <li key={item.key} data-done={item.done}>
+              {item.done ? (
+                <CircleCheck size={16} aria-label="Done" />
+              ) : (
+                <Circle size={16} aria-label="To do" />
+              )}
+              <span>{setupText(item)}</span>
+              {target && !item.done && view !== target.view && (
+                <Button size="sm" variant="ghost" onClick={() => openJobs(target.view)}>
+                  Open {target.label}
+                </Button>
+              )}
+            </li>
+          );
+        })}
       </ul>
+      {mail.data && setup.items.some((item) => item.key === 'mail' && !item.done) && (
+        <div className="jobs-checklist-mail">
+          <MailSetup view={mail.data} onAsk={onAsk} />
+        </div>
+      )}
     </section>
   );
 }
@@ -855,13 +878,14 @@ const edited: Array<{ name: JobView; panel: ReactNode }> = [
   { name: 'templates', panel: <Templates /> },
 ];
 
-export function Jobs() {
+export function Jobs({ onAsk }: { onAsk(text: string): void }) {
   const tabsId = useId();
   const address = useJobsAddress();
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
   const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
   const unsaved = useUnsavedJobs();
+  const ask = (text: string) => unsaved.leaving(() => onAsk(text));
   const [opened, setOpened] = useState<ReadonlySet<JobView>>(new Set());
   if (!opened.has(view)) setOpened(new Set([...opened, view]));
   const label = (name: string, tab: string) =>
@@ -890,7 +914,7 @@ export function Jobs() {
   );
   return (
     <div className="content-page secondary-page jobs-page" data-analytics-private>
-      {setup.data && <Checklist setup={setup.data} view={view} />}
+      {setup.data && <Checklist setup={setup.data} view={view} onAsk={ask} />}
       <Tabs
         id={tabsId}
         panelId={`${tabsId}-panel`}
@@ -920,7 +944,7 @@ export function Jobs() {
         </UnsavedJobs.Provider>
         {view === 'postings' && <Postings />}
         {view === 'companies' && <Companies open={address.company} />}
-        {view === 'sources' && <Sources />}
+        {view === 'sources' && <Sources onAsk={ask} />}
         {view === 'helper' && <Helper />}
       </div>
       {unsaved.dialog}
