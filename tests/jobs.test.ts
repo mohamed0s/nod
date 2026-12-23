@@ -3786,6 +3786,28 @@ test(
             await g.jobs.execute(await turn(g, 'user'), { action: 'import', source: 'email' }),
           );
           assert.equal(imported.new, 1);
+          const here = await turn(g, 'user');
+          files.set(
+            `${here.threadId}/web.json`,
+            Buffer.from(
+              JSON.stringify([
+                {
+                  url: 'https://jobs.contoso.test/openings/1',
+                  title: 'Analyst',
+                  company: 'Contoso',
+                  location: 'Remote',
+                },
+              ]),
+            ),
+          );
+          const web = records(
+            await g.jobs.execute(here, {
+              action: 'import',
+              workspaceFile: 'web.json',
+              source: 'web',
+            }),
+          );
+          assert.equal(web.merged, 1);
           deliver('forged', message('forged-reply', sender, 'Contoso: your interview'));
           const { counts } = (await request(g, 'POST', '/api/jobs/mail/check')).json().lastRun;
           assert.equal(counts.employerReplies, 0);
@@ -7171,6 +7193,19 @@ test(
               w,
             );
             inbox.push({ id: 'keyed', name: 'Keyed Example', links: [link('keyed-example')] });
+            const known = await logged(
+              {
+                ...person('known-w', 'Same Name Example', 'invited'),
+                name: 'Known Example',
+                memberUrn: 'ACoAASyntheticMemberWWWW03',
+              },
+              w,
+            );
+            inbox.push({
+              id: 'known',
+              name: 'Known Example',
+              links: [link('ACoAASyntheticMemberWWWW04')],
+            });
             await w.jobs.execute(await turn(w, 'user'), { action: 'match_mail' });
             const people = (await pageOf(companyId, w)).people as Array<{
               id: string;
@@ -7180,11 +7215,17 @@ test(
             for (const [name, , status] of cases)
               assert.equal(statusOf(saved.get(name)!), status, name);
             assert.equal(statusOf(keyed.id), 'accepted');
+            assert.equal(statusOf(known.id), 'invited');
             assert.deepEqual(
               (await body('GET', '/api/jobs/accepts', undefined, w)).accepts
                 .map((entry: { name: string }) => entry.name)
                 .sort(),
-              ['Synthetic several-w', 'Synthetic stranger-and-me-w', 'Synthetic stranger-w'],
+              [
+                'Known Example',
+                'Synthetic several-w',
+                'Synthetic stranger-and-me-w',
+                'Synthetic stranger-w',
+              ],
             );
             await w.app.close();
           },

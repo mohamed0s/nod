@@ -794,13 +794,19 @@ export function createJobMail(options: {
       key: string;
       careers_url: string | null;
       aliases: string[];
-      postings: Array<{ id: string; title: string; status: string; url: string; keys: string[] }>;
+      postings: Array<{
+        id: string;
+        title: string;
+        status: string;
+        urls: string[];
+        keys: string[];
+      }>;
     }>(
       `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
          ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,
-           'url',CASE WHEN j.status='applied' OR EXISTS (SELECT 1 FROM job_posting_links l WHERE l.owner_id=j.owner_id
-             AND l.posting_id=j.id AND l.source<>'email') THEN j.url ELSE '' END,
+           'urls',COALESCE((SELECT jsonb_agg(l.url) FROM job_posting_links l WHERE l.owner_id=j.owner_id
+             AND l.posting_id=j.id AND (l.source<>'email' OR j.status='applied')),'[]'::jsonb),
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
            FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id),'[]') AS postings
@@ -812,9 +818,7 @@ export function createJobMail(options: {
       [ownerId],
     );
     return rows.map((row) => {
-      const urls = [row.careers_url ?? '', ...row.postings.map((posting) => posting.url)].filter(
-        Boolean,
-      );
+      const urls = [row.careers_url ?? [], row.postings.flatMap((posting) => posting.urls)].flat();
       const keys = [row.key, ...row.aliases];
       return {
         id: row.id,
@@ -927,15 +931,21 @@ export function createJobMail(options: {
     accept: boolean,
   ): Promise<Match> {
     const { slugs, members } = profileKeys(mail.links);
-    const subject = subjectKeys(mail.links, await options.ownProfiles(client));
+    const own = await options.ownProfiles(client);
+    const subject = subjectKeys(mail.links, own);
     const [sender] = subject;
+    const strangers = [...slugs].filter((slug) => !own.includes(slug));
     const key = nameKey(name);
     const whole = (row: Person) => nameKey(row.name) === key;
     const isSubject = (row: Person) =>
       subject.has(row.profile_key) || Boolean(row.member_urn && subject.has(row.member_urn));
+    const keyed = (row: Person) => /^ACoAA/.test(row.profile_key);
     const could = (row: Person) =>
       sameStart(row.name, key) &&
-      (!accept || !sender || /^ACoAA/.test(sender) || /^ACoAA/.test(row.profile_key));
+      (!accept ||
+        !sender ||
+        isSubject(row) ||
+        (/^ACoAA/.test(sender) ? !row.member_urn && !keyed(row) : keyed(row)));
     const linked =
       slugs.size || members.size
         ? await people(
@@ -963,7 +973,8 @@ export function createJobMail(options: {
     if (found.length > 1) return { kind: 'ambiguous', name, people: found };
     const named = (await people(client, 'p.status=ANY($2::text[])', [open])).filter(could);
     const same = named.filter(whole);
-    if (same.length === 1 && key.includes(' ')) return pick(same[0]!, 'name');
+    if (same.length === 1 && key.includes(' ') && (!accept || keyed(same[0]!) || !strangers.length))
+      return pick(same[0]!, 'name');
     if (accept ? named.length : same.length)
       return { kind: 'ambiguous', name, people: accept ? named : same };
     const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
