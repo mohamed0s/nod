@@ -1123,6 +1123,26 @@ test(
         for (const result of refused.slice(1)) assert.match(result, /can't start from a room/);
         assert.match(seen.get(turns.Ada!)!.owner, /fig is Ada/);
         for (const who of ['Ben', 'Nod']) assert.doesNotMatch(seen.get(turns[who]!)!.owner, /fig/);
+
+        const [saved, learned] = ['My boat is Plover.', 'My cabin is blue.'];
+        learn = (task) => (task === 'remember' ? adds([saved]) : {});
+        await write(
+          `@Ada ${saved}`,
+          async (_who, call) => void (await call('memory', { action: 'memory_learn', args: {} })),
+        );
+        await say(room, `@Ada ${learned}`);
+        await quiet();
+        await pool.query(
+          "UPDATE messages SET created_at=now()-interval '11 minutes' WHERE text=$1",
+          [`@Ada ${learned}`],
+        );
+        await hourly(async () => adds([learned]));
+        const savedBy = async (text: string) => {
+          const found = (await notes()).find((one) => one.text === text);
+          return found && (found.bot ?? 'everyone');
+        };
+        assert.equal(await savedBy(saved), ada);
+        assert.equal(await savedBy(learned), 'everyone');
         await limit(ada, { memory: 'shared', apps: null });
       });
 
