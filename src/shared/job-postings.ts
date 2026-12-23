@@ -53,6 +53,7 @@ export type JobPosting = {
   summary: string;
   excerpt: string;
   status: JobPostingStatus;
+  closed: boolean;
   programme: string;
   track: string;
   appliedAt: string | null;

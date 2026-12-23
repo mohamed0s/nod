@@ -18,7 +18,7 @@ export function openingHint({ opening, draftInfo }: Pick<JobPerson, 'opening' | 
   if (!opening) return '';
   return [
     opening.closed
-      ? 'You skipped or deleted this job, so choose another.'
+      ? 'This job is closed, or you skipped or deleted it, so choose another.'
       : opening.by === 'guess'
         ? 'Nod picked this one, so check it before you send the message.'
         : '',

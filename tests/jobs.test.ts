@@ -688,7 +688,7 @@ test('a job’s own text comes only from its hiring system, and gives what the j
       asked.push(url.href);
       const answer = answers[url.href];
       return {
-        status: answer ? 200 : 404,
+        status: answer ? 200 : url.href.endsWith('broken') ? 500 : 404,
         headers: { 'content-type': 'application/json' },
         body: Buffer.from(JSON.stringify(answer ?? {})),
       };
@@ -704,16 +704,16 @@ test('a job’s own text comes only from its hiring system, and gives what the j
     'https://jobs.smartrecruiters.com/Example/777-analyst': /^No experience needed$/,
   };
   const missing = 'https://jobs.lever.co/example/gone';
-  const { texts, problems } = await reader.read(
-    [...Object.keys(jobs), missing],
+  const elsewhere = 'https://jobs.ashbyhq.com/example/00000000-0000-4000-8000-0000000000b2';
+  const broken = 'https://jobs.lever.co/example/broken';
+  const { texts, gone, problems } = await reader.read(
+    [...Object.keys(jobs), missing, elsewhere, broken],
     AbortSignal.timeout(5000),
   );
   for (const [url, expected] of Object.entries(jobs))
     assert.match(askedFor(texts.get(url) ?? ''), expected, url);
-  assert.equal(texts.has(missing), false);
-  assert.deepEqual(problems, [
-    'api.lever.co answered HTTP 404 for a job’s text.'.replace('’', "'"),
-  ]);
+  assert.deepEqual([...gone], [missing, elsewhere]);
+  assert.deepEqual(problems, ["api.lever.co answered HTTP 500 for a job's text."]);
   assert.equal(asked.filter((url) => url.includes('ashbyhq')).length, 1);
   for (const url of [
     'https://www.linkedin.com/jobs/view/1',
@@ -1816,12 +1816,13 @@ test(
       await t.test('a job known only by its title never scores high on a quick look', async () => {
         const asked: string[][] = [];
         let texts = new Map<string, string>();
+        let gone = new Set<string>();
         const s = owner('synthetic-owner-texts', false, {
           jobTexts: {
             reads: (url) => url.includes('jobs.ashbyhq.com'),
             read: async (urls) => {
               asked.push(urls);
-              return { texts, problems: [] };
+              return { texts, gone, problems: [] };
             },
           },
         });
@@ -1879,6 +1880,44 @@ test(
         assert.equal(await check(alpha!.id, 4.2), 4.2);
         assert.equal((await scan(['alpha', 'beta', 'gamma'])).checkAgain, undefined);
         assert.equal(asked.length, 2);
+
+        await scan(['delta', 'omega']);
+        const rows = async () =>
+          (await request(s, 'GET', '/api/jobs/postings?status=all')).json().postings as Array<
+            Record<string, unknown> & { id: string; title: string }
+          >;
+        const shown = async (name: string) => {
+          const row = (await rows()).find((entry) => entry.title === `${name} engineer`)!;
+          return [row.score, row.closed, row.excerpt];
+        };
+        const idOf = async (name: string) =>
+          (await rows()).find((entry) => entry.title === `${name} engineer`)!.id;
+        await check(await idOf('delta'), 4.5);
+        await check(await idOf('omega'), 4.5);
+        await s.jobs.execute(place, {
+          action: 'posting_update',
+          postings: [{ id: await idOf('omega'), status: 'shortlisted' }],
+        });
+        texts = new Map(['delta', 'omega'].map((id) => [link(id), 'You need 2 years.']));
+        gone = new Set([link('gamma')]);
+        await s.jobs.refreshJobs();
+        assert.deepEqual(await shown('delta'), [null, false, 'You need 2 years.']);
+        assert.deepEqual(await shown('omega'), [3.5, false, 'You need 2 years.']);
+        assert.deepEqual([(await shown('gamma'))[1], (await shown('alpha'))[1]], [true, false]);
+        const companyOf = async () =>
+          (await request(s, 'GET', '/api/jobs/companies')).json().companies[0];
+        assert.equal((await companyOf()).openPostings, 4);
+        const openings = async () =>
+          (await request(s, 'GET', `/api/jobs/companies/${(await companyOf()).id}`))
+            .json()
+            .openings.map((entry: { name: string }) => entry.name);
+        assert.ok(!(await openings()).includes('gamma engineer'));
+        assert.ok(!JSON.stringify(await list()).includes('gamma'));
+        gone = new Set();
+        texts = new Map([[link('gamma'), 'You need 4 years of experience.']]);
+        await s.jobs.refreshJobs();
+        assert.ok((await openings()).includes('gamma engineer'));
+        assert.deepEqual(await shown('omega'), [3.5, false, 'You need 2 years.']);
         records(
           await s.jobs.execute(place, {
             action: 'posting_update',
@@ -3048,6 +3087,9 @@ test(
           changes: '',
         });
 
+        const low = await invite(h, 'low-example', 'Rho Example');
+        await job(low.companyId, 'Senior Platform Lead', { score: 2.9, full: true });
+        assert.equal((await at(low.companyId)).opening, null);
         const ann = await invite(h, 'ann-example', 'Sigma Example');
         const sigma = ann.companyId;
         assert.deepEqual(await see(sigma, ann.id), [null, null, '']);
@@ -3249,6 +3291,11 @@ test(
           cat.id,
         ]);
         await pick(null);
+        await h.jobs.drafts.idle();
+        await db.pool.query(
+          "UPDATE job_people SET draft='About the Senior Platform Lead role.' WHERE id=$1",
+          [eli.id],
+        );
         await db.pool.query('UPDATE job_people SET opening=NULL WHERE owner_id=$1', [h.ownerId]);
         await h.jobs.initialize();
         assert.deepEqual((await see(sigma, bob.id)).slice(0, 2), ['Read In Full Analyst', 'guess']);
@@ -3257,6 +3304,7 @@ test(
           'guess',
         ]);
         assert.equal((await personOf(h, tau.companyId, cat.id)).opening, null);
+        assert.equal((await personOf(h, sigma, eli.id)).opening.name, 'Senior Platform Lead');
         await h.app.close();
       });
 

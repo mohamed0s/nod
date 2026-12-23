@@ -45,6 +45,7 @@ type Posting = {
   track: string;
   url: string;
   status: JobPostingStatus;
+  closed: boolean;
   score: number | null;
   score_kind: 'short' | 'full' | null;
 };
@@ -73,7 +74,8 @@ function fromPosting(value: string): string {
   return kept === value ? kept : fromPosting(kept);
 }
 
-const columns = 'j.id,j.title,j.programme,j.track,j.url,j.status,j.score,j.score_kind';
+const columns =
+  'j.id,j.title,j.programme,j.track,j.url,j.status,j.closed_at IS NOT NULL AS closed,j.score,j.score_kind';
 const quickMost = 3.5;
 const optionsShown = 40;
 const worthAsking = ({ status, score }: Posting) =>
@@ -141,7 +143,7 @@ export function createJobOpenings(options: {
   async function postings(client: Query, companyId: string, uses: Set<string>) {
     const { rows } = await client.query<Posting>(
       `SELECT ${columns} FROM job_postings j
-       WHERE j.owner_id=$1 AND j.company_id=$2 AND j.status<>'skipped'
+       WHERE j.owner_id=$1 AND j.company_id=$2 AND j.status<>'skipped' AND j.closed_at IS NULL
        ORDER BY j.status='applied',((NOT $3 OR j.programme<>'') AND (NOT $4 OR j.track<>'')) DESC,
          CASE WHEN j.score_kind='full' THEN j.score WHEN j.score>${quickMost} THEN ${quickMost} ELSE j.score END DESC NULLS LAST,
          j.score DESC NULLS LAST,j.first_seen_at DESC,j.id`,
@@ -177,8 +179,8 @@ export function createJobOpenings(options: {
     const opening = savedOpening(value);
     if (!opening?.postingId) return opening?.by === 'owner' ? opening : null;
     const posting = await known(client, companyId, opening.postingId);
-    const fits =
-      posting && (opening.by === 'owner' ? posting.status !== 'skipped' : worthAsking(posting));
+    if (!posting || posting.closed) return null;
+    const fits = opening.by === 'owner' ? posting.status !== 'skipped' : worthAsking(posting);
     return fits ? opening : null;
   }
 
@@ -272,7 +274,9 @@ export function createJobOpenings(options: {
         name: openingName(opening),
         choice: choiceOf(opening),
         url: posting ? jobUrl(posting.url) : null,
-        closed: Boolean(opening.postingId) && (!posting || posting.status === 'skipped'),
+        closed:
+          Boolean(opening.postingId) &&
+          (!posting || posting.closed || posting.status === 'skipped'),
         score: posting?.score ?? null,
         quick: posting?.score_kind === 'short',
       };
@@ -306,8 +310,20 @@ export function createJobOpenings(options: {
       [ownerId],
     );
     for (const row of rows) {
-      const opening = await forCompany(client, row.company_id);
-      if (opening && (!row.draft || namesOpening(row.draft, opening)))
+      const best = await forCompany(client, row.company_id);
+      const { fitting } = await programmes(client, row.company_id);
+      const others = row.draft
+        ? [
+            ...fitting.map((entry) => ofProgramme(entry, 'guess')),
+            ...(await postings(client, row.company_id, new Set())).map((posting) =>
+              ofPosting(posting, 'guess'),
+            ),
+          ].sort((a, b) => openingName(b).length - openingName(a).length)
+        : [];
+      const opening = [best, ...others].find(
+        (entry) => entry && (!row.draft || namesOpening(row.draft, entry)),
+      );
+      if (opening)
         await client.query('UPDATE job_people SET opening=$3 WHERE owner_id=$1 AND id=$2', [
           ownerId,
           row.id,

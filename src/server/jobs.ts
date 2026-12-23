@@ -1492,6 +1492,7 @@ export function createJobs(options: {
     setup: () => setup(pool),
     drafts: { idle: drafts.idle },
     reminders: mail.reminders,
+    refreshJobs: postings.refresh,
     apply: {
       detect: apply.detect,
       isApplyChat: apply.isApplyChat,
@@ -1517,6 +1518,7 @@ export function createJobs(options: {
       }
       apply.watch();
       mail.watch(options.signal);
+      postings.watch(options.signal);
       return linked;
     },
   };

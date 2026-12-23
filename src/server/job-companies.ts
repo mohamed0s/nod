@@ -758,7 +758,8 @@ export function createJobCompanies(options: {
          ARRAY(SELECT a.name FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias} ORDER BY a.name) AS aliases
        FROM job_companies c
        LEFT JOIN LATERAL (SELECT count(*)::int AS open,max(j.score) AS best FROM job_postings j
-         WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')) p ON true
+         WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')
+           AND j.closed_at IS NULL) p ON true
        LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',COALESCE(e.invited_at,e.created_at),
            'asked_at',e.asked_at,'replied_at',e.replied_at,'declined_at',e.declined_at,'follow_up_at',e.follow_up_at)) AS people,max(e.updated_at) AS active
          FROM job_people e WHERE e.owner_id=c.owner_id AND e.company_id=c.id) f ON true

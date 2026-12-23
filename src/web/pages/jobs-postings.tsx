@@ -132,6 +132,14 @@ export function PostingCard({
             {posting.scoreKind === 'full' ? '' : ' · quick look'}
           </span>
         )}
+        {posting.closed && (
+          <span
+            className="jobs-badge jobs-badge-warning"
+            title="It's no longer in the company's hiring system"
+          >
+            Closed
+          </span>
+        )}
         {posting.status !== 'new' && (
           <span className="jobs-badge">{statusLabels[posting.status]}</span>
         )}

@@ -4,7 +4,7 @@ import { publicUrl, type AddressResolver } from '../agent-browser/network.ts';
 import { requestPublicPreview, type PreviewRequest } from './link-preview.ts';
 
 type Node = { nodeName: string; value?: string; childNodes?: Node[] };
-type Source = { address: string; text(body: any): unknown[] };
+type Source = { address: string; text(body: any): unknown[] | null };
 
 const mostBytes = 8 * 1024 * 1024;
 const mostText = 100_000;
@@ -41,9 +41,11 @@ export function jobSource(raw: string): Source | null {
   if (host === 'jobs.ashbyhq.com' && second)
     return {
       address: `https://api.ashbyhq.com/posting-api/job-board/${org}`,
-      text: ({ jobs }) => [
-        jobs?.find((job: { id?: unknown }) => job.id === second)?.descriptionPlain,
-      ],
+      text: ({ jobs }) => {
+        if (!Array.isArray(jobs)) return [];
+        const job = jobs.find((entry: { id?: unknown }) => entry.id === second);
+        return job ? [job.descriptionPlain] : null;
+      },
     };
   const greenhouse = /^(?:job-)?boards(\.eu)?\.greenhouse\.io$/.exec(host);
   if (greenhouse && second === 'jobs' && /^\d+$/.test(third))
@@ -69,7 +71,8 @@ export function jobSource(raw: string): Source | null {
   if (host === 'apply.workable.com' && second === 'j' && third)
     return {
       address: `https://apply.workable.com/api/v2/accounts/${org}/jobs/${code}`,
-      text: ({ requirements, description }) => [requirements, description],
+      text: ({ state, requirements, description }) =>
+        state && state !== 'published' ? null : [requirements, description],
     };
   const smart = /^\d+/.exec(second)?.[0];
   if (/^(?:jobs|careers)\.smartrecruiters\.com$/.test(host) && smart)
@@ -99,6 +102,7 @@ export function createJobTexts(
           metadata: false,
         });
         const { hostname } = new URL(address);
+        if (response.status === 404 || response.status === 410) return null;
         if (response.status !== 200)
           throw new Error(`${hostname} answered HTTP ${response.status} for a job's text.`);
         if (response.body.byteLength > mostBytes)
@@ -106,6 +110,7 @@ export function createJobTexts(
         return JSON.parse(Buffer.from(response.body).toString('utf8')) as unknown;
       };
       const texts = new Map<string, string>();
+      const gone = new Set<string>();
       const problems: string[] = [];
       const waiting = [...new Set(urls)];
       const worker = async () => {
@@ -114,20 +119,22 @@ export function createJobTexts(
           if (!source) continue;
           try {
             if (!boards.has(source.address)) boards.set(source.address, board(source.address));
-            const found = source
-              .text((await boards.get(source.address)) ?? {})
-              .filter((part): part is string => typeof part === 'string')
+            const body = await boards.get(source.address);
+            const parts = body === null ? null : source.text(body);
+            const found = parts
+              ?.filter((part): part is string => typeof part === 'string')
               .map((part) => plain(part))
               .join('\n')
               .trim();
             if (found) texts.set(url, found);
+            else if (!parts) gone.add(url);
           } catch (error) {
             problems.push(error instanceof Error ? error.message : String(error));
           }
         }
       };
       await Promise.all(Array.from({ length: 4 }, worker));
-      return { texts, problems };
+      return { texts, gone, problems };
     },
   };
 }

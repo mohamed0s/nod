@@ -9,5 +9,5 @@ export interface JobTexts {
   read(
     urls: string[],
     signal: AbortSignal,
-  ): Promise<{ texts: Map<string, string>; problems: string[] }>;
+  ): Promise<{ texts: Map<string, string>; gone: Set<string>; problems: string[] }>;
 }

@@ -83,6 +83,7 @@ export const jobPostingTables = `
   );
   CREATE INDEX IF NOT EXISTS job_deleted_postings_fingerprint ON job_deleted_postings(owner_id,fingerprint)
     WHERE fingerprint IS NOT NULL;
+  ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS closed_at timestamptz;
   UPDATE job_postings SET score=3.5 WHERE score_kind='short' AND excerpt='' AND score>3.5;
 `;
 
@@ -104,6 +105,10 @@ const deletedTwinDays = 90;
 const titleOnlyMost = 3.5;
 const mostTexts = 60;
 const textTimeout = 45_000;
+const mostRefreshed = 200;
+const refreshTimeout = 3 * 60_000;
+const refreshAfter = 60_000;
+const refreshEvery = 12 * 60 * 60_000;
 const score = z.number().min(0).max(5);
 const statusFilter = z.enum([...jobPostingStatuses, 'all']);
 const appliedTime = z.iso.datetime({ offset: true }).refine(
@@ -320,6 +325,7 @@ type PostingRow = {
   score_kind: 'short' | 'full' | null;
   summary: string;
   status: JobPosting['status'];
+  closed_at: Date | null;
   programme: string;
   track: string;
   applied_at: Date | null;
@@ -371,6 +377,7 @@ function view(row: PostingRow): JobPosting {
     summary: row.summary,
     excerpt: row.excerpt,
     status: row.status,
+    closed: row.closed_at !== null,
     programme: row.programme,
     track: row.track,
     appliedAt: row.status === 'applied' ? (row.applied_at?.toISOString() ?? null) : null,
@@ -473,7 +480,7 @@ export function createJobPostings(options: {
        LEFT JOIN artifacts a ON a.id=p.tailored_cv_artifact_id AND a.owner_id=p.owner_id AND a.deleting_at IS NULL
        LEFT JOIN job_companies c ON c.id=p.company_id AND c.owner_id=p.owner_id
        WHERE ${matching} AND ($9::text IS NULL OR $9='all' OR p.status=$9)
-       ORDER BY p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $10`,
+       ORDER BY p.closed_at IS NOT NULL,p.score DESC NULLS LAST,p.first_seen_at DESC,p.id LIMIT $10`,
       [...matched(filter), filter.status ?? null, filter.limit ?? 50],
     );
     return rows.map(view);
@@ -498,7 +505,7 @@ export function createJobPostings(options: {
           `SELECT l.url_key FROM job_posting_links l
              JOIN job_postings p ON p.owner_id=l.owner_id AND p.id=l.posting_id
              WHERE l.owner_id=$1 AND l.url_key=ANY($2::text[])
-               AND (p.excerpt<>'' OR p.score_kind='full' OR p.status<>'new')
+               AND (p.excerpt<>'' OR p.score_kind='full' OR p.status NOT IN ('new','shortlisted'))
            UNION SELECT url_key FROM job_deleted_postings WHERE owner_id=$1 AND url_key=ANY($2::text[])`,
           [ownerId, keyed.map((row) => row.key)],
         )
@@ -515,6 +522,67 @@ export function createJobPostings(options: {
     return rows.map((row) => {
       const text = texts.get(row.url);
       return text ? { ...row, excerpt: askedFor(text) } : row;
+    });
+  }
+
+  async function learned(client: Query, id: string, excerpt: string) {
+    const { rows } = await client.query<{ again: boolean }>(
+      `UPDATE job_postings SET excerpt=$3,summary='',revision=revision+1,
+         score=CASE WHEN status='new' THEN NULL ELSE score END,
+         score_kind=CASE WHEN status='new' THEN NULL ELSE score_kind END
+       WHERE owner_id=$1 AND id=$2 AND excerpt='' AND status IN ('new','shortlisted')
+         AND score_kind IS DISTINCT FROM 'full' RETURNING status='new' AS again`,
+      [ownerId, id, excerpt],
+    );
+    return rows[0]?.again ?? false;
+  }
+
+  async function refresh(signal?: AbortSignal) {
+    const reader = options.texts;
+    if (!reader) return;
+    const { rows } = await pool.query<{ id: string; urls: string[]; closed: boolean }>(
+      `SELECT p.id,p.closed_at IS NOT NULL AS closed,ARRAY(SELECT l.url FROM job_posting_links l
+           WHERE l.owner_id=p.owner_id AND l.posting_id=p.id ORDER BY l.first_seen_at,l.url_key) AS urls
+       FROM job_postings p WHERE p.owner_id=$1 AND p.status IN ('new','shortlisted')
+       ORDER BY p.status='shortlisted' DESC,p.score DESC NULLS LAST,p.first_seen_at DESC,p.id`,
+      [ownerId],
+    );
+    const open = rows
+      .flatMap(({ id, urls, closed }) => {
+        const url = urls.find((entry) => reader.reads(entry));
+        return url ? [{ id, url, closed }] : [];
+      })
+      .slice(0, mostRefreshed);
+    if (!open.length) return;
+    const { texts, gone, problems } = await reader.read(
+      open.map((row) => row.url),
+      AbortSignal.any([AbortSignal.timeout(refreshTimeout), ...(signal ? [signal] : [])]),
+    );
+    if (signal?.aborted) return;
+    if (problems[0]) logFailure('job_text_failed', new Error(problems[0]));
+    await options.owned(async (client) => {
+      for (const { id, url, closed } of open) {
+        const text = texts.get(url);
+        if (gone.has(url) !== closed && (text || gone.has(url)))
+          await client.query(
+            `UPDATE job_postings SET closed_at=CASE WHEN $3 THEN now() END,revision=revision+1
+             WHERE owner_id=$1 AND id=$2 AND status IN ('new','shortlisted')`,
+            [ownerId, id, gone.has(url)],
+          );
+        if (text) await learned(client, id, askedFor(text));
+      }
+    });
+    options.changed();
+  }
+
+  function watch(signal?: AbortSignal) {
+    if (!options.texts || signal?.aborted) return;
+    const run = () =>
+      void refresh(signal).catch((error) => logFailure('job_refresh_failed', error));
+    const timers = [setTimeout(run, refreshAfter), setInterval(run, refreshEvery)];
+    for (const timer of timers) timer.unref?.();
+    signal?.addEventListener('abort', () => timers.forEach((timer) => clearTimeout(timer)), {
+      once: true,
     });
   }
 
@@ -550,15 +618,7 @@ export function createJobPostings(options: {
           'UPDATE job_postings SET last_seen_at=now() WHERE owner_id=$1 AND id=$2',
           posting,
         );
-        if (row.excerpt)
-          again +=
-            (
-              await client.query(
-                `UPDATE job_postings SET excerpt=$3,score=NULL,score_kind=NULL,revision=revision+1
-                 WHERE owner_id=$1 AND id=$2 AND excerpt='' AND status='new' AND score_kind='short'`,
-                [...posting, row.excerpt],
-              )
-            ).rowCount ?? 0;
+        if (row.excerpt && (await learned(client, known.rows[0]!.posting_id, row.excerpt))) again++;
         counts.known++;
         continue;
       }
@@ -1240,7 +1300,9 @@ export function createJobPostings(options: {
         case 'list': {
           const { action: _action, ...filter } = request;
           return {
-            postings: (await postings(pool, { status: 'new', ...filter })).map(toolPosting),
+            postings: (await postings(pool, { status: 'new', ...filter }))
+              .filter((posting) => !posting.closed || posting.status === 'applied')
+              .map(toolPosting),
           };
         }
         case 'import': {
@@ -1397,6 +1459,8 @@ export function createJobPostings(options: {
     execute,
     registerRoutes,
     one: onePosting,
+    refresh,
+    watch,
     remove: removePostings,
     ofCompany: (client: Query, companyId: string) =>
       postings(client, { companyId, status: 'all', limit: 100 }),
