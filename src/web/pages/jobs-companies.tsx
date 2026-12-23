@@ -20,7 +20,7 @@ import { Tabs } from '../ui/tabs';
 import { Checkbox } from '../ui/check-controls';
 import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, post } from '../lib/api';
 import { copyContent } from '../lib/clipboard';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { replaceNavigation } from '../lib/navigation';
@@ -52,7 +52,7 @@ const filterLabels: Record<JobCompanyFilter, string> = {
   no_luck: 'No luck',
 };
 const emptyText: Record<JobCompanyFilter, string> = {
-  all: 'No companies yet. They appear with the postings Nod finds and the people you tell Nod you invited.',
+  all: 'No companies yet. They appear with the postings Nod finds and the people you invited.',
   waiting: 'Nobody you invited is waiting to accept.',
   to_ask: 'Nobody who accepted is waiting for your referral request.',
   asked: 'Nobody you asked is waiting to reply.',
@@ -189,6 +189,137 @@ function CompanyCard({ company, onOpen }: { company: JobCompany; onOpen(id: stri
   );
 }
 
+function AddPerson({
+  company,
+  onAdded,
+}: {
+  company?: { id: string; name: string };
+  onAdded(person: JobPerson): void;
+}) {
+  const [open, setOpen] = useState(false);
+  return open ? (
+    <AddPersonForm
+      company={company}
+      onClose={() => setOpen(false)}
+      onAdded={(person) => {
+        setOpen(false);
+        onAdded(person);
+      }}
+    />
+  ) : (
+    <div className="jobs-actions">
+      <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>
+        Add a person
+      </Button>
+    </div>
+  );
+}
+
+function AddPersonForm({
+  company,
+  onClose,
+  onAdded,
+}: {
+  company?: { id: string; name: string };
+  onClose(): void;
+  onAdded(person: JobPerson): void;
+}) {
+  const listId = useId();
+  const [form, setForm] = useState({
+    profileUrl: '',
+    company: '',
+    name: '',
+    status: 'invited' as 'invited' | 'accepted',
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const known = usePageData<JobCompaniesView>('/api/jobs/companies?limit=1000');
+  return (
+    <form
+      className="saved-plan form-stack jobs-add-person"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setError('');
+        try {
+          onAdded(
+            await post<JobPerson>('/api/jobs/people', {
+              profileUrl: form.profileUrl,
+              name: form.name,
+              status: form.status,
+              ...(company ? { companyId: company.id } : { company: form.company }),
+            }),
+          );
+        } catch (cause) {
+          setError(errorMessage(cause));
+          setBusy(false);
+        }
+      }}
+    >
+      <Field label="LinkedIn profile link" hint="Nod only saves the link. It never opens LinkedIn.">
+        <Input
+          autoFocus
+          value={form.profileUrl}
+          maxLength={2048}
+          placeholder="https://www.linkedin.com/in/example-name"
+          onChange={(event) => setForm({ ...form, profileUrl: event.target.value })}
+        />
+      </Field>
+      <div className="jobs-numbers">
+        {!company && (
+          <Field label="Company">
+            <Input
+              dir="auto"
+              list={listId}
+              value={form.company}
+              maxLength={160}
+              onChange={(event) => setForm({ ...form, company: event.target.value })}
+            />
+          </Field>
+        )}
+        <Field label="Name">
+          <Input
+            dir="auto"
+            value={form.name}
+            maxLength={160}
+            onChange={(event) => setForm({ ...form, name: event.target.value })}
+          />
+        </Field>
+        <Field label="Status">
+          <select
+            className="input"
+            value={form.status}
+            onChange={(event) =>
+              setForm({ ...form, status: event.target.value as typeof form.status })
+            }
+          >
+            <option value="invited">Invited</option>
+            <option value="accepted">Accepted</option>
+          </select>
+        </Field>
+      </div>
+      <datalist id={listId}>
+        {known.data?.companies.map((entry) => (
+          <option key={entry.id} value={entry.name} />
+        ))}
+      </datalist>
+      {error && <Notice>{error}</Notice>}
+      <div className="jobs-actions">
+        <Button
+          type="submit"
+          size="sm"
+          disabled={busy || !form.profileUrl.trim() || !(company || form.company.trim())}
+        >
+          {busy ? 'Adding…' : `Add${company ? ` to ${company.name}` : ''}`}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function CompanyList({
   filter,
   onFilter,
@@ -212,6 +343,7 @@ function CompanyList({
   const view = useKept(data.data, filter);
   return (
     <div className="jobs-panel">
+      <AddPerson onAdded={(person) => onOpen(person.companyId)} />
       <div className="jobs-filters">
         <Tabs
           id={tabsId}
@@ -845,6 +977,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       </section>
       <section className="jobs-company-section" aria-labelledby={`${id}-people`}>
         <h2 id={`${id}-people`}>People</h2>
+        <AddPerson company={company} onAdded={refresh} />
         {company.people.length ? (
           <div className="saved-plan-list">
             {company.people.map((person) => (
@@ -858,8 +991,8 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           </div>
         ) : (
           <p className="muted">
-            Nobody here yet. When you invite someone at this company on LinkedIn, tell Nod in chat
-            or Telegram, or share their profile with "Sent".
+            Nobody here yet. When you invite someone at this company on LinkedIn, add them here,
+            tell Nod in chat or Telegram, or share their profile with "Sent".
           </p>
         )}
       </section>

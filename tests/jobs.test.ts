@@ -6245,6 +6245,60 @@ test(
           assert.deepEqual([kept.draft, kept.times], ['My own words.', { invited }]);
         });
 
+        await t.test('a person can be added on the page, once', async () => {
+          const before = (await body('GET', '/api/jobs/companies', undefined, q)).invites.today;
+          const invited = await body(
+            'POST',
+            '/api/jobs/people',
+            {
+              profileUrl: 'linkedin.com/in/Form-Example/?utm_source=share',
+              company: 'Form Example',
+              name: 'Robin Example',
+            },
+            q,
+          );
+          assert.deepEqual(
+            [invited.status, invited.profileKey, invited.draftInfo],
+            ['invited', 'form-example', null],
+          );
+          const listed = await body('GET', '/api/jobs/companies', undefined, q);
+          assert.equal(listed.invites.today, before + 1);
+          const count = pings.length;
+          const accepted = await body(
+            'POST',
+            '/api/jobs/people',
+            {
+              profileUrl: profile('form-two'),
+              company: 'FORM EXAMPLE, Inc.',
+              name: 'Sol Example',
+              status: 'accepted',
+            },
+            q,
+          );
+          assert.equal(accepted.companyId, invited.companyId);
+          assert.match(accepted.draft, /Sol, a synthetic request at Form Example/);
+          assert.equal(pings.length, count + 1);
+          const again = await request(q, 'POST', '/api/jobs/people', {
+            profileUrl: profile('form-two'),
+            companyId: invited.companyId,
+          });
+          assert.equal(again.statusCode, 409);
+          assert.match(
+            again.json().message,
+            /^Sol Example is already in your list, at Form Example/,
+          );
+          for (const [entry, reason] of [
+            [{ profileUrl: 'https://example.com/in/x', company: 'Form Example' }, /LinkedIn/],
+            [{ profileUrl: '', company: 'Form Example' }, /LinkedIn/],
+            [{ profileUrl: profile('form-three') }, /company/],
+            [{ profileUrl: profile('form-three'), company: 'Confidential' }, /company/],
+          ] as const)
+            assert.match(await refusal('POST', '/api/jobs/people', entry, q), reason);
+          const elsewhere = { profileUrl: profile('form-four'), companyId: invited.companyId };
+          assert.equal((await request(p, 'POST', '/api/jobs/people', elsewhere)).statusCode, 404);
+          await body('DELETE', `/api/jobs/companies/${invited.companyId}`, undefined, q);
+        });
+
         await t.test('a missing role, programme or track can be typed for one person', async () => {
           const { revision } = await body('GET', '/api/jobs/templates', undefined, q);
           const templates = [

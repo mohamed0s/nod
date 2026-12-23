@@ -416,6 +416,18 @@ const personEntry = z
     message: 'Give company or companyId, not both.',
   });
 type PersonEntry = z.infer<typeof personEntry>;
+const newPerson = z
+  .object({
+    profileUrl: z.string().trim().min(1).max(2048),
+    company: companyName.optional(),
+    companyId: z.uuid().optional(),
+    name: personFields.name,
+    status: z.enum(['invited', 'accepted']).optional(),
+  })
+  .strict()
+  .refine((entry) => (entry.company === undefined) !== (entry.companyId === undefined), {
+    message: 'Enter the company they work at.',
+  });
 type LinkedInCompany = { slug?: string; name?: string };
 type SeenPerson = { profileUrl: string; memberUrn?: string; name: string; headline: string };
 
@@ -1022,6 +1034,31 @@ export function createJobCompanies(options: {
     return { created: true, row: await onePerson(client, id) };
   }
 
+  async function addPerson(client: Query, input: z.infer<typeof newPerson>) {
+    const profile = linkedInPerson(input.profileUrl);
+    if (!profile)
+      throw failure(
+        "That isn't a LinkedIn profile link. Copy it from the person's profile, such as https://www.linkedin.com/in/example-name.",
+      );
+    const known = (
+      await client.query<{ name: string; company: string; status: JobPersonStatus }>(
+        `SELECT COALESCE(NULLIF(p.name,''),p.profile_key) AS name,c.name AS company,p.status FROM job_people p
+         JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
+         WHERE p.owner_id=$1 AND (p.profile_key=$2 OR p.member_urn=$3) LIMIT 1`,
+        [ownerId, profile.key, profile.urn],
+      )
+    ).rows[0];
+    if (known)
+      throw failure(
+        `${known.name} is already in your list, at ${known.company} (${known.status}). Change them there.`,
+        409,
+      );
+    if (input.company && !keyOf(input.company))
+      throw failure(`"${input.company}" isn't a company name Nod can use. Enter the real one.`);
+    const { row } = await savePerson(client, input, 'The person');
+    return personView(row, await viewer(client));
+  }
+
   async function updatePeople(turn: TurnRef, entries: PersonEntry[], signal?: AbortSignal) {
     return options.turnWrite(
       turn,
@@ -1623,6 +1660,16 @@ export function createJobCompanies(options: {
         return markNoLuck(request.params.id, noLuck, revision);
       },
     );
+    app.post('/api/jobs/people', async (request) => {
+      const input = parse(newPerson, request.body, 'The new person', (issue) =>
+        issue.path[0] === 'profileUrl'
+          ? 'Enter the link to their LinkedIn profile, such as https://www.linkedin.com/in/example-name.'
+          : issue.path[0] === 'company' || issue.code === 'custom'
+            ? 'Enter the company they work at.'
+            : undefined,
+      );
+      return options.owned((client) => addPerson(client, input));
+    });
     app.delete<{ Params: { id: string } }>('/api/jobs/companies/:id', async (request) => {
       await options.owned((client) => removeCompany(client, request.params.id));
       return { ok: true };

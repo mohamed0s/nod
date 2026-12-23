@@ -118,7 +118,7 @@ Select a company to see its people and postings. Each person shows their status 
 
 ### Tell Nod who you invited
 
-You invite people on LinkedIn yourself. A [paired browser helper](#a-paired-browser-helper) can log them as you go. Without one, tell Nod in chat or Telegram, for example "I invited Sam Example at Example Co" with their profile link, or share a profile from the LinkedIn app to Nod on Telegram and add "Sent". Nod saves them as invited under that company. Say when someone accepts, when you ask them, and when they reply or refer you, and Nod updates them.
+You invite people on LinkedIn yourself. A [paired browser helper](#a-paired-browser-helper) can log them as you go. Without one, select **Add a person** on the **Companies** tab, or on a company, and enter their LinkedIn profile link, the company, their name and whether they are **Invited** or already **Accepted**. It needs no model, and someone added as accepted gets their [referral message](#referral-messages) at once. Someone already in your list isn't added twice: Nod says where they are. You can also tell Nod in chat or Telegram, for example "I invited Sam Example at Example Co" with their profile link, or share a profile from the LinkedIn app to Nod on Telegram and add "Sent". Nod saves them as invited under that company. Say when someone accepts, when you ask them, and when they reply or refer you, and Nod updates them.
 
 ### Referral messages
 
