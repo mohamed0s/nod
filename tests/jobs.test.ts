@@ -6626,10 +6626,12 @@ test(
             'Zed Stranger',
             'Robin Stranger',
             'Samuel Example',
+            'Samuel Example',
           ]);
           const { accepts, people } = await waiting();
           assert.deepEqual(people.map((entry) => entry.id).sort(), [sam.id, kim.id].sort());
-          const [ada, zed, robin, samuel] = accepts as [
+          const [ada, zed, robin, second, samuel] = accepts as [
+            (typeof accepts)[number],
             (typeof accepts)[number],
             (typeof accepts)[number],
             (typeof accepts)[number],
@@ -6653,6 +6655,13 @@ test(
             [accepted.status, accepted.times.accepted],
             ['accepted', new Date(at).toISOString()],
           );
+          const taken = await request(u, 'POST', `/api/jobs/accepts/${second.id}`, {
+            personId: sam.id,
+          });
+          assert.equal(taken.statusCode, 409);
+          assert.match(taken.json().message, /^Sam Example is already accepted/);
+          assert.equal((await names()).filter((name) => name === 'Samuel Example').length, 1);
+          await body('DELETE', `/api/jobs/accepts/${second.id}`, undefined, u);
           const added = await body(
             'POST',
             '/api/jobs/people',
@@ -6672,6 +6681,23 @@ test(
           assert.deepEqual(await names(), [ada.name]);
           await logged({ ...person('ada-u', 'Mail Example', 'accepted'), name: 'ADA  Later' }, u);
           assert.deepEqual(await names(), []);
+          const twin = await logged(
+            { ...person('twin-u', 'Mail Example', 'invited', ago(4 * day)), name: 'Twin Example' },
+            u,
+          );
+          const dates = [ago(3 * day), ago(day)];
+          for (const date of dates)
+            await db.pool.query(
+              `INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,'Twin Example',$3)`,
+              [randomUUID(), u.ownerId, date],
+            );
+          await logged({ id: twin.id, status: 'accepted', at: dates[0] }, u);
+          assert.deepEqual(
+            (await waiting()).accepts.map((entry) => entry.at),
+            [dates[1]],
+          );
+          await logged({ id: twin.id, status: 'asked' }, u);
+          assert.equal((await names()).length, 1);
           assert.deepEqual(
             (await db.pool.query('SELECT * FROM job_unmatched_accepts LIMIT 0')).fields
               .map((field) => field.name)

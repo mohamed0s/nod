@@ -22,7 +22,7 @@ import type { JobPeopleLink, JobPosting } from '../shared/job-postings.ts';
 import { languageTag, type JobProfile } from '../shared/jobs.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { tailoringRules, type JobDrafts } from './job-drafts.ts';
-import { forgetAccepts, takeAccept } from './job-accepts.ts';
+import { forgetAccept, takeAccept } from './job-accepts.ts';
 import { companyReplies, followUpOf } from './job-mail.ts';
 import { companyKey, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
@@ -892,6 +892,7 @@ export function createJobCompanies(options: {
       language?: string;
       status?: JobPersonStatus;
       at?: string;
+      fromAccept?: boolean;
     },
     label: string,
     replaceEdits = false,
@@ -946,8 +947,8 @@ export function createJobCompanies(options: {
       );
       if (undone.includes('accepted_at')) await options.drafts.unaccepted(client, current.id);
       const after = await onePerson(client, current.id);
-      if (after.status !== current.status && after.status !== 'invited')
-        await forgetAccepts(client, ownerId, after.name);
+      if (current.status === 'invited' && after.status === 'accepted' && !next.fromAccept)
+        await forgetAccept(client, ownerId, after);
       if (after.status === 'accepted' && current.status !== 'accepted')
         await options.drafts.accepted(client, after.id);
       else if (
@@ -1050,7 +1051,7 @@ export function createJobCompanies(options: {
     return onePerson(client, keep.id);
   }
 
-  async function savePerson(client: Query, entry: PersonEntry, label: string) {
+  async function savePerson(client: Query, entry: PersonEntry, label: string, fromAccept = false) {
     const profile = entry.profileUrl === undefined ? undefined : linkedInPerson(entry.profileUrl);
     if (profile === null)
       throw failure(
@@ -1131,8 +1132,10 @@ export function createJobCompanies(options: {
         ],
       ),
     );
-    if (status !== 'invited') await forgetAccepts(client, ownerId, entry.name ?? '');
-    if (status === 'accepted') await options.drafts.accepted(client, id);
+    if (status === 'accepted') {
+      if (!fromAccept) await forgetAccept(client, ownerId, await onePerson(client, id));
+      await options.drafts.accepted(client, id);
+    }
     return { created: true, row: await onePerson(client, id) };
   }
 
@@ -1160,7 +1163,12 @@ export function createJobCompanies(options: {
     const accepted = accept
       ? { status: 'accepted' as const, at: await takeAccept(client, ownerId, accept) }
       : {};
-    const { row } = await savePerson(client, { ...input, ...accepted }, 'The person');
+    const { row } = await savePerson(
+      client,
+      { ...input, ...accepted },
+      'The person',
+      Boolean(accept),
+    );
     return personView(row, await viewer(client));
   }
 
@@ -1944,6 +1952,13 @@ export function createJobCompanies(options: {
     registerRoutes,
     startAutomatic,
     startsToday,
+    accept: async (client: Query, id: string, at: string) =>
+      change(
+        client,
+        await onePerson(client, id),
+        { status: 'accepted', at, fromAccept: true },
+        'The person',
+      ),
     helper: {
       find: onLinkedIn,
       company: pageCompany,

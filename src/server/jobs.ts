@@ -478,7 +478,7 @@ export function createJobs(options: {
   const accepts = createJobAccepts({
     pool,
     ownerId,
-    setStatus: companies.helper.setStatus,
+    accept: companies.accept,
     owned,
   });
   const mail = createJobMail({
