@@ -3809,8 +3809,47 @@ test(
           );
           assert.equal(web.merged, 1);
           deliver('forged', message('forged-reply', sender, 'Contoso: your interview'));
-          const { counts } = (await request(g, 'POST', '/api/jobs/mail/check')).json().lastRun;
-          assert.equal(counts.employerReplies, 0);
+          const replies = async () =>
+            (await request(g, 'POST', '/api/jobs/mail/check')).json().lastRun.counts
+              .employerReplies;
+          assert.equal(await replies(), 0);
+          files.set(
+            `${here.threadId}/web.json`,
+            Buffer.from(
+              JSON.stringify([
+                {
+                  url: 'https://jobs.fabrikam.test/openings/1',
+                  title: 'Planner',
+                  company: 'Fabrikam',
+                  location: 'Remote',
+                },
+              ]),
+            ),
+          );
+          await g.jobs.execute(here, {
+            action: 'import',
+            workspaceFile: 'web.json',
+            source: 'web',
+          });
+          await db.pool.query(
+            "UPDATE job_postings SET status='applied',applied_at=now() WHERE owner_id=$1 AND title='Planner'",
+            [g.ownerId],
+          );
+          const later = 'Fabrikam Talent <talent@fabrikam-careers.test>';
+          deliver(
+            'forged',
+            message('later-alert', later, 'New jobs at Fabrikam', {
+              text: 'Planner\nFabrikam\nRemote\nhttps://fabrikam-careers.test/jobs/12345-planner',
+            }),
+          );
+          assert.equal(
+            records(
+              await g.jobs.execute(await turn(g, 'user'), { action: 'import', source: 'email' }),
+            ).merged,
+            1,
+          );
+          deliver('forged', message('later-reply', later, 'Fabrikam: your interview'));
+          assert.equal(await replies(), 0);
           assert.deepEqual(await pings(g), []);
           await g.app.close();
         },

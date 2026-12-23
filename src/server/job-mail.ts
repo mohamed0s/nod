@@ -806,7 +806,7 @@ export function createJobMail(options: {
          ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,
            'urls',COALESCE((SELECT jsonb_agg(l.url) FROM job_posting_links l WHERE l.owner_id=j.owner_id
-             AND l.posting_id=j.id AND (l.source<>'email' OR j.status='applied')),'[]'::jsonb),
+             AND l.posting_id=j.id AND (l.source<>'email' OR j.status='applied' AND l.url_key=j.url_key)),'[]'::jsonb),
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
            FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id),'[]') AS postings
