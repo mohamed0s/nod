@@ -43,6 +43,7 @@ import {
 import { resemblesTaskAcknowledgement } from '../shared/task-ack.ts';
 import { inChatSql } from './chat-scope.ts';
 import { bareConfirmationAnswer } from './owner-instructions.ts';
+import { chatReader, closedTask, closedTitle } from './bot-memory.ts';
 
 const now = z.string().trim().min(1);
 const waits = z.array(
@@ -323,8 +324,8 @@ export function createTasks(options: {
 
   async function ownModels() {
     return (
-      await pool.query<{ id: string; title: string; model: ModelSelection }>(
-        `SELECT id,title,model FROM tasks WHERE owner_id=$1 AND session_id=id AND model IS NOT NULL
+      await pool.query<{ id: string; title: string; model: ModelSelection; botId: string | null }>(
+        `SELECT id,title,model,bot_id AS "botId" FROM tasks WHERE owner_id=$1 AND session_id=id AND model IS NOT NULL
          AND state='open' ORDER BY updated_at DESC`,
         [ownerId],
       )
@@ -736,13 +737,21 @@ export function createTasks(options: {
           'agent',
         );
         const sessions = new Set(cancelled.tasks.map((task) => task.sessionId));
-        const tasks = cancelled.tasks.map((task) => task.title);
+        const open = await chatReader(client, ownerId, current.bot_id ?? null);
+        const tasks = cancelled.tasks.map((task) =>
+          !request.botId || open(request.botId) ? task.title : closedTitle,
+        );
         const otherRuns = cancelled.browsers.filter((id) => !sessions.has(id)).length;
         return { stopped: { tasks, otherRuns }, cancelled };
       }
       await own([request.id]);
       const cancelled = await stop(client, request.id, turn.threadId, capture, 'agent');
-      return { task: (await read(client, { id: request.id, closed: true }))[0], cancelled };
+      const task = (await read(client, { id: request.id, closed: true }))[0];
+      const open = await chatReader(client, ownerId, current.bot_id ?? null);
+      return {
+        task: task && !task.delegation && !open(task.botId) ? closedTask(task) : task,
+        cancelled,
+      };
     }
     let id: string;
     if (request.action === 'start') {

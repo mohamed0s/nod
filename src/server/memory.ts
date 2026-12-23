@@ -580,7 +580,7 @@ export function createMemoryService(options: {
     });
   }
 
-  async function sources(ids: string[]) {
+  async function sources(ids: string[], readable?: ReturnType<typeof readableBy>) {
     const { rows } = await options.pool.query(
       `SELECT m.id,m.text,m.created_at,split_part(COALESCE(u.channel,'web'),':',1) AS channel,
        (COALESCE(${activeThreadSql()},false) AND (m.bot_id IS NULL OR b.archived_at IS NULL)) AS can_open,
@@ -590,8 +590,11 @@ export function createMemoryService(options: {
        WHERE m.owner_id=$1 AND m.role='user' AND m.id=ANY($2::uuid[])`,
       [options.ownerId, ids],
     );
+    const shown = readable
+      ? rows.filter((row) => readable({ bot: row.bot_id ?? undefined }))
+      : rows;
     return new Map(
-      rows.map((row) => [
+      shown.map((row) => [
         row.id as string,
         {
           id: row.id,
@@ -611,7 +614,7 @@ export function createMemoryService(options: {
     const all = (await load()).tree;
     const tree = reader === undefined ? all : visibleTree(all, modes, reader);
     const ids = [...new Set([...tree.entries, ...tree.archive].flatMap((entry) => entry.sources))];
-    const found = await sources(ids);
+    const found = await sources(ids, reader === undefined ? undefined : readableBy(modes, reader));
     const learnedIn = tree.skills.flatMap((skill) => skill.turn ?? []);
     const turns = new Map(
       learnedIn.length
@@ -663,7 +666,7 @@ export function createMemoryService(options: {
       const result = open(tree, readInput.parse(raw).path);
       if (!('sources' in result)) return result;
       const quote = locate(tree, result.path)?.quote;
-      const found = await sources(result.sources);
+      const found = await sources(result.sources, readableBy(await privacy(), reader));
       return {
         ...result,
         sources: result.sources.map((id) => {

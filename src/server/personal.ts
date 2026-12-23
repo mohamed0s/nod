@@ -10,6 +10,7 @@ import { turnChat } from './thread.ts';
 import type { LearnedSkills } from './learned-skills.ts';
 import type { AddedSkills } from './added-skills.ts';
 import type { MemoryUpdate, MemoryView } from '../shared/memory.ts';
+import type { Schedule } from '../shared/contracts.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
 import { activeThreadSql, createHistorySearch } from './history.ts';
 import { withdrawnSql } from './turn-chain.ts';
@@ -19,6 +20,7 @@ import { modelSelectionInput, type createModelService } from './models.ts';
 import { defaultEffort } from '../shared/model-defaults.ts';
 import type { ModelRoute, ModelSelection } from '../shared/models.ts';
 import { messageChatSql, taskChat } from './chat-scope.ts';
+import { chatReader, closedSchedule, closedTitle } from './bot-memory.ts';
 
 type ModelScope = 'chat' | 'schedules' | 'schedule' | 'task';
 
@@ -29,7 +31,9 @@ type PersonalDependencies = ScheduleDependencies & {
   models?: ReturnType<typeof createModelService>;
   localFilesAvailable?: boolean;
   taskModels?: {
-    list(): Promise<Array<{ id: string; title: string; model: ModelSelection }>>;
+    list(): Promise<
+      Array<{ id: string; title: string; model: ModelSelection; botId?: string | null }>
+    >;
     title(id: string, client?: PoolClient): Promise<string>;
     set(client: PoolClient | undefined, id: string, model: ModelSelection | null): Promise<boolean>;
   };
@@ -222,20 +226,34 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     },
     options?: { expectedRules?: string; expectedNotificationRule?: string; client?: PoolClient },
   ) {
+    const open = async (): Promise<Awaited<ReturnType<typeof chatReader>>> => {
+      if (!provenance?.turnId) return () => true;
+      const database = options?.client ?? pool;
+      return chatReader(database, ownerId, await turnChat(provenance.turnId, database));
+    };
+    const shown = async (items: Schedule[]) => {
+      const readable = await open();
+      return items.map((item) => (readable(item.botId) ? item : closedSchedule(item)));
+    };
+    const saved = async (item: Schedule) =>
+      savedSchedule((await shown([item]))[0]!, provenance?.turnId, options?.client);
     if (action === 'notification_preferences_get') return preferences.get();
     if (action === 'models_get') {
       if (!dependencies.models) throw new Error('Model settings are unavailable.');
       const { connections, selection, routes, light } = dependencies.models.view();
+      const readable = await open();
       return {
         routes,
         light,
         ownModels: {
-          schedules: (await schedules.list()).flatMap((schedule) =>
+          schedules: (await shown(await schedules.list())).flatMap((schedule) =>
             schedule.model
               ? [{ id: schedule.id, title: schedule.title, model: schedule.model }]
               : [],
           ),
-          tasks: (await dependencies.taskModels?.list()) ?? [],
+          tasks: ((await dependencies.taskModels?.list()) ?? []).map(({ botId, ...task }) =>
+            readable(botId) ? task : { ...task, title: closedTitle },
+          ),
         },
         connections: connections.map(
           ({ id, provider, method, label, status, managed, models }) => ({
@@ -301,7 +319,9 @@ export function createPersonalService(dependencies: PersonalDependencies) {
         requested !== undefined
           ? requested
           : await turnChat(provenance?.turnId, options?.client ?? pool);
-      return (await schedules.list()).filter((schedule) => (schedule.botId ?? null) === chat);
+      return shown(
+        (await schedules.list()).filter((schedule) => (schedule.botId ?? null) === chat),
+      );
     }
     if (action === 'schedule_record_observation')
       return schedules.recordObservation(provenance?.turnId ?? '', args, options?.client);
@@ -313,14 +333,12 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       );
     if (action === 'schedule_update') {
       const { id, ...input } = args;
-      return savedSchedule(
+      return saved(
         await schedules.update(String(id || ''), input, provenance, undefined, options?.client),
-        provenance?.turnId,
-        options?.client,
       );
     }
     if (action === 'schedule_pause' || action === 'schedule_cancel')
-      return savedSchedule(
+      return saved(
         await schedules.update(
           String(args.id || ''),
           { enabled: false },
@@ -328,8 +346,6 @@ export function createPersonalService(dependencies: PersonalDependencies) {
           undefined,
           options?.client,
         ),
-        provenance?.turnId,
-        options?.client,
       );
     if (action === 'memory_find') {
       if (!memory) throw new Error('Memory is unavailable.');

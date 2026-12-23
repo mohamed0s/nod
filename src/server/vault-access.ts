@@ -12,7 +12,7 @@ import type { TrustCheck } from '../shared/trust.ts';
 import { becauseOf, type TrustBasis } from './trust-basis.ts';
 import type { TurnRef } from './thread.ts';
 import { turnOrigin } from './approvals.ts';
-import { readableChatSql, type Reader } from './bot-memory.ts';
+import { closedMemorySql, readableChatSql, type Reader } from './bot-memory.ts';
 import { turnChainSql } from './turn-chain.ts';
 import { credentialOrigin, VaultError } from './vault.ts';
 import { shorten } from '../shared/text.ts';
@@ -39,11 +39,13 @@ type VaultAccessVerdict =
 
 const cursor = z.object({ at: z.iso.datetime(), id: z.uuid() });
 
+const nodChat = 'nod';
+
 function host(origin: string) {
   return new URL(origin).host;
 }
 
-type Chain = { ids: string[]; task: string };
+type Chain = { ids: string[]; task: string; chat: string };
 
 export async function createVaultAccess(
   pool: Pool,
@@ -70,14 +72,15 @@ export async function createVaultAccess(
     );
     CREATE INDEX IF NOT EXISTS vault_activity_owner_time ON vault_activity(owner_id,at DESC,id DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS vault_activity_payment ON vault_activity(owner_id,payment_id,action) WHERE payment_id IS NOT NULL;
-    ALTER TABLE vault_activity ADD COLUMN IF NOT EXISTS basis jsonb;
+    ALTER TABLE vault_activity ADD COLUMN IF NOT EXISTS basis jsonb, ADD COLUMN IF NOT EXISTS chat text;
     ALTER TABLE vault_activity DROP COLUMN IF EXISTS turn_id, DROP COLUMN IF EXISTS root_turn_id;
   `);
 
   async function root(turn: TurnRef, database: Pool | PoolClient = pool): Promise<Chain> {
-    const { rows } = await database.query<{ prompt: string; ids: string[] }>(
+    const { rows } = await database.query<{ prompt: string; ids: string[]; chat: string }>(
       `${turnChainSql()}
-       SELECT u.prompt,(SELECT array_agg(id) FROM chain) AS ids FROM chain c JOIN turns u ON u.id=c.id AND u.owner_id=$2
+       SELECT u.prompt,(SELECT array_agg(id) FROM chain) AS ids,
+         (SELECT COALESCE(own.bot_id::text,'${nodChat}') FROM turns own WHERE own.id=$1 AND own.owner_id=$2) AS chat FROM chain c JOIN turns u ON u.id=c.id AND u.owner_id=$2
        WHERE NOT EXISTS (SELECT 1 FROM chain p WHERE p.id=c.next) LIMIT 1`,
       [turn.turnId, ownerId, turn.threadId],
     );
@@ -93,6 +96,7 @@ export async function createVaultAccess(
     return {
       ids: row.ids,
       task: shorten(task, 120),
+      chat: row.chat,
     };
   }
 
@@ -119,8 +123,8 @@ export async function createVaultAccess(
     database: Pool | PoolClient = pool,
   ) {
     await database.query(
-      `INSERT INTO vault_activity(id,owner_id,action,origin,item_id,item_kind,task,reason,payment_id,amount_minor,currency,basis)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      `INSERT INTO vault_activity(id,owner_id,action,origin,item_id,item_kind,task,reason,payment_id,amount_minor,currency,basis,chat)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ${entry.payment ? 'ON CONFLICT (owner_id,payment_id,action) WHERE payment_id IS NOT NULL DO NOTHING' : ''}`,
       [
         randomUUID(),
@@ -135,6 +139,7 @@ export async function createVaultAccess(
         entry.payment?.minor ?? null,
         entry.payment?.currency ?? null,
         entry.basis ? JSON.stringify(entry.basis) : null,
+        chain.chat,
       ],
     );
     options.refresh?.();
@@ -234,15 +239,21 @@ export async function createVaultAccess(
     limit: number | null,
     reader?: Reader,
   ) {
+    const said = `EXISTS(SELECT 1 FROM messages m WHERE a.basis->>'kind' IN ('message','schedule')
+         AND m.owner_id=$1 AND m.id=(a.basis->>'messageId')::uuid)`;
+    const blank = `a.chat IS NULL AND NOT ${said} AND ${closedMemorySql('$1')}`;
     const { rows } = await pool.query<Omit<Row, 'cursor'>>(
-      `SELECT id,at,action,origin,item_id,item_kind,amount_minor,currency,task,reason,basis,
-       EXISTS(SELECT 1 FROM messages m WHERE a.basis->>'kind' IN ('message','schedule')
-         AND m.owner_id=$1 AND m.id=(a.basis->>'messageId')::uuid) AS said
-       FROM vault_activity a
+      `SELECT id,at,action,origin,item_id,item_kind,amount_minor,currency,reason,${
+        reader === undefined
+          ? 'task,basis'
+          : `CASE WHEN ${blank} THEN '' ELSE task END AS task,CASE WHEN ${blank} THEN NULL ELSE basis END AS basis`
+      },${said} AS said
+       FROM (SELECT v.*,NULLIF(v.chat,'${nodChat}')::uuid AS bot_id FROM vault_activity v) a
        WHERE owner_id=$1 AND ($2::timestamptz IS NULL OR at>=$2) AND ($3::timestamptz IS NULL OR at<$3)${
          reader === undefined
            ? ''
-           : ` AND NOT EXISTS (SELECT 1 FROM messages pm WHERE a.basis->>'kind' IN ('message','schedule')
+           : ` AND (a.chat IS NULL OR ${readableChatSql('a', reader)})
+             AND NOT EXISTS (SELECT 1 FROM messages pm WHERE a.basis->>'kind' IN ('message','schedule')
              AND pm.owner_id=$1 AND pm.id=(a.basis->>'messageId')::uuid AND NOT ${readableChatSql('pm', reader)})`
        }
        ORDER BY at DESC,id DESC LIMIT $4`,

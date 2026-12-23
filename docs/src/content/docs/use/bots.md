@@ -78,9 +78,9 @@ A bot's notes start out shared. To change that, select the name at the top of it
 
 You always see every note in **Settings > Memory**, where a private one says **Only** and the bot's name. You can edit it there, and it stays private. The setting covers all of the bot's notes, old and new. You can change it back and forth without losing any: **Shared** opens the bot's notes to the others again, and **Private** closes them again.
 
-A private or separate bot's chat stays closed too. Nod and the other bots can't find its messages when they search past chats, and Nod doesn't use them for schedule ideas, a new bot's first ideas or updates about your open tasks. A separate bot can't search the other chats either.
+A private or separate bot's chat stays closed too. Nod and the other bots can't find its messages when they search past chats, and Nod doesn't use them for schedule ideas, a new bot's first ideas or updates about your open tasks. They see how many tasks and schedules the bot has and when a schedule runs, but not their titles, instructions or results. A separate bot can't look into the other chats either.
 
-Some things stay readable by Nod and every bot: the bot's files, its team note, what it posts in main chat, and work you gave it from main chat. A [skill](/use/skills/) Nod learned from its work is shared as well, and Nod is told to leave personal details out of it. What another bot read or wrote before you made the setting stays where it is.
+Some things stay readable by Nod and every bot: the bot's files, its team note, what it posts in main chat, and work you gave it from main chat. If you ask Nod to change something of a private bot, such as pausing one of its schedules, that request and its record belong to Nod's chat. A [skill](/use/skills/) Nod learned from its work is shared as well, and Nod is told to leave personal details out of it. What another bot read or wrote before you made the setting stays where it is.
 
 You can also ask in chat, for example "Keep Penny's memory private." Nod asks you first if your words don't cover the exact change.
 

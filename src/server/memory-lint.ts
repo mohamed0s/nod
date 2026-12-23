@@ -26,6 +26,7 @@ export function repair(tree: Tree, now: Date) {
       for (const second of group.slice(index + 1)) {
         if (!tree.entries.includes(first)) break;
         if (!tree.entries.includes(second) || !same(first.text, second.text)) continue;
+        if (first.bot !== second.bot) continue;
         const [keep, drop] = better(first, second) >= 0 ? [first, second] : [second, first];
         keep.sources = [...new Set([...keep.sources, ...drop.sources])].slice(-5);
         keep.quote ??= drop.quote;

@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { BotMemory } from '../shared/bot-limits.ts';
+import type { Schedule, Task } from '../shared/contracts.ts';
 import { freeSlug, pathOf, type Tree } from './memory-tree.ts';
 
 type Note = { bot?: string };
@@ -28,6 +29,9 @@ export function readableChatSql(row: string, reader: Reader) {
     AND ((pb.id=${row}.bot_id AND ${modeOf('pb')}<>'shared') OR (pb.id=${me} AND ${modeOf('pb')}='separate'))))`;
 }
 
+export const closedMemorySql = (owner: string) =>
+  `EXISTS (SELECT 1 FROM bots cb WHERE cb.owner_id=${owner} AND ${modeOf('cb')}<>'shared')`;
+
 export function visibleTree(tree: Tree, privacy: Privacy, reader: Reader): Tree {
   const readable = readableBy(privacy, reader);
   return {
@@ -42,6 +46,43 @@ export const readableBy =
   ({ bot }: Note) =>
     (bot ?? null) === reader ||
     (!(bot && privacy.has(bot)) && !(reader && privacy.get(reader)?.mode === 'separate'));
+
+export async function chatReader(
+  db: Pick<Pool | PoolClient, 'query'>,
+  ownerId: string,
+  reader: Reader,
+) {
+  const readable = readableBy(await privateBots(db, ownerId), reader);
+  return (bot: string | null | undefined) => readable({ bot: bot ?? undefined });
+}
+
+export const closedTitle = '(private)';
+
+export const closedTask = (task: Task): Task => ({
+  ...task,
+  title: closedTitle,
+  doneWhen: '',
+  now: '',
+  result: '',
+  question: null,
+  waitingFor: [],
+  steps: [],
+});
+
+export const closedSchedule = (schedule: Schedule): Schedule => ({
+  ...schedule,
+  title: closedTitle,
+  prompt: '',
+  baselineObservation: null,
+  lastRun: schedule.lastRun && {
+    ...schedule.lastRun,
+    title: closedTitle,
+    error: null,
+    observation: null,
+    messagePreview: null,
+    messageText: null,
+  },
+});
 
 export function editWithin<T>(
   tree: Tree,

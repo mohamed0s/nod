@@ -2155,7 +2155,13 @@ async function initializeApplication(
                     const { id: _id, ...change } = args;
                     await bots.update(locked, id, botChange.parse(change));
                     afterCommit(locked, refresh);
-                    const { avatar: _avatar, ...updated } = await bots.get(locked, id);
+                    const {
+                      avatar: _avatar,
+                      question: _question,
+                      lastMessage: _last,
+                      latestReply: _latest,
+                      ...updated
+                    } = await bots.get(locked, id);
                     return updated;
                   },
                   client,
@@ -2422,7 +2428,7 @@ async function initializeApplication(
     mailCheck,
     connectable: async () => (await integrations.catalog()).map((service) => service.slug),
     answers: async () =>
-      (await memory.load()).entries
+      (await memory.visible(null)).entries
         .filter((entry) => entry.origin === 'stated' && entry.slug === 'onboarding')
         .map((entry) => entry.text),
     signal: closing.signal,
@@ -3161,12 +3167,17 @@ async function initializeApplication(
                 return (await bots.list()).map(
                   ({ avatar: _avatar, latestReply: _latest, lastMessage: _last, ...bot }) => {
                     const now = live.find((item) => item.botId === bot.id && !item.background);
+                    const { openTasks, schedules } = owned(bot.id);
                     return {
                       ...bot,
-                      now: now?.step ?? now?.title ?? null,
                       note: `team/${bot.id}.md`,
-                      ...owned(bot.id),
-                      ...(readable({ bot: bot.id }) ? {} : { question: null, now: null }),
+                      ...(readable({ bot: bot.id })
+                        ? { now: now?.step ?? now?.title ?? null, openTasks, schedules }
+                        : {
+                            question: null,
+                            openTasks: openTasks.length,
+                            schedules: schedules.length,
+                          }),
                     };
                   },
                 );

@@ -5,7 +5,8 @@ import type { ObservationProvider, ObservationSource } from '../ports/proactivit
 import { readableChatSql } from './bot-memory.ts';
 import { taskStatus } from './tasks.ts';
 
-const readable = `(t.main_message_id IS NOT NULL OR ${readableChatSql('t', null)})`;
+const readable = `(((t.report_main OR t.coordinator_id IS NOT NULL) AND t.main_message_id IS NOT NULL)
+  OR ${readableChatSql('t', null)})`;
 const taskStatusSelect = `COALESCE((SELECT r.status FROM turns r WHERE r.owner_id=t.owner_id AND r.session_id=t.session_id AND r.status='running'),u.status) AS turn_status,
   EXISTS(SELECT 1 FROM turns n WHERE n.owner_id=u.owner_id AND n.thread_id=u.thread_id
     AND n.session_id=u.session_id AND n.parent_turn_id=u.id) AS answered`;

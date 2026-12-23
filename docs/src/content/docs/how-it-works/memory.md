@@ -18,7 +18,9 @@ With [bots](/use/bots/), there is still one memory. A note saved from a bot's ch
 The owner can close a bot's notes with its [memory setting](/use/bots/#keep-a-bots-memory-private), stored in `bots.memory_mode` as `shared`, `private` or `separate`. Notes keep only the bot's ID, so who may read one is worked out from that setting each time memory is read, in [`src/server/bot-memory.ts`](https://github.com/n8n-io/nod/blob/main/src/server/bot-memory.ts). Changing the setting moves or copies no note. The reader is the bot of the turn, or Nod, and the same rule covers:
 
 - the index in the prompt, `memory_find`, `memory_read` and recall;
-- `history_search`, also with `chats: all` and `around`, and `usage_get`, by the chat of each message or turn;
+- the source messages of a note: one from a chat the reader can't read is given as missing;
+- `history_search`, also with `chats: all` and `around`, and `usage_get`, by the chat of each message, turn or sign-in;
+- `schedule_list`, a changed schedule, `models_get`, `bot list` and a stopped task, which keep IDs, status and times but no titles, instructions or results;
 - what the memory model sees when it saves a note, and the language preferences used for approval questions;
 - `/memory` from a chat app, [schedule ideas](/use/schedules/#ideas-from-your-messages), a [new bot's first ideas](/use/bots/#add-a-bot) and the open tasks Nod checks in the background, which all read as Nod.
 
@@ -164,7 +166,7 @@ Repair runs first on every tick, even without a model key. It archives:
 
 - entries past their expiry date,
 - inferred plans and older inferred entries without structured fact details, with one source that nobody repeated for 60 days, and
-- duplicates whose text matches after normalizing case, accents and punctuation. The stronger entry stays.
+- duplicates whose text matches after normalizing case, accents and punctuation. The stronger entry stays. Notes of two different bots, or of a bot and Nod, are never merged, so each keeps its own when one of them turns private.
 
 Completed events and other structured facts do not expire only because they were mentioned once. Their expiry dates and corrections still apply. The archive keeps as many records as fit. When the file reaches 256 KiB, the oldest archived records go first. A save that still doesn't fit is refused with **Memory is full**.
 
