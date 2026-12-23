@@ -9,6 +9,7 @@ import { useModels } from '../hooks/use-models';
 import { modelOf } from './model-targets';
 import { Pencil, ChevronRight } from '../ui/icons';
 import { NodAvatar, BotAvatar } from './bot-avatar';
+import { BotLimitRows } from './bot-limits';
 import { ClayAvatarDialog } from './clay-avatar-dialog';
 import {
   Button,
@@ -726,6 +727,7 @@ export function BotPanelContent({
               <div className="panel-row">
                 <InstructionsRow key={bot.id} bot={bot} />
               </div>
+              <BotLimitRows key={bot.id} bot={bot} onSave={(change) => changeBot(bot.id, change)} />
             </div>
             <RemoveBotLink key={bot.id} bot={bot} />
           </>

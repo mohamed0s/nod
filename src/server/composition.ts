@@ -258,6 +258,7 @@ import { applySiteAction } from './job-apply.ts';
 import { chatWaiting } from './jobs-shared.ts';
 import { createPages } from './pages.ts';
 import { botAction, botChange, botCreate, botDelete, createBots } from './bots.ts';
+import { createBotLimits } from './bot-limits.ts';
 import { createActivity, createActivityLine } from './activity.ts';
 import {
   checkedKeyStore,
@@ -1557,8 +1558,14 @@ async function initializeApplication(
           : [],
       ),
     mail: {
-      list: (...args) => integrations.jobMail.list(...args),
-      read: (...args) => integrations.jobMail.read(...args),
+      list: async (...args) => {
+        await botLimits.readsMail(args[0]);
+        return integrations.jobMail.list(...args);
+      },
+      read: async (...args) => {
+        await botLimits.readsMail(args[0]);
+        return integrations.jobMail.read(...args);
+      },
     },
     mailCheck,
     notify: async (client, notice) => (channels ? channels.notice(client, notice) : false),
@@ -1616,10 +1623,20 @@ async function initializeApplication(
     signal: closing.signal,
     run: (work) => analytics.withSystemWork(ownerId, 'bot_themes', work),
   });
+  const botLimits = createBotLimits({
+    pool,
+    ownerId,
+    apps: () => integrations.connectedApps(),
+    library: skillLibrary,
+    learned: learnedSkills.index,
+  });
+  const runJobs: typeof jobs.execute = (turn, ...input) =>
+    botLimits.during(turn.turnId, () => jobs.execute(turn, ...input));
   const bots = createBots({
     pool,
     ownerId,
     analytics: captureAnalytics,
+    checkLimits: botLimits.check,
     offerThemes: (id) => {
       void admission.run(() => botThemes.offer(id));
     },
@@ -2023,6 +2040,7 @@ async function initializeApplication(
           ),
           { notRun: true },
         );
+      await botLimits.confirmed(provenance.turnId, action, args);
       if (isChromeAction(action)) {
         const result = await chromeBrowser.execute(
           { threadId: provenance.threadId, turnId: provenance.turnId },
@@ -2211,6 +2229,7 @@ async function initializeApplication(
                                       );
                                     })
                                 : args;
+                              await botLimits.confirmed(provenance.turnId, action, args);
                               const result = await integrations.executeApproved(
                                 ownerId,
                                 action,
@@ -2808,7 +2827,8 @@ async function initializeApplication(
       bindVerificationQuestion: chatVerification.bindQuestion,
       reactToMessage: reactions.react,
       proactivity: proactivity.context,
-      runTurn: async (context) => {
+      runTurn: async (given) => {
+        const context = await botLimits.narrow(given);
         const automaticWork =
           !context.currentMessageId &&
           (Boolean(context.proactivity) ||
@@ -2933,7 +2953,9 @@ async function initializeApplication(
         await tasks.inherit(turn);
       },
       connections: async (...args) => {
-        const result = await integrations.manageConnections(...args);
+        const result = await botLimits.connections(args, () =>
+          integrations.manageConnections(...args),
+        );
         if (!('url' in result) || !('name' in result) || typeof result.name !== 'string')
           return result;
         const turn = args[2];
@@ -3099,9 +3121,10 @@ async function initializeApplication(
         });
         return async (turn, action, args, input) => {
           const { admit, signal, ...provenance } = input;
+          await botLimits.managed(turn.turnId, action, args);
           if (action === 'pages') return pages.execute({ ...turn, signal }, args);
           if (action === 'jobs')
-            return jobs.execute(turn, args, {
+            return runJobs(turn, args, {
               signal,
               reviewLimits: async (input, current) => {
                 const verdict = await trust.check(
@@ -3158,11 +3181,13 @@ async function initializeApplication(
             const caller = turn.chat ?? null;
             const target = update ?? botCreate.parse(args);
             const botName = update ? (await bots.get(pool, update.id)).name : undefined;
+            const limits = await botLimits.review(target, !update);
             const verdict = await trust.check(
               turn,
               `NOD_${action}`,
               {
                 ...target,
+                ...limits?.check,
                 ...(botName ? { botName } : {}),
                 ...(update && caller && update.id === caller
                   ? { askedIn: `${botName}'s own chat` }
@@ -3176,6 +3201,7 @@ async function initializeApplication(
               allowed: !verdict.confirm,
               ...(verdict.confirm ? {} : { basis: verdict.basis }),
               admit,
+              ...(limits?.presentation ? { presentation: limits.presentation } : {}),
               details: {
                 ...(botName ? { botName } : {}),
                 ...(verdict.confirm ? askedBecause(verdict) : {}),
@@ -3227,7 +3253,8 @@ async function initializeApplication(
             action === 'model_select'
               ? await chatModelArgs(pool, ownerId, turn.turnId, args)
               : undefined;
-          return baseManage(turn, action, chat?.args ?? args, input);
+          const result = await baseManage(turn, action, chat?.args ?? args, input);
+          return action === 'skill_overlays' ? botLimits.overlays(turn.turnId, result) : result;
         };
       })(),
       requestPayment: async (turn, input, show, admit) => {
@@ -3358,6 +3385,7 @@ async function initializeApplication(
             keptOut: await localFiles.keepOut(turn, String(args.path ?? ''), client),
           }));
         }
+        await botLimits.assertApp(turn.turnId, action, args);
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
@@ -3503,7 +3531,7 @@ async function initializeApplication(
         };
         if (action === 'SEARCH_TOOLS') {
           await options.admit?.(false, true);
-          return executeApp(args, undefined, readWork);
+          return botLimits.search(turn.turnId, await executeApp(args, undefined, readWork));
         }
         if (isLocalFilesAction(action) && localFiles.available && !(await localFiles.enabled())) {
           await localFiles.assertStartedByOwner(turn);
@@ -3605,6 +3633,7 @@ async function initializeApplication(
               );
           },
           run: async () => {
+            await botLimits.assertApp(turn.turnId, action, prepared);
             const result = await executeApp(
               prepared,
               confirmationSession.executionBinding,
@@ -3787,6 +3816,7 @@ async function initializeApplication(
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);
   bots.registerRoutes(app);
+  botLimits.registerRoutes(app);
   jobs.registerRoutes(app);
   pages.registerRoutes(app);
   triage.registerRoutes(app);

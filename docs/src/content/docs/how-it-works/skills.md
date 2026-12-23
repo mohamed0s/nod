@@ -60,6 +60,8 @@ The `skills` tool has these actions:
 
 The system prompt tells the model to pick a guide by the task's purpose, the user's constraints and the required result. A compound task can load more than one guide. After compaction, the model can read a guide again.
 
+A bot with a [skill limit](/use/bots/#limit-what-a-bot-can-use) gets a library without the guides its owner left out. The core guides, `nod` and `visual-replies` always stay. The server refuses a read of any other guide or skill, and the tool that only a refused guide brings isn't in the session.
+
 ## Add or change a guide
 
 For an app-specific guide, use `src/apps/<app-id>/skills/<name>/SKILL.md`. See [Build an app for Nod](/contribute/apps/). General task guides use the path below.

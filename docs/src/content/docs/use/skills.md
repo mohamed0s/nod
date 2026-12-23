@@ -7,7 +7,7 @@ sidebar:
 
 A skill is the steps for one kind of task: how to do it on a site or in an app, the gotchas and what to check at the end. Nod reads the skill that fits before it starts a matching task.
 
-You can see every skill, add your own, import one from another agent and change or forget them in **Settings → Skills**.
+You can see every skill, add your own, import one from another agent and change or forget them in **Settings → Skills**. Nod and every [bot](/use/bots/) use the same skills, unless you [limit a bot](/use/bots/#limit-what-a-bot-can-use) to some of them.
 
 ## Skills Nod learns
 

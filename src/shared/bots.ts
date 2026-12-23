@@ -3,6 +3,7 @@ import { isClayAvatar } from './clay-avatar.ts';
 import { isMessageReaction } from './emoji.ts';
 import type { ModelSelection } from './models';
 import { uploadedAvatarPattern } from './bot-profile.ts';
+import type { BotLimits } from './bot-limits.ts';
 
 export {
   avatarUpload,
@@ -28,7 +29,7 @@ export const botAvatarSchema = z.union([
 export type BotAvatar = z.infer<typeof botAvatarSchema>;
 export type BotStatus = 'idle' | 'working' | 'needs_you' | 'failed';
 
-export interface Bot {
+export interface Bot extends BotLimits {
   id: string;
   name: string;
   job: string;

@@ -181,6 +181,25 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
   }, pool);
 }
 
+export async function extendBots(pool: Pool, ownerId: string) {
+  return transaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('fork-bots',0))");
+    const known = await client.query(
+      "SELECT 1 FROM pg_attribute WHERE attrelid='bots'::regclass AND attname='app_limit' AND NOT attisdropped",
+    );
+    await client.query(`ALTER TABLE bots ADD COLUMN IF NOT EXISTS app_limit text[],
+      ADD COLUMN IF NOT EXISTS skill_limit text[]`);
+    if (known.rowCount || !(await present(client, 'agents'))) return;
+    const list = (name: string) =>
+      `NULLIF(ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(a)->'${name}','[]'))),'{}')`;
+    await client.query(
+      `UPDATE bots b SET app_limit=${list('apps')},skill_limit=${list('skills')}
+       FROM agents a WHERE a.id=b.id AND a.owner_id=b.owner_id AND b.owner_id=$1`,
+      [ownerId],
+    );
+  }, pool);
+}
+
 export async function migratePages(pool: Pool, ownerId: string) {
   return transaction(async (client) => {
     if (!(await present(client, 'pages', 'page_versions', 'artifacts'))) return 0;

@@ -1,0 +1,74 @@
+.bot-limit-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: 440px;
+  overflow: hidden;
+}
+.bot-limit-dialog > p {
+  margin-bottom: 8px;
+}
+.bot-limit-all,
+.bot-limit-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.bot-limit-all {
+  justify-content: space-between;
+  padding: 12px 0;
+}
+.bot-limit-all > span {
+  display: flex;
+  flex-direction: column;
+}
+.bot-limit-all strong {
+  font-weight: 500;
+}
+.bot-limit-all small {
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+}
+.bot-limit-list {
+  flex: 0 1 auto;
+  min-height: 80px;
+  max-height: 320px;
+  padding: 4px 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 12px;
+  overflow-y: auto;
+}
+.bot-limit-group + .bot-limit-group {
+  margin-top: 8px;
+}
+.bot-limit-group h3 {
+  padding: 8px 0 4px;
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.bot-limit-choice {
+  min-height: 32px;
+}
+.bot-limit-choice > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bot-limit-choice.is-nested {
+  padding-left: 28px;
+}
+.bot-limit-every {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+.bot-limit-dialog .notice {
+  margin-top: 12px;
+}
+.bot-limit-actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}

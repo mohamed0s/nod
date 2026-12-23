@@ -67,6 +67,7 @@ import type { ReplyDelivery, Turn } from './turn.ts';
 import type { ExecutionScope, WorkspaceCommandRecord } from '../shared/execution.ts';
 import type { MemoryBrief } from '../ports/memory-recall.ts';
 import { delimit } from './untrusted.ts';
+import { limitedLibrary } from './bot-limits.ts';
 
 const imageBytes = (5 * 1024 * 1024 * 3) / 4;
 const invalidToolCall =
@@ -452,7 +453,7 @@ export function createAgentRuntime(dependencies: {
     execution: ExecutionScope & { onEvent(event: AgentEvent): void },
   ): Promise<string | undefined>;
 }) {
-  const { agent, computer, skills } = dependencies;
+  const { agent, computer } = dependencies;
   const activeTurns = new Map<string, { abort(): void; done: Promise<void> }>();
   const sentMemory: SentMemoryStore = new Map();
   let disposed = false;
@@ -465,6 +466,7 @@ export function createAgentRuntime(dependencies: {
     if (activeTurns.has(input.turnId)) throw new Error('This turn is already active.');
     const lifecycle = new AbortController();
     const context = { ...input, signal: AbortSignal.any([input.signal, lifecycle.signal]) };
+    const { library: skills, refused } = limitedLibrary(dependencies.skills, context.limits);
     const { signal, threadId } = context;
     const sessionId = threadIdentity(context.sessionId);
     const browserId = sessionId;
@@ -1247,6 +1249,7 @@ export function createAgentRuntime(dependencies: {
             (tool) =>
               (!turn.execution.parentRunId || !parentTools.has(tool.name)) &&
               (tool.name !== 'bot' || !context.background || Boolean(context.taskContext)) &&
+              !refused.has(tool.name) &&
               (!context.proactivity ||
                 ['read_source', 'proactive_issue', 'memory', 'task', 'ask_user'].includes(
                   tool.name,
@@ -1366,13 +1369,7 @@ export function createAgentRuntime(dependencies: {
       const instructions = (compact: boolean) =>
         context.proactivity
           ? { systemPrompt: context.proactivity.instructions + '\n' + observerGuide }
-          : systemPrompt(
-              workspace,
-              dependencies.skills,
-              context.taskContext,
-              context.background,
-              compact,
-            );
+          : systemPrompt(workspace, skills, context.taskContext, context.background, compact);
       const system = instructions(false);
       const owner = ownerContext(context, catalog);
       const compactInstructions = {
