@@ -48,10 +48,17 @@ import {
   linkPostings,
   spokenCompany,
 } from './job-companies.ts';
-import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
+import {
+  createJobDrafts,
+  jobDraftTables,
+  usedPlaceholders,
+  validZone,
+  type DraftNotice,
+} from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
 import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } from './job-mail.ts';
 import { createCareersPages } from './job-pages.ts';
+import { createJobOpenings, jobOpeningTables } from './job-openings.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
 import { createApplyRule, jobRuleTables } from './job-rule.ts';
 import { careerOpsFiles, hasRoles, scanConfig, scanSummary } from './jobs-files.ts';
@@ -93,6 +100,7 @@ export const jobTables = `
   ${jobPostingTables}
   ${jobCompanyTables}
   ${jobDraftTables}
+  ${jobOpeningTables}
   ${jobMailTables}
   ${jobHelperTables}
   ${jobApplyTables}
@@ -443,12 +451,19 @@ export function createJobs(options: {
     owned,
     changed,
   });
+  const openings = createJobOpenings({
+    ownerId,
+    profile: async (client) => (await profileState(client)).profile,
+    uses: async (client) =>
+      new Set((await savedTemplates(client)).flatMap((entry) => usedPlaceholders(entry.body))),
+    companyId: async (client, name) => (await companyNamed(client, ownerId, name))?.id,
+  });
   const drafts = createJobDrafts({
     pool,
     ownerId,
     profile: async (client) => (await profileState(client)).profile,
     templates: savedTemplates,
-    companyId: async (client, name) => (await companyNamed(client, ownerId, name))?.id,
+    openings,
     spokenCompany,
     timeZone,
     ...(options.curator ? { curator: options.curator } : {}),
@@ -463,6 +478,7 @@ export function createJobs(options: {
     timeZone,
     followUpDays,
     drafts,
+    openings,
     postings: postings.ofCompany,
     removePostings: postings.remove,
     ...(options.startChat ? { startChat: options.startChat } : {}),
@@ -1477,7 +1493,9 @@ export function createJobs(options: {
       try {
         linked = await owned(async (client) => {
           await aliasCompanies(client, ownerId);
-          return linkPostings(client, ownerId);
+          const linked = await linkPostings(client, ownerId);
+          await openings.adopt(client);
+          return linked;
         });
       } catch (error) {
         logFailure('job_postings_link_failed', error);

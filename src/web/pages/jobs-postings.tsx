@@ -95,6 +95,13 @@ export function PostingCard({
   };
   const move = (status: JobPostingStatus) =>
     change('PATCH', { status, revision: posting.revision });
+  const inviteFor = () => {
+    if (posting.companyId)
+      send(`/api/jobs/companies/${posting.companyId}/opening`, 'PUT', {
+        opening: { postingId: posting.id },
+        newOnly: true,
+      }).catch((cause: unknown) => setError(errorMessage(cause)));
+  };
   const place = [posting.company, posting.location].filter(Boolean).join(' · ');
   const programme = [posting.programme, posting.track].filter(Boolean).join(' · ');
   const note = posting.summary || posting.excerpt;
@@ -114,11 +121,15 @@ export function PostingCard({
         </h2>
         {posting.score !== null && (
           <span
-            className="jobs-badge jobs-badge-main"
-            title={posting.scoreKind === 'full' ? 'Full score' : 'Short check'}
+            className={`jobs-badge${posting.scoreKind === 'full' ? ' jobs-badge-main' : ''}`}
+            title={
+              posting.scoreKind === 'full'
+                ? 'Nod read the whole job'
+                : 'Nod only had a quick look at this job, so read it before you invite people'
+            }
           >
             {posting.score.toFixed(1)}
-            {posting.scoreKind === 'full' ? ' · full' : ''}
+            {posting.scoreKind === 'full' ? '' : ' · quick look'}
           </span>
         )}
         {posting.status !== 'new' && (
@@ -196,6 +207,9 @@ export function PostingCard({
           <Button
             size="sm"
             variant="secondary"
+            title="The people you invite there from now on are asked about this job"
+            onClick={inviteFor}
+            onAuxClick={inviteFor}
             render={<a href={posting.peopleLink.url} target="_blank" rel="noopener noreferrer" />}
           >
             {posting.peopleLink.page ? 'People on LinkedIn' : 'Find the company on LinkedIn'}

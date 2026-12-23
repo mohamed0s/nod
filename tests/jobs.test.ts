@@ -316,6 +316,20 @@ test('a tailored message keeps the owner’s fields, links and length', async ()
       problem,
       JSON.stringify(change),
     );
+  const asking = [
+    { language: 'en', text: '{greeting} Robin, the Data Analyst role (Data track) at Example Co?' },
+  ];
+  const tailored = (text: string) =>
+    checkTailoring({ language: 'en', text, changes: '' }, asking, ['Data Analyst', 'Example Co']);
+  assert.equal(
+    'problem' in tailored('{greeting} Robin, the Data Analyst role at Example Co?'),
+    false,
+  );
+  for (const [text, problem] of [
+    ['{greeting} Robin, the Cloud Engineer role (Data track) at Example Co?', /says Data Analyst/],
+    ['{greeting} Robin, the Data Analyst role (Data track) at Other Co?', /says Example Co/],
+  ] as const)
+    assert.match((tailored(text) as { problem?: string }).problem ?? '', problem);
 });
 
 test('waves pace the invites at a company and decide no luck', async () => {
@@ -2639,7 +2653,7 @@ test(
         const again = await prepare(g, { personId: first.id });
         assert.match(
           again.raw,
-          /Given Role at Lambda Example through Posting Programme \(Posting Track\)/,
+          /Given Role at Lambda Example through Synthetic Programme \(Data\)/,
         );
         const second = await invite(g, 'mo-example', 'Lambda Example');
         assert.match(
@@ -2747,6 +2761,228 @@ test(
         await q.app.close();
       });
 
+      await t.test('each person is asked about the job they were invited for', async () => {
+        const h = owner('synthetic-owner-openings', false, {
+          curator,
+          notify: notify('synthetic-owner-openings'),
+        });
+        await h.app.ready();
+        await setUpOwner(h);
+        const put = async (path: string, body: unknown) => {
+          const response = await request(h, 'PUT', path, body);
+          assert.equal(response.statusCode, 200, response.body);
+          return response.json();
+        };
+        await put('/api/jobs/templates', {
+          revision: (await request(h, 'GET', '/api/jobs/templates')).json().revision,
+          templates: [
+            {
+              language: 'en',
+              body: '{greeting} {first_name}, about {programme} at {company} ({track} track).',
+              greetings: { default: 'Hello' },
+            },
+          ],
+        });
+        const page = (await request(h, 'GET', '/api/jobs/profile')).json();
+        await put('/api/jobs/profile', {
+          revision: page.revision,
+          profile: {
+            ...page.profile,
+            programmes: [{ name: 'Work Programme', company: 'Tau Example', tracks: ['Data'] }],
+          },
+        });
+        const job = async (companyId: string, title: string, values: Record<string, unknown>) => {
+          const id = randomUUID();
+          await posting(h, companyId, { id, title, ...values });
+          if (values.full)
+            await db.pool.query("UPDATE job_postings SET score_kind='full' WHERE id=$1", [id]);
+          else if (values.score)
+            await db.pool.query("UPDATE job_postings SET score_kind='short' WHERE id=$1", [id]);
+          return id;
+        };
+        const at = async (companyId: string) =>
+          (await request(h, 'GET', `/api/jobs/companies/${companyId}`)).json();
+        const see = async (companyId: string, id: string) => {
+          await h.jobs.drafts.idle();
+          const found = await personOf(h, companyId, id);
+          return [found.opening?.name ?? null, found.opening?.by ?? null, found.draft];
+        };
+        const change = async (
+          at: { id: string; companyId: string },
+          body: Record<string, unknown>,
+        ) => {
+          const { revision } = await personOf(h, at.companyId, at.id);
+          return request(h, 'PATCH', `/api/jobs/people/${at.id}`, { ...body, revision });
+        };
+        const text = (name: string, title: string, company = 'Sigma Example') =>
+          `Hello Synthetic, about ${title} at ${company} (Data track).`;
+        tailorReply = (input) => ({
+          language: input.drafts[0].language,
+          text: input.drafts[0].text,
+          changes: '',
+        });
+
+        const ann = await invite(h, 'ann-example', 'Sigma Example');
+        const sigma = ann.companyId;
+        assert.deepEqual(await see(sigma, ann.id), [null, null, '']);
+        await job(sigma, 'Senior Platform Lead', { score: 2.9, full: true });
+        const looked = await job(sigma, 'Quick Look Engineer', { score: 4.9 });
+        const best = await job(sigma, 'Read In Full Analyst', { score: 3.6, full: true });
+        const bob = await invite(h, 'bob-example', 'Sigma Example');
+        assert.deepEqual(await see(sigma, bob.id), ['Read In Full Analyst', 'guess', '']);
+        assert.equal((await change(ann, { status: 'accepted' })).statusCode, 200);
+        assert.deepEqual(await see(sigma, ann.id), [
+          'Read In Full Analyst',
+          'guess',
+          text('ann', 'Read In Full Analyst'),
+        ]);
+        assert.equal(curated.at(-1)!.input.asksAbout, 'Read In Full Analyst');
+        assert.match(
+          (await pings(h)).at(-1)!.text,
+          /Asks about: Read In Full Analyst \(Nod's pick, change it on their card/,
+        );
+
+        const view = await at(sigma);
+        assert.deepEqual(
+          view.openings.map((entry: { name: string; quick: boolean }) => [entry.name, entry.quick]),
+          [
+            ['Read In Full Analyst', false],
+            ['Quick Look Engineer', true],
+            ['Senior Platform Lead', false],
+          ],
+        );
+        const pick = (opening: unknown, extra = {}) =>
+          put(`/api/jobs/companies/${sigma}/opening`, { opening, ...extra });
+        await pick({ postingId: looked }, { newOnly: true });
+        const cat = await invite(h, 'cat-example', 'Sigma Example');
+        assert.deepEqual(await see(sigma, cat.id), ['Quick Look Engineer', 'owner', '']);
+        assert.equal((await see(sigma, bob.id))[0], 'Read In Full Analyst');
+        const chosen = await pick({ position: 'Work Experience' });
+        assert.deepEqual([chosen.opening.by, chosen.opening.name], ['owner', 'Work Experience']);
+        assert.deepEqual(await see(sigma, ann.id), [
+          'Work Experience',
+          'guess',
+          text('ann', 'Work Experience'),
+        ]);
+        assert.deepEqual((await see(sigma, bob.id)).slice(0, 2), ['Work Experience', 'guess']);
+        assert.deepEqual((await see(sigma, cat.id)).slice(0, 2), ['Quick Look Engineer', 'owner']);
+
+        assert.equal((await change(ann, { opening: { postingId: best } })).statusCode, 200);
+        assert.deepEqual(await see(sigma, ann.id), [
+          'Read In Full Analyst',
+          'owner',
+          text('ann', 'Read In Full Analyst'),
+        ]);
+        assert.equal((await change(ann, { opening: { postingId: randomUUID() } })).statusCode, 404);
+        const tool = records(
+          await h.jobs.execute(await turn(h, 'user'), { action: 'company', id: sigma }),
+        );
+        assert.deepEqual(tool.people.find((entry: { id: string }) => entry.id === ann.id).opening, {
+          by: 'owner',
+          name: 'Read In Full Analyst',
+          postingId: best,
+        });
+        await assert.rejects(
+          h.jobs.execute(await turn(h, 'user'), {
+            action: 'draft_save',
+            personId: ann.id,
+            text: '{greeting} Synthetic, about Cloud Engineer at Sigma Example (Data track).',
+            changes: 'Another job.',
+            revision: (await personOf(h, sigma, ann.id)).draftRevision,
+          }),
+          /no longer says Read In Full Analyst.*draft_prepare/,
+        );
+
+        tailorReply = (input) => ({
+          language: 'en',
+          text: input.drafts[0].text.replace(' (Data track)', ''),
+          changes: 'Left out the track.',
+        });
+        await change(ann, { opening: { position: 'Data Intern' } });
+        assert.equal(
+          (await see(sigma, ann.id))[2],
+          'Hello Synthetic, about Data Intern at Sigma Example.',
+        );
+        tailorReply = (input) => ({
+          language: 'en',
+          text: input.drafts[0].text.replace('Quick Look Engineer', 'some role'),
+          changes: '',
+        });
+        await change(cat, { status: 'accepted' });
+        assert.deepEqual(await see(sigma, cat.id), [
+          'Quick Look Engineer',
+          'owner',
+          text('cat', 'Quick Look Engineer'),
+        ]);
+        assert.match(
+          (await personOf(h, sigma, cat.id)).draftInfo.reason,
+          /no longer says Quick Look Engineer/,
+        );
+        tailorReply = (input) => ({
+          language: input.drafts[0].language,
+          text: input.drafts[0].text,
+          changes: '',
+        });
+
+        await db.pool.query("UPDATE job_postings SET status='skipped' WHERE id=$1", [looked]);
+        const closed = await personOf(h, sigma, cat.id);
+        assert.deepEqual([closed.opening.closed, closed.draftInfo.otherPosition], [true, false]);
+        const { draftRevision } = closed;
+        await request(h, 'POST', `/api/jobs/people/${cat.id}/draft`, { draftRevision });
+        assert.deepEqual((await see(sigma, cat.id)).slice(0, 2), ['Work Experience', 'owner']);
+
+        const edited = await personOf(h, sigma, cat.id);
+        await put(`/api/jobs/people/${cat.id}/draft`, {
+          text: '{greeting} Cat, my own words about Work Experience.',
+          draftRevision: edited.draftRevision,
+        });
+        await h.jobs.execute(await turn(h, 'user'), {
+          action: 'person_update',
+          people: [{ id: cat.id, opening: { postingId: best } }],
+        });
+        const kept = await personOf(h, sigma, cat.id);
+        assert.deepEqual(
+          [kept.opening.name, kept.draft, kept.draftInfo.otherPosition],
+          ['Read In Full Analyst', 'Hello Cat, my own words about Work Experience.', true],
+        );
+        await change(cat, { opening: { position: 'Work Experience' } });
+        assert.equal((await see(sigma, cat.id))[2], text('cat', 'Work Experience'));
+
+        await change(ann, { status: 'asked' });
+        const sent = (await see(sigma, ann.id))[2];
+        await change(ann, { opening: { position: 'Another Role' } });
+        assert.equal((await see(sigma, ann.id))[2], sent);
+
+        const tau = await invite(h, 'tess-example', 'Tau Example');
+        assert.deepEqual(await see(tau.companyId, tau.id), ['Work Programme, Data', 'guess', '']);
+        const toolMove = async (company: string) =>
+          h.jobs.execute(await turn(h, 'user'), {
+            action: 'person_update',
+            people: [{ id: cat.id, company }],
+          });
+        await toolMove('Tau Example');
+        assert.deepEqual(await see(tau.companyId, cat.id), [
+          'Work Programme, Data',
+          'guess',
+          text('cat', 'Work Programme', 'Tau Example'),
+        ]);
+
+        await db.pool.query('UPDATE job_people SET opening=NULL WHERE owner_id=$1', [h.ownerId]);
+        await db.pool.query("UPDATE job_people SET draft='About another role.' WHERE id=$1", [
+          cat.id,
+        ]);
+        await pick(null);
+        await db.pool.query('UPDATE job_people SET opening=NULL WHERE owner_id=$1', [h.ownerId]);
+        await h.jobs.initialize();
+        assert.deepEqual((await see(sigma, bob.id)).slice(0, 2), ['Read In Full Analyst', 'guess']);
+        assert.deepEqual((await see(tau.companyId, tau.id)).slice(0, 2), [
+          'Work Programme, Data',
+          'guess',
+        ]);
+        assert.equal((await personOf(h, tau.companyId, cat.id)).opening, null);
+        await h.app.close();
+      });
+
       await t.test('the owner’s language wins, then the guess, then the default', async () => {
         const person1 = await invite(g, 'pia-example', 'Mu Example');
         const set = async (id: string, companyId: string, language: string) => {
@@ -2776,7 +3012,7 @@ test(
         });
         await posting(f, guessed.companyId, {
           title: 'Analyst',
-          score: 2,
+          score: 4,
           programme: 'P',
           track: 'T',
         });
@@ -2818,7 +3054,7 @@ test(
 
       await t.test('a tailored message that breaks a rule keeps the filled template', async () => {
         const rin = await invite(f, 'rin-example', 'Xi Example');
-        await posting(f, rin.companyId, { title: 'Analyst', score: 2, programme: 'P', track: 'T' });
+        await posting(f, rin.companyId, { title: 'Analyst', score: 4, programme: 'P', track: 'T' });
         const filled = (await prepare(f, { personId: rin.id, language: 'en' })).raw as string;
         await f.jobs.drafts.idle();
         for (const [reply, reason] of [
@@ -2866,7 +3102,7 @@ test(
 
       await t.test('an owner-edited message is never overwritten by Nod on its own', async () => {
         const sol = await invite(f, 'sol-example', 'Omicron Example');
-        await posting(f, sol.companyId, { title: 'Analyst', score: 2, programme: 'P', track: 'T' });
+        await posting(f, sol.companyId, { title: 'Analyst', score: 4, programme: 'P', track: 'T' });
         let release = () => {};
         tailorReply = (input) =>
           new Promise((resolve) => {
@@ -2943,7 +3179,7 @@ test(
 
       await t.test('only work started by an owner message writes referral messages', async () => {
         const tia = await invite(f, 'tia-example', 'Pi Example');
-        await posting(f, tia.companyId, { title: 'Analyst', score: 2, programme: 'P', track: 'T' });
+        await posting(f, tia.companyId, { title: 'Analyst', score: 4, programme: 'P', track: 'T' });
         const event = await turn(f, 'event');
         for (const other of [
           await turn(f, 'schedule'),
@@ -3051,7 +3287,7 @@ test(
           assert.equal((await sent()).length, 1);
           assert.match(
             (await sent())[0]!.text,
-            /couldn't fill your referral message: it needs \{role\}/,
+            /couldn't fill your referral message: it needs the position to ask about/,
           );
           const made = await prepare(g, { personId: uma.id, role: 'Given Role' });
           assert.equal(made.saved, true);
@@ -3200,7 +3436,7 @@ test(
             DROP TABLE job_events;
             ALTER TABLE job_people DROP COLUMN draft_state, DROP COLUMN draft_reason, DROP COLUMN draft_note,
               DROP COLUMN draft_language, DROP COLUMN draft_language_by, DROP COLUMN draft_template_revision,
-              DROP COLUMN draft_missing, DROP COLUMN draft_inputs, DROP COLUMN draft_at;
+              DROP COLUMN draft_missing, DROP COLUMN opening, DROP COLUMN draft_at;
             ALTER TABLE job_postings DROP COLUMN programme, DROP COLUMN track;`);
           const companyKey = randomUUID();
           await old.query(
@@ -3221,7 +3457,7 @@ test(
           await old.query(jobTables);
           const rows = (
             await old.query(
-              'SELECT draft,draft_revision,draft_state,draft_missing,draft_inputs FROM job_people',
+              'SELECT draft,draft_revision,draft_state,draft_missing,opening FROM job_people',
             )
           ).rows;
           assert.deepEqual(rows, [
@@ -3230,7 +3466,7 @@ test(
               draft_revision: 3,
               draft_state: null,
               draft_missing: [],
-              draft_inputs: {},
+              opening: null,
             },
           ]);
           assert.deepEqual((await old.query('SELECT programme,track FROM job_postings')).rows, [
@@ -6017,6 +6253,27 @@ test(
             `https://www.linkedin.com/messaging/compose/?recipient=${memberA}`,
           );
           const status = (body: unknown) => send(`people/${samId}/status`, body);
+          const helperCompany = (await send('company', { slug: page.slug })).json().company;
+          assert.deepEqual([helperCompany.opening, helperCompany.openings], [null, []]);
+          const opening = (body: unknown) => send(`companies/${helperCompany.id}/opening`, body);
+          assert.equal(
+            (await opening({ opening: { position: 'Work Experience' } })).statusCode,
+            200,
+          );
+          assert.equal((await opening({ opening: { postingId: 'x' } })).statusCode, 400);
+          const about = (await send('company', { slug: page.slug })).json().company;
+          assert.deepEqual(
+            [about.opening, ...about.people].map((one: any) => (one.opening ?? one).name),
+            Array(about.people.length + 1).fill('Work Experience'),
+          );
+          const nowSam = about.people.find((one: { id: string }) => one.id === samId);
+          const other = await status({
+            opening: { position: 'Data Intern' },
+            revision: nowSam.revision,
+          });
+          assert.equal(other.json().opening.name, 'Data Intern', other.body);
+          samView.revision = other.json().revision;
+          assert.deepEqual(Object.keys((await send('accepted', {})).json().openings).length, 2);
           assert.equal(
             (await status({ status: 'asked', revision: samView.revision - 1 })).statusCode,
             409,
@@ -6038,20 +6295,14 @@ test(
             400,
           );
 
-          const other = await pairedOn(eApp);
+          const elsewhere = await pairedOn(eApp);
+          for (const [path, body] of [
+            [`people/${samId}/status`, { status: 'declined', revision: asked.json().revision }],
+            [`companies/${helperCompany.id}/opening`, { opening: { position: 'Taken' } }],
+          ] as const)
+            assert.equal((await signed(eApp, path, body, elsewhere)).statusCode, 404);
           assert.equal(
-            (
-              await signed(
-                eApp,
-                `people/${samId}/status`,
-                { status: 'declined', revision: asked.json().revision },
-                other,
-              )
-            ).statusCode,
-            404,
-          );
-          assert.equal(
-            (await signed(eApp, 'company', { slug: page.slug }, other)).json().company,
+            (await signed(eApp, 'company', { slug: page.slug }, elsewhere)).json().company,
             null,
           );
 

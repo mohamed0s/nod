@@ -304,6 +304,7 @@ type PostingRow = {
   url: string;
   title: string;
   company: string;
+  company_id: string | null;
   company_name: string | null;
   linkedin_slug: string | null;
   location: string;
@@ -353,6 +354,7 @@ function view(row: PostingRow): JobPosting {
     id: row.id,
     title: row.title,
     company: row.company,
+    companyId: row.company_id,
     peopleLink: row.company_name ? peopleLink(row.linkedin_slug, row.company_name) : null,
     location: row.location,
     url: shownUrl(row.url),

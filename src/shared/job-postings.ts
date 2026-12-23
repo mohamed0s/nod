@@ -42,6 +42,7 @@ export type JobPosting = {
   id: string;
   title: string;
   company: string;
+  companyId: string | null;
   peopleLink: JobPeopleLink | null;
   location: string;
   url: string;

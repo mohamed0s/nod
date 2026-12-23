@@ -15,6 +15,7 @@ import {
   type JobNoLuck,
   type JobNoLuckChoice,
   type JobNoLuckResult,
+  type JobOpeningChoice,
   type JobPerson,
   type JobPersonStatus,
   type JobWaves,
@@ -25,6 +26,12 @@ import { untrustedBlock } from '../shared/untrusted.ts';
 import { tailoringRules, type JobDrafts } from './job-drafts.ts';
 import { forgetAccept, takeAccept } from './job-accepts.ts';
 import { companyReplies, followUpOf } from './job-mail.ts';
+import {
+  openingChoice,
+  savedOpening,
+  type JobOpenings,
+  type StoredOpening,
+} from './job-openings.ts';
 import { companyKey, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import {
@@ -498,6 +505,7 @@ const personEntry = z
     companyId: z.uuid().optional(),
     at: when.optional(),
     undo: z.boolean().optional(),
+    opening: openingChoice.optional(),
     ...personFields,
   })
   .strict()
@@ -521,6 +529,13 @@ const newPerson = z
   .refine((entry) => (entry.company === undefined) !== (entry.companyId === undefined), {
     message: 'Enter the company they work at.',
   });
+type PersonChange = {
+  name?: string | undefined;
+  headline?: string | undefined;
+  language?: string | undefined;
+  status?: JobPersonStatus | undefined;
+  opening?: JobOpeningChoice | undefined;
+};
 type LinkedInCompany = { slug?: string; name?: string };
 type SeenPerson = { profileUrl: string; memberUrn?: string; name: string; headline: string };
 
@@ -603,16 +618,20 @@ type PersonRow = {
   draft_language_by: NonNullable<JobPerson['draftInfo']>['languageBy'];
   draft_template_revision: number | null;
   draft_missing: string[];
-  draft_inputs: Record<string, string>;
   draft_at: Date | null;
   draft_edited_by: 'owner' | 'nod' | null;
   follow_up: 'done' | 'dismissed' | null;
   follow_up_at: Date | null;
+  opening: unknown;
   revision: number;
   created_at: Date;
   updated_at: Date;
 } & Record<`${JobPersonStatus}_at`, Date | null>;
-type Show = { draft: Awaited<ReturnType<JobDrafts['viewer']>>; followUpDays: number };
+type Show = {
+  draft: Awaited<ReturnType<JobDrafts['viewer']>>;
+  opening: Awaited<ReturnType<JobOpenings['viewer']>>;
+  followUpDays: number;
+};
 type Summary = { company: JobCompany; filters: Set<JobCompanyFilter>; active: number };
 
 function noLuckOf(row: CompanyRow, rule: Date | null): JobNoLuck {
@@ -648,6 +667,7 @@ function personView(row: PersonRow, show: Show): JobPerson {
     status: row.status,
     statusAt: times[row.status] ?? null,
     times,
+    opening: show.opening(row.opening),
     draft: draftInfo?.text ?? row.draft,
     draftRevision: row.draft_revision,
     draftInfo,
@@ -662,7 +682,13 @@ const toolCompany = <T extends Pick<JobCompany, 'linkedinUrl' | 'peopleLink'>>({
   peopleLink: _people,
   ...company
 }: T) => company;
-const toolPerson = ({ profileUrl: _profile, messageUrl: _message, ...person }: JobPerson) => person;
+const toolOpening = (opening: JobPerson['opening']) =>
+  opening && { by: opening.by, name: opening.name, ...opening.choice };
+const toolPerson = ({ profileUrl: _profile, messageUrl: _message, ...person }: JobPerson) => ({
+  ...person,
+  opening: toolOpening(person.opening),
+});
+const openingKey = (value: unknown) => JSON.stringify(savedOpening(value));
 
 const byActivity = (a: Summary, b: Summary) =>
   b.active - a.active ||
@@ -677,6 +703,7 @@ export function createJobCompanies(options: {
   timeZone: () => Promise<string>;
   followUpDays: (client: Query) => Promise<number>;
   drafts: JobDrafts;
+  openings: JobOpenings;
   postings: (client: Query, companyId: string) => Promise<JobPosting[]>;
   removePostings: (client: Query, ids: string[]) => Promise<number>;
   startChat?: (text: string, attachments: [], sessionId: string) => Promise<unknown>;
@@ -692,6 +719,7 @@ export function createJobCompanies(options: {
   const { pool, ownerId } = options;
   const viewer = async (client: Query): Promise<Show> => ({
     draft: await options.drafts.viewer(client),
+    opening: await options.openings.viewer(client),
     followUpDays: await options.followUpDays(client),
   });
 
@@ -842,6 +870,8 @@ export function createJobCompanies(options: {
     const show = await viewer(client);
     return {
       ...found.company,
+      opening: show.opening(await options.openings.forCompany(client, found.company.id)),
+      openings: await options.openings.choices(client, found.company.id),
       people: (await personRows(client, found.company.id)).map((row) => personView(row, show)),
       postings: await options.postings(client, found.company.id),
       limits,
@@ -905,12 +935,21 @@ export function createJobCompanies(options: {
       language?: string;
       status?: JobPersonStatus;
       at?: string;
+      opening?: StoredOpening | null;
       fromAccept?: boolean;
     },
     label: string,
     replaceEdits = false,
   ) {
     const status = next.status ?? current.status;
+    const elsewhere = next.company_id !== undefined && next.company_id !== current.company_id;
+    const opening =
+      next.opening !== undefined
+        ? next.opening
+        : elsewhere
+          ? await options.openings.forCompany(client, next.company_id!)
+          : savedOpening(current.opening);
+    const reopened = openingKey(opening) !== openingKey(current.opening);
     const stamp = status !== current.status || next.at !== undefined;
     const fields = {
       company_id: next.company_id ?? current.company_id,
@@ -923,7 +962,7 @@ export function createJobCompanies(options: {
     const differs = Object.entries(fields).some(
       ([key, value]) => current[key as keyof typeof fields] !== value,
     );
-    if (!stamp && !differs) return current;
+    if (!stamp && !differs && !reopened) return current;
     const column = timeColumn[status];
     const later = laterStatuses(status);
     const undone = later.includes(current.status) ? later.map((name) => timeColumn[name]) : [];
@@ -940,7 +979,7 @@ export function createJobCompanies(options: {
           : `${column},LEAST(${undone.join(',')}),now()`;
     return write(label, { profile: fields.profile_key, urn: fields.member_urn }, async () => {
       await client.query(
-        `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,
+        `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,opening=$12,
            ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,${original}) ELSE ${column} END,
            ${cleared.map((name) => `${name}=NULL,`).join('')}revision=revision+1,updated_at=now()
          WHERE owner_id=$1 AND id=$2`,
@@ -956,19 +995,21 @@ export function createJobCompanies(options: {
           status,
           stamp,
           next.at ?? null,
+          opening && JSON.stringify(opening),
         ],
       );
       if (undone.includes('accepted_at')) await options.drafts.unaccepted(client, current.id);
       const after = await onePerson(client, current.id);
       if (current.status === 'invited' && after.status === 'accepted' && !next.fromAccept)
         await forgetAccept(client, ownerId, after);
-      if (after.status === 'accepted' && current.status !== 'accepted')
-        await options.drafts.accepted(client, after.id);
-      else if (
-        after.language !== current.language &&
-        (after.draft || after.draft_state || after.status === 'accepted')
+      const accepted = after.status === 'accepted' && current.status !== 'accepted';
+      const moved = (reopened || elsewhere) && stage[after.status] <= stage.accepted;
+      if (
+        (moved || after.language !== current.language) &&
+        (after.draft || after.draft_state || (after.status === 'accepted' && !accepted))
       )
-        await options.drafts.languageChanged(client, after.id, replaceEdits);
+        await options.drafts.changed(client, after.id, { replace: replaceEdits, moved });
+      if (accepted) await options.drafts.accepted(client, after.id);
       return onePerson(client, current.id);
     });
   }
@@ -1024,7 +1065,7 @@ export function createJobCompanies(options: {
          draft_state=d.draft_state,draft_reason=d.draft_reason,draft_note=d.draft_note,
          draft_language=d.draft_language,draft_language_by=d.draft_language_by,
          draft_template_revision=d.draft_template_revision,draft_missing=d.draft_missing,
-         draft_inputs=d.draft_inputs,draft_at=d.draft_at,draft_edited_by=d.draft_edited_by
+         draft_at=d.draft_at,draft_edited_by=d.draft_edited_by
        FROM job_people d WHERE k.owner_id=$1 AND k.id=$2 AND d.owner_id=$1 AND d.id=$3 AND k.draft=''
          AND (d.draft<>'' OR (k.draft_state IS NULL AND d.draft_state IS NOT NULL))`,
       [ownerId, keep.id, drop.id],
@@ -1037,8 +1078,10 @@ export function createJobCompanies(options: {
       [ownerId, keep.id, drop.id, keep.id],
     );
     await client.query('DELETE FROM job_people WHERE owner_id=$1 AND id=$2', [ownerId, drop.id]);
+    const openings = [keep, drop].flatMap((row) => savedOpening(row.opening) ?? []);
+    const opening = openings.find((entry) => entry.by === 'owner') ?? openings[0];
     await client.query(
-      `UPDATE job_people SET profile_key=$3,member_urn=$4,status=$5,
+      `UPDATE job_people SET opening=$17,profile_key=$3,member_urn=$4,status=$5,
          invited_at=LEAST(invited_at,$6::timestamptz),accepted_at=LEAST(accepted_at,$7::timestamptz),
          asked_at=LEAST(asked_at,$8::timestamptz),replied_at=LEAST(replied_at,$9::timestamptz),
          referred_at=LEAST(referred_at,$10::timestamptz),declined_at=LEAST(declined_at,$11::timestamptz),
@@ -1058,6 +1101,7 @@ export function createJobCompanies(options: {
         drop.language,
         drop.created_at,
         drop.revision,
+        opening ? JSON.stringify(opening) : null,
       ],
     );
     await options.drafts.resume(client, keep.id);
@@ -1102,6 +1146,9 @@ export function createJobCompanies(options: {
           409,
         );
       const readable = !memberId.test(current.profile_key);
+      const opening =
+        entry.opening &&
+        (await options.openings.chosen(client, companyId ?? current.company_id, entry.opening));
       return {
         created: false,
         row: await change(
@@ -1116,6 +1163,7 @@ export function createJobCompanies(options: {
             language: entry.language,
             status: entry.status,
             at: entry.at,
+            opening,
           },
           label,
         ),
@@ -1127,10 +1175,13 @@ export function createJobCompanies(options: {
       );
     const status = entry.status ?? 'invited';
     const id = randomUUID();
+    const opening = entry.opening
+      ? await options.openings.chosen(client, companyId, entry.opening)
+      : await options.openings.forCompany(client, companyId);
     await write(label, { profile: profile!.key, urn: member }, () =>
       client.query(
-        `INSERT INTO job_people(id,owner_id,company_id,profile_key,member_urn,name,headline,language,status,${timeColumn[status]})
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::timestamptz,now()))`,
+        `INSERT INTO job_people(id,owner_id,company_id,profile_key,member_urn,name,headline,language,status,opening,${timeColumn[status]})
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$11,COALESCE($10::timestamptz,now()))`,
         [
           id,
           ownerId,
@@ -1142,6 +1193,7 @@ export function createJobCompanies(options: {
           entry.language ?? '',
           status,
           entry.at ?? null,
+          opening && JSON.stringify(opening),
         ],
       ),
     );
@@ -1481,7 +1533,7 @@ export function createJobCompanies(options: {
 
   function updatePerson(
     id: string,
-    next: Parameters<typeof change>[2],
+    { opening, ...next }: PersonChange,
     revision: number,
     how: { replaceEdits?: boolean; make?: boolean } = {},
   ): Promise<JobPerson> {
@@ -1492,10 +1544,45 @@ export function createJobCompanies(options: {
           'This person changed since you loaded the company. Reload it, then make your change again.',
           409,
         );
-      const changed = await change(client, current, next, 'The person', how.replaceEdits);
+      const changed = await change(
+        client,
+        current,
+        {
+          ...next,
+          ...(opening
+            ? { opening: await options.openings.chosen(client, current.company_id, opening) }
+            : {}),
+        },
+        'The person',
+        how.replaceEdits,
+      );
       if (how.make && !changed.draft) await options.drafts.make(client, changed.id);
       return personView(await onePerson(client, id), await viewer(client));
     });
+  }
+
+  async function chooseOpening(
+    client: Query,
+    id: string,
+    choice: JobOpeningChoice | null,
+    newOnly = false,
+  ) {
+    const companyId = parse(z.uuid(), id, 'The company id');
+    const chosen = choice && (await options.openings.chosen(client, companyId, choice));
+    const { rowCount } = await client.query(
+      'UPDATE job_companies SET opening=$3 WHERE owner_id=$1 AND id=$2',
+      [ownerId, companyId, chosen && JSON.stringify(chosen)],
+    );
+    if (!rowCount) throw failure('Company not found.', 404);
+    const next = newOnly ? null : await options.openings.forCompany(client, companyId);
+    if (!next) return;
+    const { rows } = await client.query<PersonRow>(
+      `SELECT * FROM job_people WHERE owner_id=$1 AND company_id=$2 AND status IN ('invited','accepted')
+         AND opening->>'by' IS DISTINCT FROM 'owner' ORDER BY created_at,id FOR UPDATE`,
+      [ownerId, companyId],
+    );
+    for (const row of rows)
+      await change(client, row, { opening: { ...next, by: 'guess' } }, 'The person');
   }
 
   async function removePeople(client: Query, ids: string[]) {
@@ -1601,6 +1688,7 @@ export function createJobCompanies(options: {
           .map((column) => `${column}=${chat}.${column}`)
           .join(',')},
         apply_origins=ARRAY(SELECT DISTINCT unnest(k.apply_origins||d.apply_origins)),
+        opening=COALESCE(k.opening,d.opening),
         outcome=CASE WHEN d.outcome_at>k.outcome_at OR k.outcome_at IS NULL THEN d.outcome ELSE k.outcome END,
         outcome_at=GREATEST(k.outcome_at,d.outcome_at),revision=k.revision+1,updated_at=now()
       FROM d WHERE k.owner_id=$1 AND k.id=$2`);
@@ -1750,17 +1838,21 @@ export function createJobCompanies(options: {
        ORDER BY p.accepted_at DESC NULLS LAST,p.id LIMIT 50`,
       [ownerId],
     );
-    if (!rows.length) return [];
+    if (!rows.length) return { people: [], openings: {} };
     const show = await viewer(client);
     const waves = new Map(
       (await summaries(client)).list.map((entry) => [entry.company.id, entry.company.waves]),
     );
-    return rows.flatMap((row) => {
+    const openings: Record<string, JobCompanyView['openings']> = {};
+    for (const row of rows)
+      openings[row.company_id] ??= await options.openings.choices(client, row.company_id);
+    const people = rows.flatMap((row) => {
       const company = waves.get(row.company_id);
       return company
         ? [{ ...personView(row, show), company: row.company_name, waves: company }]
         : [];
     });
+    return { people, openings };
   }
 
   async function profileTracked(client: Query, profileUrl: string, urn: string) {
@@ -1825,9 +1917,16 @@ export function createJobCompanies(options: {
           };
         }
         case 'company': {
-          const { people, postings, ...view } = await company(pool, request.id);
+          const {
+            people,
+            postings,
+            opening,
+            openings: _,
+            ...view
+          } = await company(pool, request.id);
           return {
             ...toolCompany(view),
+            opening: toolOpening(opening),
             people: people.map(toolPerson),
             postings: postings.map(toolPosting),
           };
@@ -1905,6 +2004,17 @@ export function createJobCompanies(options: {
         return markNoLuck(request.params.id, noLuck, revision);
       },
     );
+    app.put<{ Params: { id: string } }>('/api/jobs/companies/:id/opening', async (request) => {
+      const { opening, newOnly } = parse(
+        z.object({ opening: openingChoice.nullable(), newOnly: z.boolean().optional() }).strict(),
+        request.body,
+        'The position',
+      );
+      return options.owned(async (client) => {
+        await chooseOpening(client, request.params.id, opening, newOnly);
+        return company(client, request.params.id);
+      });
+    });
     app.post<{ Params: { id: string } }>('/api/jobs/companies/:id/merge', async (request) => {
       const { from } = parse(
         z.object({ from: z.uuid() }).strict(),
@@ -1950,15 +2060,17 @@ export function createJobCompanies(options: {
     app.patch<{ Params: { id: string } }>('/api/jobs/people/:id', async (request) => {
       const { revision, ...next } = parse(
         z
-          .object({ ...personFields, revision: z.int().min(0) })
+          .object({
+            ...personFields,
+            opening: openingChoice.optional(),
+            revision: z.int().min(0),
+          })
           .strict()
           .refine(
-            (value) =>
-              value.status !== undefined ||
-              value.name !== undefined ||
-              value.headline !== undefined ||
-              value.language !== undefined,
-            { message: 'Send a status, name, headline or language.' },
+            ({ revision: _, ...value }) => Object.values(value).some((v) => v !== undefined),
+            {
+              message: 'Send a status, name, headline, language or opening.',
+            },
           ),
         request.body,
         'The person change',
@@ -2033,6 +2145,7 @@ export function createJobCompanies(options: {
       languages: (client: Query) => options.drafts.languages(client),
       inviteCounts,
       updatePerson,
+      chooseOpening,
       markNoLuck,
       profileTracked,
       pairProfile,

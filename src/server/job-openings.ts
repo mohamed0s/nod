@@ -1,0 +1,311 @@
+import { z } from 'zod';
+import type { JobOpening, JobOpeningChoice, JobOpeningOption } from '../shared/job-companies.ts';
+import type { JobPostingStatus } from '../shared/job-postings.ts';
+import type { JobProfile } from '../shared/jobs.ts';
+import { fold, jobUrl } from './job-urls.ts';
+import { clean } from './jobs-parsers.ts';
+import { failure, type Query } from './jobs-shared.ts';
+
+export const jobOpeningTables = `
+  ALTER TABLE job_people ADD COLUMN IF NOT EXISTS opening jsonb;
+  ALTER TABLE job_companies ADD COLUMN IF NOT EXISTS opening jsonb;
+`;
+
+const word = (value: string | null | undefined) =>
+  clean(value ?? '', 160)
+    .replace(/[{}]/g, '')
+    .trim();
+const name = z.string().max(1000).transform(word).pipe(z.string().min(1, 'needs a name'));
+export const openingChoice = z.union([
+  z.object({ postingId: z.uuid() }).strict(),
+  z.object({ programme: name, track: name.optional() }).strict(),
+  z.object({ position: name }).strict(),
+]);
+
+const stored = z.object({
+  by: z.enum(['owner', 'guess']),
+  postingId: z.uuid().optional(),
+  title: z.string(),
+  programme: z.string(),
+  track: z.string(),
+});
+export type StoredOpening = z.infer<typeof stored>;
+export type OpeningInputs = {
+  postingId?: string;
+  programme?: string;
+  track?: string;
+  role?: string;
+};
+type Named = Pick<StoredOpening, 'title' | 'programme' | 'track'>;
+type Programme = JobProfile['programmes'][number];
+type Posting = {
+  id: string;
+  title: string;
+  programme: string;
+  track: string;
+  url: string;
+  status: JobPostingStatus;
+  score: number | null;
+  score_kind: 'short' | 'full' | null;
+};
+
+export const savedOpening = (value: unknown) => stored.safeParse(value).data ?? null;
+export const openingName = ({ title, programme, track }: Named) =>
+  title || [programme, track].filter(Boolean).join(', ');
+export const openingWords = ({ title, programme, track }: Named) =>
+  [title, programme, title ? '' : track].filter(Boolean);
+export function namesOpening(text: string, opening: Named | null) {
+  const names = opening ? [opening.title, opening.programme].filter(Boolean) : [];
+  return !names.length || names.some((entry) => fold(text).includes(fold(entry)));
+}
+export const droppedWord = (text: string, base: string, words: string[]) =>
+  words.find((entry) => fold(base).includes(fold(entry)) && !fold(text).includes(fold(entry)));
+
+const columns = 'j.id,j.title,j.programme,j.track,j.url,j.status,j.score,j.score_kind';
+const quickMost = 3.5;
+const optionsShown = 40;
+const worthAsking = ({ status, score }: Posting) =>
+  (status === 'new' || status === 'shortlisted') && (score === null || score >= 3);
+
+const ofPosting = (posting: Posting, by: StoredOpening['by']): StoredOpening => ({
+  by,
+  postingId: posting.id,
+  title: word(posting.title),
+  programme: word(posting.programme),
+  track: word(posting.track),
+});
+const ofProgramme = (entry: Programme, by: StoredOpening['by'], track = ''): StoredOpening => ({
+  by,
+  title: '',
+  programme: word(entry.name),
+  track: track || (entry.tracks.length === 1 ? word(entry.tracks[0]) : ''),
+});
+const choiceOf = ({ postingId, title, programme, track }: StoredOpening): JobOpeningChoice =>
+  postingId
+    ? { postingId }
+    : title
+      ? { position: title }
+      : { programme, ...(track ? { track } : {}) };
+
+function trackOf({ all, here }: { all: Programme[]; here: Programme[] }, opening: Named) {
+  if (opening.track) return opening.track;
+  const programme = fold(opening.programme);
+  const entry = [...here, ...all].find((known) => fold(known.name) === programme);
+  const tracks = [
+    ...new Set(
+      (programme ? (entry?.tracks ?? []) : all.flatMap((known) => known.tracks)).map(word),
+    ),
+  ];
+  if (tracks.length === 1) return tracks[0]!;
+  const inTitle = programme
+    ? []
+    : tracks.filter((track) => ` ${fold(opening.title)} `.includes(` ${fold(track)} `));
+  return inTitle.length === 1 ? inTitle[0]! : '';
+}
+
+export function createJobOpenings(options: {
+  ownerId: string;
+  profile: (client: Query) => Promise<JobProfile>;
+  uses: (client: Query) => Promise<Set<string>>;
+  companyId: (client: Query, name: string) => Promise<string | undefined>;
+}) {
+  const { ownerId } = options;
+  const both = (uses: Set<string>) => uses.has('role') && uses.has('programme');
+
+  async function programmes(client: Query, companyId: string) {
+    const { programmes: all, targetRoles } = await options.profile(client);
+    const here: Programme[] = [];
+    for (const entry of all)
+      if (entry.company && (await options.companyId(client, entry.company)) === companyId)
+        here.push(entry);
+    return {
+      all,
+      here,
+      fitting: here.length ? here : all.filter((entry) => !entry.company),
+      role: targetRoles.length === 1 ? word(targetRoles[0]) : '',
+    };
+  }
+
+  async function postings(client: Query, companyId: string, uses: Set<string>) {
+    const { rows } = await client.query<Posting>(
+      `SELECT ${columns} FROM job_postings j
+       WHERE j.owner_id=$1 AND j.company_id=$2 AND j.status<>'skipped'
+       ORDER BY j.status='applied',((NOT $3 OR j.programme<>'') AND (NOT $4 OR j.track<>'')) DESC,
+         CASE WHEN j.score_kind='full' THEN j.score WHEN j.score>${quickMost} THEN ${quickMost} ELSE j.score END DESC NULLS LAST,
+         j.score DESC NULLS LAST,j.first_seen_at DESC,j.id`,
+      [ownerId, companyId, both(uses), both(uses) && uses.has('track')],
+    );
+    return rows;
+  }
+
+  async function known(client: Query, companyId: string, id: string) {
+    const { rows } = await client.query<Posting>(
+      `SELECT ${columns} FROM job_postings j WHERE j.owner_id=$1 AND j.company_id=$2 AND j.id=$3`,
+      [ownerId, companyId, id],
+    );
+    return rows[0];
+  }
+
+  async function named(client: Query, companyId: string, id: string) {
+    const posting = await known(client, companyId, id);
+    if (!posting) throw failure("That posting isn't one of this person's company's postings.", 404);
+    return ofPosting(posting, 'owner');
+  }
+
+  async function guess(client: Query, companyId: string): Promise<StoredOpening | null> {
+    const { here, fitting, role } = await programmes(client, companyId);
+    if (here.length) return here.length === 1 ? ofProgramme(here[0]!, 'guess') : null;
+    const best = (await postings(client, companyId, await options.uses(client))).find(worthAsking);
+    if (best) return ofPosting(best, 'guess');
+    if (fitting.length === 1) return ofProgramme(fitting[0]!, 'guess');
+    return role ? { by: 'guess', title: role, programme: '', track: '' } : null;
+  }
+
+  async function usable(client: Query, companyId: string, value: unknown) {
+    const opening = savedOpening(value);
+    if (!opening?.postingId) return opening?.by === 'owner' ? opening : null;
+    const posting = await known(client, companyId, opening.postingId);
+    const fits =
+      posting && (opening.by === 'owner' ? posting.status !== 'skipped' : worthAsking(posting));
+    return fits ? opening : null;
+  }
+
+  async function forCompany(client: Query, companyId: string) {
+    const { rows } = await client.query<{ opening: unknown }>(
+      'SELECT opening FROM job_companies WHERE owner_id=$1 AND id=$2',
+      [ownerId, companyId],
+    );
+    return (await usable(client, companyId, rows[0]?.opening)) ?? (await guess(client, companyId));
+  }
+
+  async function forPerson(client: Query, person: { company_id: string; opening: unknown }) {
+    const own = await usable(client, person.company_id, person.opening);
+    if (own) return own;
+    const next = await forCompany(client, person.company_id);
+    return next && savedOpening(person.opening)?.by === 'guess'
+      ? { ...next, by: 'guess' as const }
+      : next;
+  }
+
+  async function chosen(
+    client: Query,
+    companyId: string,
+    choice: JobOpeningChoice,
+  ): Promise<StoredOpening> {
+    if ('postingId' in choice) return named(client, companyId, choice.postingId);
+    if ('position' in choice)
+      return { by: 'owner', title: choice.position, programme: '', track: '' };
+    const saved = (await programmes(client, companyId)).all.find(
+      (entry) => fold(entry.name) === fold(choice.programme),
+    );
+    return ofProgramme(
+      { name: choice.programme, tracks: saved?.tracks ?? [] },
+      'owner',
+      choice.track,
+    );
+  }
+
+  async function typed(
+    client: Query,
+    person: { company_id: string; opening: unknown },
+    inputs: OpeningInputs,
+  ): Promise<StoredOpening> {
+    const role = word(inputs.role);
+    const programme = word(inputs.programme);
+    const before = inputs.postingId
+      ? await named(client, person.company_id, inputs.postingId)
+      : both(await options.uses(client)) || !(role || programme)
+        ? await forPerson(client, person)
+        : null;
+    const moved = programme && before?.programme && fold(before.programme) !== fold(programme);
+    return {
+      by: 'owner',
+      ...(before?.postingId && (inputs.postingId || !role) ? { postingId: before.postingId } : {}),
+      title: role || (before?.title ?? ''),
+      programme: programme || (before?.programme ?? ''),
+      track: word(inputs.track) || (moved ? '' : (before?.track ?? '')),
+    };
+  }
+
+  async function values(
+    client: Query,
+    companyId: string,
+    opening: StoredOpening | null,
+    uses: Set<string>,
+  ) {
+    const offered = await programmes(client, companyId);
+    const { title, programme: own, track } = opening ?? { title: '', programme: '', track: '' };
+    const only = offered.fitting.length === 1 ? word(offered.fitting[0]!.name) : '';
+    const programme = own || (both(uses) ? only : '');
+    return {
+      role: title || (both(uses) ? offered.role : uses.has('programme') ? '' : own),
+      programme: programme || (both(uses) ? '' : title),
+      track: trackOf(offered, { title, programme, track }),
+    };
+  }
+
+  async function viewer(client: Query) {
+    const { rows } = await client.query<Posting>(
+      `SELECT ${columns} FROM job_postings j WHERE j.owner_id=$1 AND j.id::text IN (
+         SELECT opening->>'postingId' FROM job_people WHERE owner_id=$1
+         UNION SELECT opening->>'postingId' FROM job_companies WHERE owner_id=$1)`,
+      [ownerId],
+    );
+    const linked = new Map(rows.map((row) => [row.id, row]));
+    return (value: unknown): JobOpening | null => {
+      const opening = savedOpening(value);
+      if (!opening || !openingName(opening)) return null;
+      const posting = opening.postingId ? linked.get(opening.postingId) : undefined;
+      return {
+        by: opening.by,
+        name: openingName(opening),
+        choice: choiceOf(opening),
+        url: posting ? jobUrl(posting.url) : null,
+        closed: Boolean(opening.postingId) && (!posting || posting.status === 'skipped'),
+        score: posting?.score ?? null,
+        quick: posting?.score_kind === 'short',
+      };
+    };
+  }
+
+  async function choices(client: Query, companyId: string): Promise<JobOpeningOption[]> {
+    const { fitting } = await programmes(client, companyId);
+    const option = (opening: StoredOpening, posting?: Posting): JobOpeningOption => ({
+      choice: choiceOf(opening),
+      name: openingName(opening),
+      score: posting?.score ?? null,
+      quick: posting?.score_kind === 'short',
+    });
+    return [
+      ...fitting.flatMap((entry) =>
+        (entry.tracks.length ? entry.tracks : ['']).map((track) =>
+          option(ofProgramme(entry, 'owner', word(track))),
+        ),
+      ),
+      ...(await postings(client, companyId, new Set()))
+        .slice(0, optionsShown)
+        .map((posting) => option(ofPosting(posting, 'owner'), posting)),
+    ];
+  }
+
+  async function adopt(client: Query) {
+    const { rows } = await client.query<{ id: string; company_id: string; draft: string }>(
+      `SELECT id,company_id,draft FROM job_people
+       WHERE owner_id=$1 AND opening IS NULL AND status IN ('invited','accepted')`,
+      [ownerId],
+    );
+    for (const row of rows) {
+      const opening = await forCompany(client, row.company_id);
+      if (opening && (!row.draft || namesOpening(row.draft, opening)))
+        await client.query('UPDATE job_people SET opening=$3 WHERE owner_id=$1 AND id=$2', [
+          ownerId,
+          row.id,
+          JSON.stringify(opening),
+        ]);
+    }
+  }
+
+  return { forCompany, forPerson, chosen, typed, values, viewer, choices, adopt };
+}
+
+export type JobOpenings = ReturnType<typeof createJobOpenings>;

@@ -10,6 +10,8 @@ import {
   type JobCompanyView,
   type JobNoLuckResult,
   type JobDraft,
+  type JobOpeningChoice,
+  type JobOpeningOption,
   type JobOutcomeLabel,
   type JobPerson,
   type JobPersonStatus,
@@ -32,6 +34,7 @@ import { languageName, textDirection } from './jobs-language';
 import { jobsPath, openJobs } from './jobs-address';
 import { automaticText, automationPath, listed } from './jobs-automation';
 import { DeleteButton, JobSearch, useKept } from './jobs-list';
+import { OpeningSelect, openingHint } from './jobs-opening';
 import { PostingCard } from './jobs-postings';
 
 type Accept = JobAcceptsView['accepts'][number];
@@ -751,7 +754,9 @@ function DraftBox({
         </div>
       )}
       {draft?.state === 'edited' && editing === null && (
-        <p className="field-hint">Remake or a language switch replaces your edits.</p>
+        <p className="field-hint">
+          Remake, another position or a language switch replaces your edits.
+        </p>
       )}
       {error && <Notice>{error}</Notice>}
     </div>
@@ -809,10 +814,12 @@ function clearedBy(person: JobPerson, status: JobPersonStatus) {
 
 function PersonCard({
   person,
+  openings,
   languages,
   onChanged,
 }: {
   person: JobPerson;
+  openings: JobOpeningOption[];
   languages: string[];
   onChanged(): void;
 }) {
@@ -841,6 +848,8 @@ function PersonCard({
   };
   const follow = (state: 'done' | 'dismissed') =>
     send(`/api/jobs/people/${person.id}/follow-up`, 'PUT', { state });
+  const unasked = person.status === 'invited' || person.status === 'accepted';
+  const hint = unasked ? openingHint(person) : '';
   return (
     <article className="saved-plan jobs-person">
       <div className="saved-plan-title">
@@ -856,6 +865,7 @@ function PersonCard({
         <p className="jobs-meta">
           {statusLabels[person.status]}{' '}
           <time dateTime={person.statusAt}>{formatDateTime(person.statusAt, format)}</time>
+          {!unasked && person.opening && ` · About ${person.opening.name}`}
         </p>
       )}
       <div className="jobs-actions jobs-person-actions">
@@ -892,6 +902,22 @@ function PersonCard({
           </select>
         </label>
       </div>
+      {unasked && (
+        <OpeningSelect
+          label="Ask them about"
+          opening={person.opening}
+          openings={openings}
+          disabled={busy}
+          onChoose={(opening) =>
+            opening &&
+            void send(`/api/jobs/people/${person.id}`, 'PATCH', {
+              opening,
+              revision: person.revision,
+            })
+          }
+        />
+      )}
+      {hint && <p className="jobs-meta">{hint}</p>}
       {back && (
         <div className="jobs-actions jobs-status-back" role="alert">
           <span className="jobs-meta">
@@ -1123,6 +1149,22 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       refresh();
     }
   };
+  const choosePosition = async (opening: JobOpeningChoice | null) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const changed = await api<JobCompanyView>(`${path}/opening`, {
+        method: 'PUT',
+        body: JSON.stringify({ opening }),
+      });
+      data.update(() => changed);
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
   const remove = async () => {
     setBusy(true);
     setMessage(null);
@@ -1241,6 +1283,14 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
         </p>
         {!company.noLuck.value && <p className="jobs-meta">{waveText(company.waves, format)}</p>}
         <p className="jobs-meta">{invitesText(company.waves)}</p>
+        <OpeningSelect
+          label="Invite people here for"
+          opening={company.opening}
+          openings={company.openings}
+          automatic
+          disabled={busy}
+          onChoose={(opening) => void choosePosition(opening)}
+        />
         <label className="jobs-tick">
           <Checkbox
             checked={ticked}
@@ -1303,6 +1353,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               <PersonCard
                 key={person.id}
                 person={person}
+                openings={company.openings}
                 languages={languages}
                 onChanged={refresh}
               />

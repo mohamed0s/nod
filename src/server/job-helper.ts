@@ -27,6 +27,7 @@ import type {
   JobHelperView,
 } from '../shared/job-helper.ts';
 import { linkedInPerson, type JobCompaniesHelper } from './job-companies.ts';
+import { openingChoice } from './job-openings.ts';
 import { clean } from './jobs-parsers.ts';
 import { failure, parse, type Query } from './jobs-shared.ts';
 import { validateRequestText } from './request-text.ts';
@@ -154,6 +155,7 @@ export const helperRoutes = new Set([
   '/api/helper/connections',
   '/api/helper/cv',
   '/api/helper/companies/:id/no-luck',
+  '/api/helper/companies/:id/opening',
 ]);
 
 export function helperKeys(base: Buffer) {
@@ -676,8 +678,10 @@ export function createJobHelper(options: {
         async (request): Promise<JobHelperAccepted> => {
           helperOf(request);
           parse(empty, request.body ?? {}, 'The request');
+          const { people, openings } = await companies.accepted(pool);
           return {
-            people: (await companies.accepted(pool)).map(lean),
+            people: people.map(lean),
+            openings,
             languages: await companies.languages(pool),
           };
         },
@@ -692,13 +696,18 @@ export function createJobHelper(options: {
               .object({
                 status: z.enum(jobPersonStatuses).optional(),
                 language: z.union([languageTag, z.literal('')]).optional(),
+                opening: openingChoice.optional(),
                 make: z.literal(true).optional(),
                 revision: z.int().min(0),
               })
               .strict()
               .refine(
-                (value) => value.status !== undefined || value.language !== undefined || value.make,
-                { message: 'Send a status, a language, make: true or more than one.' },
+                (value) =>
+                  value.status !== undefined ||
+                  value.language !== undefined ||
+                  value.opening !== undefined ||
+                  value.make,
+                { message: 'Send a status, a language, an opening, make: true or more than one.' },
               ),
             request.body,
             'The status change',
@@ -750,6 +759,22 @@ export function createJobHelper(options: {
           .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
           .send(Buffer.from(bytes));
       });
+      scope.post<{ Params: { id: string } }>(
+        '/api/helper/companies/:id/opening',
+        helperRoute,
+        async (request) => {
+          helperOf(request);
+          const { opening } = parse(
+            z.object({ opening: openingChoice.nullable() }).strict(),
+            request.body,
+            'The position',
+          );
+          await options.owned((client) =>
+            companies.chooseOpening(client, request.params.id, opening),
+          );
+          return { ok: true };
+        },
+      );
       scope.post<{ Params: { id: string } }>(
         '/api/helper/companies/:id/no-luck',
         helperRoute,
