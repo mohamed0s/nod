@@ -197,7 +197,7 @@ import { createPostgresObjectStore } from './object-storage.ts';
 import { loadPrivacyNoticeFile, registerPrivacyNotice } from './privacy.ts';
 import { createDocumentation } from './documentation.ts';
 import { cancellationTransaction, initializeDatabase, pool } from './db.ts';
-import { events, jobsChanged, pagesChanged, refresh } from './events.ts';
+import { events, jobsChanged, refresh } from './events.ts';
 import { createIntegrations } from './integrations.ts';
 import { createApprovalTargetVerifier } from './approval-targets.ts';
 import { createTurnManage } from './turn-manage.ts';
@@ -1597,7 +1597,7 @@ async function initializeApplication(
     artifacts,
     workspace,
     withTurnLock,
-    changed: () => pagesChanged(ownerId),
+    changed: refresh,
   });
   const botThemes = createBotThemes({
     pool,

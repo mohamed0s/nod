@@ -14,7 +14,7 @@ type DeltaEvent = {
   taskId?: string;
 };
 type ActivityEvent = { type: 'activity'; ownerId: string; items: Activity[] };
-type OwnerEvent = { type: 'jobs' | 'pages'; ownerId: string };
+type OwnerEvent = { type: 'jobs'; ownerId: string };
 type TraceEvent = { type: 'trace'; ownerId: string; turnId: string };
 type ChromeEvent = { type: 'chrome'; ownerId: string };
 export type ServerEvent =
@@ -39,7 +39,4 @@ export function delta(event: Omit<DeltaEvent, 'type'>) {
 }
 export function jobsChanged(ownerId: string) {
   events.emit('event', { type: 'jobs', ownerId });
-}
-export function pagesChanged(ownerId: string) {
-  events.emit('event', { type: 'pages', ownerId });
 }

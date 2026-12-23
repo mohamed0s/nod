@@ -117,7 +117,7 @@ export async function importData(options: {
     ).split(/\r?\n/);
   } catch (error) {
     throw new Error(
-      `The desktop app’s containers are missing. Open Nod once with this profile, let it finish starting, then quit it. ${(error as Error).message}`,
+      `The desktop app’s containers are missing. This move only works with a desktop app that still keeps its database in the private computer. Newer versions keep it on Windows. ${(error as Error).message}`,
     );
   }
   const running = states.filter((line) => line.endsWith('|true'));

@@ -9,7 +9,7 @@ An HTML page opens inside Nod as a preview next to the chat, and as a downloaded
 - Use the installed-font stacks in the base below. Never link a web font.
 - `localStorage`, `sessionStorage` and cookies throw. Keep state in script variables.
 - The page must never navigate. A `location` change or a second load closes the preview, and a form does not submit. Use `<button type="button">` for every control. An `<a href="#section">` link is not reliable inside the preview, so jump within the page with a button and `window.scrollTo`, as the reference page layout does. Never call `scrollIntoView`: it can scroll the app around the preview.
-- Links to websites do not open from the preview. Print the address as visible text next to its label so the owner can copy it.
+- A link opens in a new browser tab only when its full public `https://` address is written literally in the file. An address a script builds, `http://`, local addresses and `mailto:` don't open; print those as visible text next to their label so the owner can copy them.
 - Thumbnails render with scripts off. Every section and table must be readable before any script runs. Scripts add sorting, filtering, tabs and navigation; they never build the content.
 
 ## Base

@@ -4,7 +4,7 @@ import { databaseUrl, ownerId } from './config.ts';
 import { createTimeZoneFunction } from './preferences.ts';
 import { locksTable } from './locks.ts';
 import { jobTables } from './jobs.ts';
-import { pageTables } from './pages.ts';
+import { migrateAgents, migratePages, pageTables } from './fork-migrations.ts';
 import { transaction } from './transaction.ts';
 
 export function poolSize(value: string | undefined, fallback: number) {
@@ -322,4 +322,6 @@ export async function initializeDatabase() {
         [ownerId],
       );
   }, pool);
+  await migratePages(pool, ownerId);
+  await migrateAgents(pool, ownerId);
 }

@@ -34,10 +34,6 @@ export const sealedKinds = [
     binding: (row: Row, owner: string) => ['nod-vault-v1', owner, row.origin, row.id],
   },
   {
-    table: 'credential_account_selections',
-    binding: (row: Row, owner: string) => ['nod-vault-v1', owner, row.origin, row.id],
-  },
-  {
     table: 'vault_cards',
     binding: (row: Row, owner: string) => ['nod-vault-card-v1', owner, row.id],
   },

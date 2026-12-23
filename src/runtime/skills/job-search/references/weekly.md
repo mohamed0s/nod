@@ -18,4 +18,4 @@ When the owner says yes, in the chat where they said it, create the schedule wit
 
 1. `jobs report {page: true}`. It returns the numbers and `pageFile`, an HTML page made from them.
 2. Publish it as the pages guide describes: `pages list`, then `pages publish {title: "Job search weekly", workspaceFile: pageFile}`, with the `pageId` of the existing "Job search weekly" page when there is one. Don't change the file.
-3. Send one short message: the week's invites, accepts and replies, any interview or reply from a company, the follow-ups due, and one line on what led to replies, such as the template or language with the best reply rate when at least five people were asked with it. Say the page is updated in Pages.
+3. Send one short message: the week's invites, accepts and replies, any interview or reply from a company, the follow-ups due, and one line on what led to replies, such as the template or language with the best reply rate when at least five people were asked with it. Say the page is updated in Artifacts.

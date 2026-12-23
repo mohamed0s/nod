@@ -50,7 +50,7 @@ flowchart TD
 
 ### Earlier conversation
 
-Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads the messages of the active thread, the owner's and Nod's, in the chat the turn belongs to: **Main** or one task's chat. With `chats: all` it reads every chat, and each message from another chat names it, as `chat: "Main"` or the task's title. Reading `around` a message from another chat returns that chat's messages, named the same way. Memory recall searches only the current chat.
+Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads the messages of the active thread, the owner's and Nod's, in the chat the turn belongs to: **Main**, one of Nod's task chats, or a bot's chat. In a [bot's](/use/bots/) chat it reads that bot's messages, its tasks included. With `chats: all` it reads every chat. Each message names its chat: `Nod` for **Main**, the bot's name, or the task's title. Reading `around` a message from another chat returns that chat's messages, named the same way. Memory recall searches only the current chat.
 
 - A query matches any of its words, in any word form ("properties" finds "property"), and the best matches come first, each with its date and the message before and after it.
 - `from` and `to` set the start and end of a search. Use calendar dates in the owner's time zone or ISO timestamps with a UTC offset. Both limits are inclusive. Without a query, Nod lists the messages in that period.

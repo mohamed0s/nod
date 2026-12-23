@@ -25,6 +25,7 @@ import {
   restoreDatabase,
 } from '../scripts/windows/desktop-move/import.ts';
 import { desktopProfile, readPlan, run } from '../scripts/windows/desktop-move/shared.ts';
+import { hostDatabase, loadDatabase, saveDatabase } from '../scripts/windows/desktop-database.ts';
 
 const oldOwner = 'local-development';
 const newOwner = randomUUID();
@@ -70,7 +71,6 @@ async function seed(client: pg.Client, key: Buffer) {
     CREATE TABLE integration_identities(owner_id text PRIMARY KEY, public_key text NOT NULL);
     CREATE TABLE vault_key_check(owner_id text PRIMARY KEY, ciphertext text NOT NULL);
     CREATE TABLE vault_entries(id text PRIMARY KEY, owner_id text NOT NULL, origin text NOT NULL, ciphertext text NOT NULL);
-    CREATE TABLE credential_account_selections(id text NOT NULL, owner_id text NOT NULL, origin text NOT NULL, ciphertext text NOT NULL, PRIMARY KEY(owner_id, origin));
     CREATE TABLE vault_cards(id text PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
     CREATE TABLE vault_app_grants(id uuid PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
     CREATE TABLE channel_settings(owner_id text NOT NULL, provider text NOT NULL, ciphertext text, PRIMARY KEY(owner_id, provider));
@@ -128,10 +128,6 @@ async function seed(client: pg.Client, key: Buffer) {
     const [sql, values] = {
       vault_entries: [
         'INSERT INTO vault_entries VALUES ($1, $2, $3, $4)',
-        [id, oldOwner, origin, ciphertext],
-      ],
-      credential_account_selections: [
-        'INSERT INTO credential_account_selections VALUES ($1, $2, $3, $4)',
         [id, oldOwner, origin, ciphertext],
       ],
       vault_cards: ['INSERT INTO vault_cards VALUES ($1, $2, $3)', [id, oldOwner, ciphertext]],
@@ -277,6 +273,68 @@ test(
     }
   },
 );
+
+test('a saved desktop database loads back with its rows, links and counters', skip, async () => {
+  const [from, to, place] = [
+    await disposableDatabase(),
+    await disposableDatabase(),
+    await temporary(),
+  ];
+  const tables = `CREATE SCHEMA other;
+    CREATE TABLE parents(id serial PRIMARY KEY,name text NOT NULL,size integer GENERATED ALWAYS AS (length(name)) STORED);
+    CREATE TABLE children(id uuid PRIMARY KEY,parent integer NOT NULL REFERENCES parents(id),data jsonb,note text);
+    CREATE TABLE other.queue(id integer,day date) PARTITION BY LIST (id);
+    CREATE TABLE other.queue_one PARTITION OF other.queue FOR VALUES IN (1);`;
+  try {
+    for (const side of [from, to]) await side.client.query(tables);
+    const child = randomUUID();
+    await from.client.query("INSERT INTO parents(name) VALUES('Synthetic Ünïcode'),('two')");
+    await from.client.query('INSERT INTO children VALUES($1,2,$2,$3)', [
+      child,
+      JSON.stringify({ text: 'tab\tand "quotes"' }),
+      'line\nbreak \\ slash',
+    ]);
+    await from.client.query("INSERT INTO other.queue VALUES(1,'2026-12-01')");
+    await to.client.query("INSERT INTO parents(name) VALUES('stale')");
+    const saved = await saveDatabase(from.url, place.root);
+    assert.deepEqual(saved, { tables: 3, rows: 4 });
+    assert.deepEqual(await loadDatabase(to.url, place.root), saved);
+    for (const sql of [
+      'SELECT * FROM parents ORDER BY id',
+      'SELECT * FROM children',
+      'SELECT id,day::text FROM other.queue',
+    ])
+      assert.deepEqual((await to.client.query(sql)).rows, (await from.client.query(sql)).rows);
+    assert.equal(
+      (await to.client.query("INSERT INTO parents(name) VALUES('next') RETURNING id")).rows[0].id,
+      3,
+    );
+    await to.client.query('DROP TABLE children');
+    await assert.rejects(loadDatabase(to.url, place.root), /has no public\.children/);
+    assert.equal((await to.client.query('SELECT count(*)::int AS n FROM parents')).rows[0].n, 3);
+
+    assert.equal(await hostDatabase(place.root), undefined);
+    await mkdir(join(place.root, 'database', 'data'), { recursive: true });
+    const state = (ready: boolean) =>
+      writeFile(
+        join(place.root, 'database', 'state.json'),
+        JSON.stringify({ version: 1, password: 'synthetic-password', ready }),
+      );
+    await state(false);
+    assert.equal(await hostDatabase(place.root), undefined);
+    await state(true);
+    assert.deepEqual(await hostDatabase(place.root), { url: undefined });
+    await writeFile(
+      join(place.root, 'database', 'data', 'postmaster.pid'),
+      '4242\nC:/synthetic/data\n1700000000\n54999\n\n127.0.0.1\n0\nready\n',
+    );
+    assert.deepEqual(await hostDatabase(place.root), {
+      url: 'postgresql://nod:synthetic-password@127.0.0.1:54999/nod',
+    });
+  } finally {
+    await Promise.all([from.close(), to.close(), place.close()]);
+  }
+});
 
 test('attachments open through the artifact service after the move', skip, async () => {
   const key = randomBytes(32);

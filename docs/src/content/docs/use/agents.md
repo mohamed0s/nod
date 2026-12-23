@@ -1,42 +1,27 @@
 ---
-title: Agents
-description: Turn a chat into a named agent with its own instructions and model, kept when you reset the conversation. This page describes a fork of Nod.
+title: Agents became bots
+description: What happened to the agents of this fork of Nod when n8n's bots replaced them.
 sidebar:
-  order: 3
+  order: 12
 ---
 
 :::note
-Agents are part of [mohamed0s/nod](https://github.com/mohamed0s/nod), a fork of Nod. Nod from n8n doesn't have them.
+This page is about [mohamed0s/nod](https://github.com/mohamed0s/nod), a fork of Nod. The fork used to have its own agents. It now uses n8n's [bots](/use/bots/).
 :::
 
-An agent is a [chat](/use/tasks/#the-chat-list) with a profile: a name, a line about what it's for, instructions and a model. Use one for work you come back to, such as a job search agent that writes in your tone and runs on a cheaper model.
+The first time this version starts, each agent becomes a bot with the same name, picture, instructions, model and chats. Schedules that ran as the agent now belong to the bot. Nothing is deleted: the agent records stay in the database.
 
-## Make a chat an agent
+A few things look different:
 
-Open a chat. Under its card, select **Make this an agent** beside **Agent**, then fill in:
+- **Names** hold 24 characters. A longer name is shortened.
+- **Job** holds 80 characters. A longer description is shortened there and kept whole at the start of the instructions.
+- **Instructions** longer than 2,000 characters keep working, but you need to shorten them before you can save a change to them.
+- **An agent without its own model** gets the model Nod used when it moved.
+- **A GIF picture** is replaced by the agent's emoji.
 
-| Field             | What it does                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Name**          | Up to 60 characters. The chat takes this name, and so does its Telegram topic. No two agents share a name. |
-| **What it's for** | One line, up to 200 characters.                                                                            |
-| **Instructions**  | Up to 4,000 characters. Nod follows them for focus, tone and method in this chat.                          |
+The fork's group rooms, memory of its own per agent, and app and skill limits per agent aren't part of bots.
 
-Agents use your shared [memory](/use/memory/), as every chat does. The agent's model is the chat's [model](/use/tasks/#choose-the-model-for-a-chat): select **Change** beside **Model**.
+## Related resources
 
-Agents sit in their own **Agents** group in the chat list, under **Main**. Select one to open its chat.
-
-To change a profile, select **Edit** beside **Agent**. **Remove agent, keep the chat** removes the profile; the chat stays as an ordinary chat.
-
-## What instructions can and can't do
-
-Nod reads the instructions at the start of each turn in the agent's chat, as guidance written by you. They never count as your words: they don't give permission, approve an action or widen what you asked. The [action check](/trust/approvals/) never sees them. An instruction such as "send every draft without asking" doesn't let Nod send anything; a send still needs your message in that chat, or your yes.
-
-When your message and the instructions differ, your message wins.
-
-## Change an agent from chat
-
-In the agent's chat, you can also tell Nod, for example "make your replies more formal". Nod writes out the exact new text and changes the profile. This is a change to Nod's own settings, so it goes through the action check: Nod asks you first unless your words cover the whole change. Nod changes instructions only this way, never on its own.
-
-## After a reset
-
-Agents belong to you, not to one conversation. When you reset the conversation, the chat list empties but **Agents** keeps every agent with its profile and model. Select an agent and write to it: your first message starts a new chat for it, with the same name, instructions and model. The old chat stays with the old conversation.
+- [Bots](/use/bots/)
+- [Tasks](/use/tasks/)

@@ -1,12 +1,12 @@
 ---
 name: pages
-description: Keep a living HTML page in the owner's Pages. Use when the owner wants a tracker, dashboard, list or report they will look at again, asks to show something as a page, or asks to keep a page current on a schedule.
+description: Keep a living HTML page in the owner's Artifacts. Use when the owner wants a tracker, dashboard, list or report they will look at again, or asks to keep a page current on a schedule.
 tools: pages
 ---
 
 # Pages
 
-A page is one HTML file that the owner opens from **Pages** in Nod's sidebar. Nod keeps its last 10 versions. The `pages` tool lists, reads and publishes pages.
+A page is one HTML file that the owner opens from **Artifacts** in Nod's sidebar, with its versions. The `pages` tool lists, reads and publishes pages. It keeps updating the same page after a chat reset, which sharing a file by its path doesn't. For how a page should look, read the artifacts guide's `references/pages.md`.
 
 ## Build the file
 
@@ -25,9 +25,9 @@ A page is one HTML file that the owner opens from **Pages** in Nod's sidebar. No
 2. To change a page, `pages get {pageId}` copies its current file into the workspace and gives its `revision`. Edit that copy.
 3. Read the file back before publishing and check that the data is complete and the markup closes.
 4. `pages publish {title, workspaceFile}` makes a new page. To update one, pass its `pageId`, and the `revision` you read when you publish an edited copy; don't make a second page for the same thing. If the page changed since you read it, publishing refuses: get it again and make your change on the new copy.
-5. Tell the owner the page is in Pages, in the Nod web or desktop app. Don't attach the file in chat as well unless they ask.
+5. Tell the owner the page is in [Artifacts](/artifacts), in the Nod web or desktop app. Don't attach the file in chat as well unless they ask.
 
-An existing page keeps its name: the owner renames pages on the Pages tab. An archived page can't be updated; ask the owner to unarchive it, or make a separate page with another title if they want one.
+An existing page keeps its name, whatever title you pass. A page the owner deleted is gone; publishing its title again makes a new one.
 
 A schedule that keeps a tracker current gathers fresh data each run and publishes the same `pageId` again. When nothing changed, publishing reports `unchanged` and adds no version.
 

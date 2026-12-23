@@ -6969,8 +6969,8 @@ test(
     });
     const ownerId = 'fixture-topic-owner';
     const threadId = await createFixtureTables(pool, ownerId);
-    await pool.query(`ALTER TABLE turns ADD COLUMN task_id uuid;
-      CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text NOT NULL,turn_id uuid,session_id uuid,message_id uuid,title text NOT NULL,title_by text)`);
+    await pool.query(`ALTER TABLE tasks ADD COLUMN turn_id uuid,ADD COLUMN session_id uuid,ADD COLUMN message_id uuid,
+        ADD COLUMN title text NOT NULL DEFAULT '',ADD COLUMN title_by text`);
     let topics = false;
     let refuse = false;
     let refuseRename = false;
@@ -7412,10 +7412,10 @@ test(
     });
     const ownerId = 'fixture-main-topic-owner';
     const threadId = await createFixtureTables(pool, ownerId);
-    await pool.query(`ALTER TABLE turns ADD COLUMN task_id uuid;
+    await pool.query(`ALTER TABLE tasks ADD COLUMN turn_id uuid,ADD COLUMN session_id uuid,ADD COLUMN message_id uuid,
+        ADD COLUMN title text NOT NULL DEFAULT '',ADD COLUMN title_by text;
       ALTER TABLE turns DROP COLUMN session_id;
       ALTER TABLE turns ADD COLUMN session_id uuid;
-      CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text NOT NULL,turn_id uuid,session_id uuid,message_id uuid,title text NOT NULL,title_by text);
       CREATE TABLE approvals(id uuid PRIMARY KEY,owner_id text NOT NULL,thread_id uuid NOT NULL,turn_id uuid NOT NULL,
         confirmation_message_id uuid NOT NULL,status text NOT NULL,action text NOT NULL,title text,decline text)`);
     let topicsOn = true;

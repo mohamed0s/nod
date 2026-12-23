@@ -1203,7 +1203,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
     );
     if (result.rowCount !== input.attachmentIds.length)
       throw Object.assign(new Error('An attachment is unavailable.'), { statusCode: 400 });
-    const chatId = input.newChat ? randomUUID() : undefined;
     const submitted = await (dependencies.submitMessage ?? submitUserMessage)(
       input.text,
       input.attachmentIds.map((id) =>
@@ -1223,11 +1222,19 @@ export async function createApp(dependencies: AppDependencies = {}) {
         questionAnswer: input.questionAnswer,
         cardChoice: input.cardChoice,
         approvalAnswer: input.approvalAnswer,
-        ...(chatId ? { sessionId: chatId } : {}),
+        ...(input.newChat ? { sessionId: randomUUID() } : {}),
         ...(input.chatModel ? { chatModel: input.chatModel } : {}),
         stopSignal: arrival,
       },
     );
+    const chatId = input.newChat
+      ? (
+          await pool.query<{ id: string }>(
+            'SELECT session_id AS id FROM turns WHERE id=$1 AND owner_id=$2',
+            [submitted.turnId, ownerId],
+          )
+        ).rows[0]?.id
+      : undefined;
     return {
       ...submitted,
       ...(chatId ? { chatId } : {}),
@@ -1246,7 +1253,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       return { ok: true };
     });
   });
-  const ownerEvents = new Set<ServerEvent['type']>(['chrome', 'jobs', 'pages']);
+  const ownerEvents = new Set<ServerEvent['type']>(['chrome', 'jobs']);
   const clientEvent = (event: ServerEvent) =>
     event.type === 'refresh'
       ? { type: 'refresh' }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { PageView } from '../../shared/pages';
+import type { Artifact } from '../../shared/contracts';
 import { errorMessage, post } from '../lib/api';
 import { ownedArtifactUrl } from '../lib/attachment-url';
 import { navigate } from '../lib/navigation';
@@ -10,13 +10,13 @@ import { Button } from '../ui/ui';
 
 export function KeepInPages({ item }: { item: ImagePreview }) {
   const [busy, setBusy] = useState(false);
-  const [page, setPage] = useState<PageView | null>(null);
+  const [kept, setKept] = useState(false);
   const artifact = artifactFromPreview(item);
-  if (!ownedArtifactUrl(artifact.url)) return null;
-  if (page)
+  if (artifact.version || !ownedArtifactUrl(artifact.url)) return null;
+  if (kept)
     return (
-      <Button variant="ghost" size="sm" onClick={() => navigate(`/pages?page=${page.id}`)}>
-        Open in Pages
+      <Button variant="ghost" size="sm" onClick={() => navigate('/artifacts')}>
+        Open Artifacts
       </Button>
     );
   return (
@@ -24,16 +24,17 @@ export function KeepInPages({ item }: { item: ImagePreview }) {
       variant="ghost"
       size="icon"
       disabled={busy}
-      aria-label={`Keep ${item.name} in Pages`}
-      title="Keep in Pages"
+      aria-label={`Keep ${item.name} in Artifacts`}
+      title="Keep in Artifacts"
       onClick={async () => {
         setBusy(true);
         try {
-          setPage(await post<PageView>('/api/pages', { artifactId: artifact.id }));
+          await post<Artifact>(`/api/artifacts/${artifact.id}/keep`);
+          setKept(true);
         } catch (cause) {
           window.dispatchEvent(
             new CustomEvent('nod:file-notice', {
-              detail: `Nod couldn't keep ${item.name} in Pages: ${errorMessage(cause)}`,
+              detail: `Nod couldn't keep ${item.name} in Artifacts: ${errorMessage(cause)}`,
             }),
           );
         } finally {
