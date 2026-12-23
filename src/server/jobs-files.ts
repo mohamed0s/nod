@@ -1,4 +1,5 @@
 import type { JobProfile } from '../shared/jobs.ts';
+import { scanPlaces, scanTitles } from './job-scan-filters.ts';
 import { jobUrlKey } from './job-urls.ts';
 
 export type ScanPage = { url: string; company: string; enabled: boolean };
@@ -132,9 +133,14 @@ export function scanConfig(
   )
     return undefined;
   return {
-    title_filter: { positive: profile.targetRoles, negative: [] },
+    title_filter: { positive: scanTitles(profile.targetRoles), negative: [] },
     ...(profile.regions.length
-      ? { location_filter: { allow: [...new Set([...profile.regions, 'Remote'])] } }
+      ? {
+          location_filter: {
+            allow: scanPlaces(profile.regions, profile.location),
+            remote_title_fallback: false,
+          },
+        }
       : {}),
     job_boards: defaultBoards,
     ...portals,

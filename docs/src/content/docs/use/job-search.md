@@ -74,6 +74,13 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 | Job-alert emails                    | When your Gmail is connected, Nod reads recent job alerts and takes the title, company, place and link from each one, without reading the email out to the model                                   |
 | Boards without an API               | Nod's own browser, on search result pages only, without signing in                                                                                                                                 |
 
+A scan keeps a posting when both match:
+
+- **Its title** contains one of your target roles, or a looser form of it: "DevOps Engineer" also finds "DevOps Specialist", and "Cloud Engineer" also finds "Cloud Security Engineer". Add the other names of your work as roles too, such as Site Reliability Engineer.
+- **Its place** is one of your regions, a wider area that contains your country, such as EMEA or the Middle East, or open to everyone. Remote jobs name who may apply as their place, so "US only" is left out.
+
+The job boards in the scan list mostly remote jobs at foreign companies. For local jobs, add your country's job boards and employers under **Careers pages**: a job board's search results work as a page too.
+
 Until your profile has a target role, a scan reads only the companies and careers pages you follow: without one it can't tell which postings on the boards fit, so it leaves the boards and the weekly sweep out.
 
 Nod saves only links to public `http` and `https` addresses. A posting saved earlier with a link to this computer or a private network shows without it.

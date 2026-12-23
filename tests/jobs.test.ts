@@ -6563,6 +6563,37 @@ test(
           );
         });
 
+        await t.test(
+          'a scan keeps other spellings of a role and jobs open to the owner’s country',
+          async () => {
+            const { scanPlaces, scanTitles } = await import('../src/server/job-scan-filters.ts');
+            const egypt = scanPlaces(['Egypt', 'Remote'], 'Egypt');
+            for (const place of ['Egypt', 'Remote', 'Anywhere', 'Middle East', 'Africa', 'EMEA'])
+              assert.ok(egypt.includes(place), place);
+            for (const place of ['Europe', 'Latin America', 'APAC'])
+              assert.ok(!egypt.includes(place));
+            assert.ok(scanPlaces(['Remote'], 'Synthetic City, Brazil').includes('Latin America'));
+            assert.ok(scanPlaces(['uk']).includes('Europe'));
+            assert.deepEqual(scanPlaces(['Synthetic City']), [
+              'Synthetic City',
+              'Remote',
+              'Anywhere',
+              'Worldwide',
+              'Global',
+            ]);
+            const titles = scanTitles([
+              'DevOps Engineer',
+              'Cloud Engineer',
+              'Site Reliability Engineer',
+            ]);
+            assert.ok(titles.includes('DevOps'));
+            assert.ok(titles.includes('Site + Reliability'));
+            assert.ok(titles.includes('Cloud + developer'));
+            assert.ok(!titles.includes('Cloud'));
+            assert.deepEqual(scanTitles(['Engineer']), ['Engineer']);
+          },
+        );
+
         await t.test('a careers page added by its link joins the scan', async () => {
           const s = owner('synthetic-owner-s');
           await s.app.ready();

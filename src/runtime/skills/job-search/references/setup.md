@@ -17,7 +17,7 @@ A chat that starts with "Convert the CV I just added for job search" has the CV 
    - `name`: the name the owner uses in messages;
    - `intro`: one short line, as they'd introduce themselves in a referral request, such as "a data analyst with three years in retail";
    - `location`, `links` (LinkedIn, GitHub, portfolio as written on the CV) and `languages`;
-   - `targetRoles`: two to five likely roles that follow from the CV;
+   - `targetRoles`: three to six job titles that follow from the CV, with the other names employers use for the same work, such as Site Reliability Engineer and Platform Engineer next to DevOps Engineer. A scan keeps only postings whose title matches one of them;
    - leave `regions`, `programmes`, `workAuthorization` and `languageRule` empty unless the CV or the owner states them.
 7. Run `jobs sync`, then `career-ops doctor`. Its warnings about files Nod doesn't use, such as the tracker or a Playwright MCP, are fine.
 8. Tell the owner in two or three lines: the CV is ready, what the profile says, and that they can edit both on the Jobs page.
@@ -32,12 +32,14 @@ The owner can also ask for it first, for example with **Look every morning** on 
 
 Also propose a short starter list of public Telegram job channels for the profile's regions and target roles: find three to six with `web_search`, check each has a public preview at `https://t.me/s/<name>` with `fetch_content`, and give each one line. Follow the owner's rules about websites to avoid while you look.
 
+And propose where local jobs are: the boards career-ops reads list mostly remote jobs at foreign companies. For the profile's main region, find with `web_search` one or two public job boards, such as Wuzzuf for Egypt or Bayt for the Gulf, and up to five employers there that hire for the target roles. Open each board's search results for a target role, and each employer's own careers page, with `fetch_content` or `browser` first. Offer only pages that show their openings without signing in, one line each.
+
 When the owner says yes:
 
 - Create the schedule with `nod schedule_create` as the schedules guide describes: title "Job radar", daily at 07:30 in the owner's time zone, delivered to this chat. Its prompt: "Run the Job radar as the job-search guide's scan reference describes: read the job sources, sync, run each source that is on, import the results, give every new posting a short check, fully score the five best, then send one short message with every part the scan reference lists that has something in it. Send nothing only when every part is empty." Suggest the light model as [evaluate.md](evaluate.md) says.
-- Save only the channels they accept, with `jobs source_update {telegram: {add: [...]}}`.
+- Save only the channels they accept, with `jobs source_update {telegram: {add: [...]}}`, and only the pages they accept, with `jobs source_update {pages: {add: [{url, company}]}}`. For a job board, `url` is its search results for the target role and `company` is the board's name.
 
-Never create the schedule or save a channel without their yes.
+Never create the schedule or save a channel or page without their yes.
 
 ## A CV sent in chat
 
