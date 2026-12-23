@@ -839,8 +839,14 @@ test(
       );
       return { threadId, turnId };
     };
-    const upload = async (side: Side, name: string, mimeType: string) =>
-      (await side.artifacts.storeUpload(Buffer.from(`synthetic ${name}`), name, mimeType)).id;
+    const upload = async (
+      side: Side,
+      name: string,
+      mimeType: string,
+      start = mimeType === docx ? 'PK\x03\x04' : '%PDF-1.4',
+    ) =>
+      (await side.artifacts.storeUpload(Buffer.from(`${start} synthetic ${name}`), name, mimeType))
+        .id;
     const request = (side: Side, method: string, path: string, payload?: unknown) =>
       side.app.inject({ method: method as 'GET', url: path, payload: payload as object });
     const add = async (side: Side, name: string, mimeType: string, label?: string) => {
@@ -5787,7 +5793,7 @@ test(
           assert.equal(cv.genuine, true);
           assert.equal(cv.opened!.type, 'application/pdf');
           assert.match(cv.opened!.disposition, /UTF-8''Helper%20Example%20CV\.pdf$/);
-          assert.equal(cv.body, 'synthetic Helper Example CV.pdf');
+          assert.equal(cv.body, '%PDF-1.4 synthetic Helper Example CV.pdf');
           assert.equal(cv.headers['content-disposition'], undefined);
           assert.equal(cv.raw.toString().includes('synthetic Helper Example CV'), false);
 
@@ -5975,6 +5981,40 @@ test(
           assert.equal(profile.name, 'Sam Example');
           assert.deepEqual(profile.links, [{ label: 'Portfolio', url: 'https://example.com/sam' }]);
         });
+
+        await t.test(
+          'a file that only has a CV’s name is refused, on the page and in chat',
+          async () => {
+            const here = await turn(p, 'user');
+            for (const [name, type, start] of [
+              ['Fake.pdf', 'application/pdf', 'plain text'],
+              ['Fake.pdf', 'application/octet-stream', '<html>'],
+              ['Fake.docx', docx, '%PDF-1.4'],
+            ] as const) {
+              const id = await upload(p, name, type, start);
+              assert.match(await refusal('POST', '/api/jobs/cvs', { uploadId: id }), /isn't a/);
+              await db.pool.query(
+                `INSERT INTO messages(id,owner_id,role,text,thread_id,attachments) VALUES($1,$2,'user','synthetic',$3,$4)`,
+                [randomUUID(), p.ownerId, here.threadId, JSON.stringify([{ id }])],
+              );
+              await assert.rejects(
+                p.jobs.execute(here, {
+                  action: 'cv_add',
+                  workspaceFile: `/workspace/${here.threadId}/${id}-${name}`,
+                }),
+                /isn't a/,
+              );
+            }
+            assert.deepEqual(await body('GET', '/api/jobs/cvs'), []);
+            const old = randomUUID();
+            await db.pool.query(
+              `INSERT INTO job_cvs(id,owner_id,label,artifact_id,is_main) VALUES($1,$2,'Old',$3,true)`,
+              [old, p.ownerId, await upload(p, 'Old.pdf', 'application/pdf', 'plain text')],
+            );
+            await assert.rejects(p.jobs.execute(here, { action: 'cv_file' }), /isn't a PDF/);
+            await body('DELETE', `/api/jobs/cvs/${old}`);
+          },
+        );
 
         const pings: string[] = [];
         const q = owner('synthetic-owner-q', false, {

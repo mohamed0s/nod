@@ -280,6 +280,9 @@ function cvKind(name: string, mimeType: string) {
   return undefined;
 }
 
+const isPdf = (bytes: Buffer) => bytes.subarray(0, 1024).includes('%PDF-');
+const isZip = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04'));
+
 function uploadedPdf(row: CvRow) {
   return Boolean(row.file_name && cvKind(row.file_name, row.file_mime ?? '') === 'application/pdf');
 }
@@ -678,7 +681,16 @@ export function createJobs(options: {
         'The main CV has no PDF for its current text yet. Ask Nod to make it, or add the CV as a PDF on the Jobs page.',
         409,
       );
-    return { name: pdfName(row, pdf.name), bytes: await options.artifacts.readArtifact(pdf.id) };
+    return { name: pdfName(row, pdf.name), bytes: await readPdf(pdf.id) };
+  }
+
+  async function readPdf(id: string) {
+    const bytes = await options.artifacts.readArtifact(id);
+    if (isPdf(bytes)) return bytes;
+    throw failure(
+      "This CV's file isn't a PDF, so Nod doesn't send it. Delete the CV on the Jobs page, then add it again as a PDF or Word (.docx) file.",
+      409,
+    );
   }
 
   async function setup(client: Query): Promise<JobSetup> {
@@ -701,8 +713,8 @@ export function createJobs(options: {
     artifact: { id: string; name: string; mime_type: string },
     name?: string,
   ) {
-    if (!cvKind(artifact.name, artifact.mime_type))
-      throw failure('A CV must be a PDF or a Word (.docx) file.');
+    const kind = cvKind(artifact.name, artifact.mime_type);
+    if (!kind) throw failure('A CV must be a PDF or a Word (.docx) file.');
     const existing = (
       await client.query<{ id: string }>(
         'SELECT id FROM job_cvs WHERE owner_id=$1 AND artifact_id=$2 AND archived_at IS NULL',
@@ -710,6 +722,11 @@ export function createJobs(options: {
       )
     ).rows[0];
     if (existing) return { row: await oneCv(client, existing.id), added: false };
+    const bytes = await options.artifacts.readArtifact(artifact.id);
+    if (!(kind === docx ? isZip(bytes) : isPdf(bytes)))
+      throw failure(
+        `This file isn't a ${kind === docx ? 'Word (.docx) file' : 'PDF'}, although its name or type says so. Open it to check, then add the CV as a PDF or Word (.docx) file.`,
+      );
     await options.artifacts.retainArtifacts([artifact.id], client);
     const first = !(
       await client.query('SELECT 1 FROM job_cvs WHERE owner_id=$1 AND archived_at IS NULL', [
@@ -1111,7 +1128,7 @@ export function createJobs(options: {
           await options.workspace.write(
             turn.threadId,
             `${folder}/cv-pdf/${name}`,
-            await options.artifacts.readArtifact(pdf.id),
+            await readPdf(pdf.id),
             context.signal,
           );
           return {

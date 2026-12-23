@@ -23,7 +23,7 @@ Nod saves the file and opens a new chat, **Convert the CV I just added for job s
 3. drafts your job profile from the CV;
 4. asks you at most one short question, only for something it can't tell from the CV.
 
-You can also send a CV from your phone: attach it in chat or Telegram and say it's a CV. Nod adds it to the same list.
+You can also send a CV from your phone: attach it in chat or Telegram and say it's a CV. Nod adds it to the same list. Either way, Nod checks what the file really is, so a file that only has a `.pdf` or `.docx` name is refused.
 
 ## The main CV
 
