@@ -91,6 +91,8 @@ The **Postings** tab lists the jobs Nod found, best score first. Search by title
 
 Select **Shortlist** or **Skip**, or **Back to new**. Select **I applied** when you applied yourself, for example in your own browser. Your choice stays: the Job radar changes the status of new postings only. If a posting changed since you loaded the list, Nod doesn't save your change and asks you to reload.
 
+**Delete** removes a posting for good, after you confirm. A scan, alert or channel never brings that link back, nor the same job (company, title and place) from another link for the next 90 days. To hide a posting but keep it, use **Skip**.
+
 ## Sources
 
 The **Sources** tab lists your Telegram channels, with when Nod last read each one and why a read failed, and which scanners are on. Add a channel by its name, `@name` or `t.me` link, turn one off, or remove it. Scanner switches take effect from Nod's next run: the Job radar and other scheduled work never import from a source that is off. The tab also has [Job mail](#job-mail): the Gmail account linked to your LinkedIn, the Job mail schedule and what its last run found.
@@ -111,6 +113,8 @@ Search the list by name, or filter it:
 | No luck                 | you ticked **No luck, apply here**, or Nod counts it as no luck |
 
 Select a company to see its people and postings. Each person shows their status and when it changed, **Open profile** and, once Nod knows their LinkedIn member ID, **Message**. Both open LinkedIn in a new tab for you; Nod itself never opens them. Change a person's status from the list next to them, for example to **Asked** after you send your request. Going back to an earlier status undoes a mistake: that status keeps its original date, the later dates are cleared, and today's invites and the wave don't change. Back at **Invited**, Nod also drops the prepared message unless you edited it, and prepares and announces it again when the person really accepts. Under a person who accepted is their [referral message](#referral-messages). Each company also shows its [wave](#waves-and-limits), and the list shows today's and this week's invites against your limits.
+
+**Delete** on a person removes them with their dates and message. **Delete** on a company removes it with its people and its postings, which no scan brings back; if Nod later finds another job there, the company appears again without its people. While its apply chat is open, a company can't be deleted: tell Nod there to stop first. Each delete asks you to confirm, and can't be undone.
 
 ### Tell Nod who you invited
 

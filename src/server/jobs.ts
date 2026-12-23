@@ -422,6 +422,7 @@ export function createJobs(options: {
     followUpDays,
     drafts,
     postings: postings.ofCompany,
+    removePostings: postings.remove,
     ...(options.startChat ? { startChat: options.startChat } : {}),
     ...(options.continueChat ? { continueChat: options.continueChat } : {}),
     turnWrite,

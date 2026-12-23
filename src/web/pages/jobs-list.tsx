@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { SearchField } from '../ui/ui';
+import { Button, SearchField } from '../ui/ui';
 
 export function useKept<T>(data: T | null, list: string) {
   const kept = useRef({ data, list });
@@ -24,5 +24,31 @@ export function JobSearch({ label, onSearch }: { label: string; onSearch(search:
       onChange={(event) => setText(event.target.value)}
       onClear={() => setText('')}
     />
+  );
+}
+
+export function DeleteButton({
+  confirm,
+  disabled,
+  onDelete,
+}: {
+  confirm: string;
+  disabled: boolean;
+  onDelete(): void;
+}) {
+  const [asking, setAsking] = useState(false);
+  return asking ? (
+    <>
+      <Button size="sm" variant="destructive" disabled={disabled} onClick={onDelete}>
+        {confirm}
+      </Button>
+      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setAsking(false)}>
+        Keep
+      </Button>
+    </>
+  ) : (
+    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setAsking(true)}>
+      Delete
+    </Button>
   );
 }

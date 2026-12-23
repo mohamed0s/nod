@@ -6141,6 +6141,86 @@ test(
           const kept = await move(companyId, id, 'invited');
           assert.deepEqual([kept.draft, kept.times], ['My own words.', { invited }]);
         });
+
+        await t.test('what the owner deletes stays deleted', async () => {
+          const here = await turn(q, 'schedule');
+          const scan = async (jobs: Array<[string, string, string]>) => {
+            put(
+              here.threadId,
+              'scan.json',
+              jobs.map(([url, title, company]) => ({ url, title, company, location: 'Zedland' })),
+            );
+            return records(
+              await q.jobs.execute(here, {
+                action: 'import',
+                workspaceFile: 'scan.json',
+                source: 'web',
+              }),
+            );
+          };
+          const all = async () =>
+            (await body('GET', '/api/jobs/postings?status=all', undefined, q)).postings as Array<{
+              id: string;
+              url: string;
+            }>;
+          const jobs: Array<[string, string, string]> = [
+            ['https://careers.example.test/jobs/71', 'Analyst', 'Gone Example'],
+            ['https://careers.example.test/jobs/72', 'Engineer', 'Gone Example'],
+          ];
+          assert.equal((await scan(jobs)).new, 2);
+          const [first] = (await all()).filter((entry) => entry.url.endsWith('/71'));
+          for (const side of [p, c])
+            assert.equal(
+              (await request(side, 'DELETE', `/api/jobs/postings/${first!.id}`)).statusCode,
+              404,
+            );
+          await body('DELETE', `/api/jobs/postings/${first!.id}`, undefined, q);
+          const again = await scan([
+            ...jobs,
+            ['https://board.example.org/view/9', 'Analyst', 'Gone Example, Inc.'],
+          ]);
+          assert.deepEqual([again.new, again.known, again.deletedByOwner], [0, 3, 2]);
+          assert.deepEqual(
+            (await all()).map((entry) => entry.url),
+            ['https://careers.example.test/jobs/72'],
+          );
+
+          const { id, companyId } = await logged(person('gone-one', 'Gone Example', 'accepted'));
+          await logged(person('gone-two', 'Gone Example', 'invited'));
+          assert.equal((await request(p, 'DELETE', `/api/jobs/people/${id}`)).statusCode, 404);
+          await body('DELETE', `/api/jobs/people/${id}`, undefined, q);
+          assert.deepEqual(
+            (await pageOf(companyId)).people.map(
+              (entry: { profileKey: string }) => entry.profileKey,
+            ),
+            ['gone-two'],
+          );
+          const chat = randomUUID();
+          await db.pool.query(
+            `INSERT INTO tasks(id,owner_id,title,done_when,now_text) VALUES($1,$2,'Synthetic','','')`,
+            [chat, q.ownerId],
+          );
+          await db.pool.query('UPDATE job_companies SET apply_session_id=$2 WHERE id=$1', [
+            companyId,
+            chat,
+          ]);
+          const path = `/api/jobs/companies/${companyId}`;
+          assert.equal((await request(p, 'DELETE', path)).statusCode, 404);
+          assert.equal((await request(q, 'DELETE', path)).statusCode, 409);
+          assert.equal((await pageOf(companyId)).people.length, 1);
+          await db.pool.query("UPDATE tasks SET state='done' WHERE id=$1", [chat]);
+          await body('DELETE', path, undefined, q);
+          assert.equal((await request(q, 'GET', path)).statusCode, 404);
+          assert.deepEqual(await all(), []);
+          assert.equal((await scan(jobs)).new, 0);
+          assert.equal(await q.jobs.initialize(), 0);
+          assert.deepEqual(
+            (await body('GET', '/api/jobs/companies', undefined, q)).companies.map(
+              (entry: { name: string }) => entry.name,
+            ),
+            ['Undo Example'],
+          );
+        });
       }
     } finally {
       await Promise.allSettled([a, b, c].map((side) => side.app.close()));

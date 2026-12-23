@@ -567,6 +567,7 @@ export function createJobCompanies(options: {
   followUpDays: (client: Query) => Promise<number>;
   drafts: JobDrafts;
   postings: (client: Query, companyId: string) => Promise<JobPosting[]>;
+  removePostings: (client: Query, ids: string[]) => Promise<number>;
   startChat?: (text: string, attachments: [], sessionId: string) => Promise<unknown>;
   continueChat?: (text: string, sessionId: string) => Promise<'sent' | 'waiting' | 'empty'>;
   turnWrite: <T>(
@@ -1319,6 +1320,53 @@ export function createJobCompanies(options: {
     });
   }
 
+  async function removePeople(client: Query, ids: string[]) {
+    await client.query(
+      `DELETE FROM job_events WHERE owner_id=$1 AND source IN ('draft','accept','accept-missing')
+         AND source_ref=ANY($2::text[])`,
+      [ownerId, ids],
+    );
+    await client.query(
+      'UPDATE job_events SET person_id=NULL WHERE owner_id=$1 AND person_id=ANY($2::uuid[])',
+      [ownerId, ids],
+    );
+    await client.query('DELETE FROM job_people WHERE owner_id=$1 AND id=ANY($2::uuid[])', [
+      ownerId,
+      ids,
+    ]);
+  }
+
+  async function removeCompany(client: Query, id: string) {
+    const row = (
+      await client.query<{ id: string; busy: boolean }>(
+        `SELECT c.id,${applyState}='starting' OR EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=c.owner_id
+           AND t.id=c.apply_session_id AND t.state='open') AS busy
+         FROM job_companies c WHERE c.owner_id=$1 AND c.id=$2 FOR UPDATE`,
+        [ownerId, parse(z.uuid(), id, 'The company id')],
+      )
+    ).rows[0];
+    if (!row) throw failure('Company not found.', 404);
+    if (row.busy)
+      throw failure(
+        'The apply chat for this company is still open. Tell Nod there to stop, then delete the company.',
+        409,
+      );
+    const ids = async (table: 'job_people' | 'job_postings') =>
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM ${table} WHERE owner_id=$1 AND company_id=$2 FOR UPDATE`,
+          [ownerId, row.id],
+        )
+      ).rows.map((entry) => entry.id);
+    await removePeople(client, await ids('job_people'));
+    await options.removePostings(client, await ids('job_postings'));
+    await client.query(
+      'UPDATE job_events SET company_id=NULL WHERE owner_id=$1 AND company_id=$2',
+      [ownerId, row.id],
+    );
+    await client.query('DELETE FROM job_companies WHERE owner_id=$1 AND id=$2', [ownerId, row.id]);
+  }
+
   async function seenPerson(client: Query, key: string, urn: string | null, label: string) {
     const { rows } = await client.query<PersonRow>(
       `SELECT * FROM job_people WHERE owner_id=$1
@@ -1570,6 +1618,16 @@ export function createJobCompanies(options: {
         return markNoLuck(request.params.id, noLuck, revision);
       },
     );
+    app.delete<{ Params: { id: string } }>('/api/jobs/companies/:id', async (request) => {
+      await options.owned((client) => removeCompany(client, request.params.id));
+      return { ok: true };
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/people/:id', async (request) => {
+      await options.owned(async (client) =>
+        removePeople(client, [(await onePerson(client, request.params.id)).id]),
+      );
+      return { ok: true };
+    });
     app.patch<{ Params: { id: string } }>('/api/jobs/people/:id', async (request) => {
       const { revision, ...next } = parse(
         z

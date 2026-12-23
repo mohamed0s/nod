@@ -14,7 +14,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { pageDataCache } from '../lib/page-data-cache';
-import { JobSearch, useKept } from './jobs-list';
+import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { JobMail, refreshJobMail } from './jobs-mail';
 
 type StatusFilter = JobPostingStatus | 'all';
@@ -209,6 +209,11 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
             Back to new
           </Button>
         )}
+        <DeleteButton
+          confirm="Delete this posting; scans won’t bring it back"
+          disabled={busy}
+          onDelete={() => void change('DELETE')}
+        />
       </div>
       {error && <Notice>{error}</Notice>}
     </article>

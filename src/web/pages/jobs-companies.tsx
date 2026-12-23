@@ -22,10 +22,11 @@ import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { copyContent } from '../lib/clipboard';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { replaceNavigation } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
-import { openJobs } from './jobs-address';
-import { JobSearch, useKept } from './jobs-list';
+import { jobsPath, openJobs } from './jobs-address';
+import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
@@ -541,6 +542,13 @@ function PersonCard({
       {(person.draftInfo || person.status === 'accepted') && (
         <DraftBox person={person} languages={languages} onChanged={onChanged} />
       )}
+      <div className="jobs-actions">
+        <DeleteButton
+          confirm="Delete this person, their dates and message"
+          disabled={busy}
+          onDelete={() => void send(`/api/jobs/people/${person.id}`, 'DELETE')}
+        />
+      </div>
       {error && <Notice>{error}</Notice>}
     </article>
   );
@@ -622,6 +630,17 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
     } finally {
       setBusy(false);
       refresh();
+    }
+  };
+  const remove = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api(path, { method: 'DELETE' });
+      replaceNavigation(jobsPath('companies'));
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+      setBusy(false);
     }
   };
   const back = (
@@ -726,6 +745,11 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               Let Nod decide
             </Button>
           )}
+          <DeleteButton
+            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings`}
+            disabled={busy}
+            onDelete={() => void remove()}
+          />
         </div>
         {message && <Notice kind={message.kind}>{message.text}</Notice>}
       </section>

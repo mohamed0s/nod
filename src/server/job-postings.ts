@@ -71,6 +71,12 @@ export const jobPostingTables = `
   CREATE UNIQUE INDEX IF NOT EXISTS job_sources_name ON job_sources(owner_id,kind,lower(name));
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS programme text NOT NULL DEFAULT '';
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS track text NOT NULL DEFAULT '';
+  CREATE TABLE IF NOT EXISTS job_deleted_postings (
+    owner_id text NOT NULL, url_key text NOT NULL, fingerprint text,
+    deleted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (owner_id,url_key)
+  );
+  CREATE INDEX IF NOT EXISTS job_deleted_postings_fingerprint ON job_deleted_postings(owner_id,fingerprint)
+    WHERE fingerprint IS NOT NULL;
 `;
 
 export const postingActions = new Set([
@@ -87,6 +93,7 @@ const historyDays = 30;
 const shown = 50;
 const firstReadDays = 14;
 const morePages = 3;
+const deletedTwinDays = 90;
 const score = z.number().min(0).max(5);
 const statusFilter = z.enum([...jobPostingStatuses, 'all']);
 const appliedTime = z.iso.datetime({ offset: true }).refine(
@@ -442,6 +449,7 @@ export function createJobPostings(options: {
     const counts = { read: rows.length, new: 0, known: 0, merged: 0, skipped: 0 };
     const problems: string[] = [];
     const created: Created[] = [];
+    let deleted = 0;
     const seen = new Set<string>();
     for (const [index, raw] of rows.entries()) {
       const parsed = candidate.safeParse(raw);
@@ -471,6 +479,11 @@ export function createJobPostings(options: {
         continue;
       }
       const fingerprint = jobFingerprint(row.company, row.title, row.location);
+      if (await wasDeleted(client, row.url.key, fingerprint)) {
+        counts.known++;
+        deleted++;
+        continue;
+      }
       const twin =
         fingerprint &&
         (
@@ -526,7 +539,43 @@ export function createJobPostings(options: {
         [ownerId, row.url.key, id, kind, row.detail, row.url.url],
       );
     }
-    return { counts, problems, created };
+    return { counts, problems, created, deleted };
+  }
+
+  async function wasDeleted(client: Query, key: string, fingerprint: string | null) {
+    const { rowCount } = await client.query(
+      `SELECT 1 FROM job_deleted_postings WHERE owner_id=$1 AND (url_key=$2 OR (fingerprint=$3
+         AND deleted_at>now()-make_interval(days=>${deletedTwinDays})
+         AND NOT EXISTS (SELECT 1 FROM job_postings p WHERE p.owner_id=$1 AND p.fingerprint=$3))) LIMIT 1`,
+      [ownerId, key, fingerprint],
+    );
+    return Boolean(rowCount);
+  }
+
+  async function removePostings(client: Query, ids: string[]) {
+    await client.query(
+      `INSERT INTO job_deleted_postings(owner_id,url_key,fingerprint)
+       SELECT p.owner_id,k.url_key,p.fingerprint FROM job_postings p
+       CROSS JOIN LATERAL (SELECT p.url_key UNION SELECT l.url_key FROM job_posting_links l
+         WHERE l.owner_id=p.owner_id AND l.posting_id=p.id) k
+       WHERE p.owner_id=$1 AND p.id=ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
+      [ownerId, ids],
+    );
+    await client.query(
+      `UPDATE job_events SET posting_id=NULL WHERE owner_id=$1 AND posting_id=ANY($2::uuid[])`,
+      [ownerId, ids],
+    );
+    const { rows } = await client.query<{ file: string | null }>(
+      `DELETE FROM job_postings WHERE owner_id=$1 AND id=ANY($2::uuid[]) RETURNING tailored_cv_artifact_id AS file`,
+      [ownerId, ids],
+    );
+    await client.query(
+      `UPDATE artifacts a SET expires_at=clock_timestamp() WHERE a.owner_id=$1 AND a.id=ANY($2::uuid[]) AND a.deleting_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM job_cvs c WHERE c.owner_id=$1 AND (c.artifact_id=a.id OR c.pdf_artifact_id=a.id))
+         AND NOT EXISTS (SELECT 1 FROM job_postings p WHERE p.owner_id=$1 AND p.tailored_cv_artifact_id=a.id)`,
+      [ownerId, rows.flatMap((row) => row.file ?? [])],
+    );
+    return rows.length;
   }
 
   function report(
@@ -535,6 +584,7 @@ export function createJobPostings(options: {
   ) {
     return {
       ...result.counts,
+      ...(result.deleted ? { deletedByOwner: result.deleted } : {}),
       ...extra,
       ...(result.problems.length ? { problems: result.problems } : {}),
       postings: result.created.slice(0, shown),
@@ -1053,6 +1103,12 @@ export function createJobPostings(options: {
         return onePosting(client, current.id);
       });
     });
+    app.delete<{ Params: { id: string } }>('/api/jobs/postings/:id', async (request) => {
+      const id = parse(z.uuid(), request.params.id, 'The posting id');
+      if (!(await options.owned((client) => removePostings(client, [id]))))
+        throw failure('Posting not found.', 404);
+      return { ok: true };
+    });
     app.get('/api/jobs/sources', () => sources(pool));
     app.post('/api/jobs/sources/telegram', async (request) => {
       const { name } = parse(
@@ -1108,6 +1164,7 @@ export function createJobPostings(options: {
     execute,
     registerRoutes,
     one: onePosting,
+    remove: removePostings,
     ofCompany: (client: Query, companyId: string) =>
       postings(client, { companyId, status: 'all', limit: 100 }),
   };
