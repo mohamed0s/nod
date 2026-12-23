@@ -2141,7 +2141,7 @@ test(
         const chat = chats.at(-1)!;
         assert.equal(
           chat.text,
-          `Apply for the company I marked no luck\nCompany id: ${beta}. Ask me before you submit anything.`,
+          `Apply for the company I marked no luck\nCompany id: ${beta}. Follow the job-search guide's apply reference, and ask me before you submit anything.`,
         );
         assert.deepEqual(chat.attachments, []);
         const marked = (await tick()).json();

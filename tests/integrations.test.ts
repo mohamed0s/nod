@@ -47,6 +47,7 @@ import {
   IntegrationCatalogAccessDenied,
   IntegrationCatalogFailure,
   IntegrationConnectionError,
+  IntegrationInboxCursorExpired,
   IntegrationInboxTransientError,
   IntegrationPermissionError,
   ScheduledAppReadError,
@@ -8918,6 +8919,42 @@ test(
     assert.equal((await row()).inbox_cursor, 'complete');
     assert.equal((await row()).inbox_failed, false);
     assert.equal((await f.pool.query('SELECT id FROM integration_events')).rowCount, 2);
+  },
+);
+
+test(
+  'an expired inbox history starts a new watch by itself and says so once',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const f = await appsFixture(t);
+    f.provider.webhooksConfigured = false;
+    const selected = await f.connect('gmail');
+    const cursors: Array<string | null> = [];
+    let expired = false;
+    f.provider.pollInbox = async (_account, cursor) => {
+      cursors.push(cursor);
+      if (expired && cursor) throw new IntegrationInboxCursorExpired();
+      return { cursor: 'baseline', hasMore: false, messages: [] };
+    };
+    const later = async () => {
+      await f.pool.query('UPDATE app_connections SET inbox_poll_at=NULL WHERE id=$1', [
+        selected.connectionId,
+      ]);
+      await f.service.pollInboxes();
+    };
+    await f.service.pollInboxes();
+    expired = true;
+    await later();
+    expired = false;
+    await f.service.pollInboxes();
+    await later();
+    assert.deepEqual(cursors, [null, 'baseline', null, 'baseline']);
+    const { rows } = await f.pool.query(
+      'SELECT inbox_failed,inbox_reconnect_required FROM app_connections WHERE id=$1',
+      [selected.connectionId],
+    );
+    assert.deepEqual(rows, [{ inbox_failed: false, inbox_reconnect_required: false }]);
+    assert.equal((await f.pool.query('SELECT id FROM integration_events')).rowCount, 1);
   },
 );
 

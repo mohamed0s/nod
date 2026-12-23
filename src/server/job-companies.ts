@@ -97,7 +97,7 @@ export const companyActions = new Set([
 ]);
 
 export const applyRequest = (companyId: string) =>
-  `Apply for the company I marked no luck\nCompany id: ${companyId}. Ask me before you submit anything.`;
+  `Apply for the company I marked no luck\nCompany id: ${companyId}. Follow the job-search guide's apply reference, and ask me before you submit anything.`;
 
 export const automaticApplyRequest = (companyId: string) =>
   `Apply for a company that counts as no luck\nCompany id: ${companyId}. Nod started this chat by itself because the company counts as no luck; nobody asked for it in chat. Follow the job-search guide's apply reference.`;
