@@ -59,7 +59,23 @@ ${bullets(profile.programmes.map(programmeLine), 'None.')}
 `;
 }
 
-function brief(profile: JobProfile) {
+function experience(cv: string) {
+  const dated =
+    /\b(?:19|20)\d{2}\b|\b(?:present|expected|graduat\w*|student|intern(?:ship)?|years?)\b/i;
+  return cv
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/[#*_`>|]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160),
+    )
+    .filter((line) => dated.test(line))
+    .slice(0, 12);
+}
+
+function brief(profile: JobProfile, cv: string) {
   return `# Triage brief
 
 Nod writes this file from the owner's job profile for short checks. Full scoring also reads cv.md and modes/_profile.md.
@@ -74,9 +90,12 @@ ${bullets(profile.targetRoles, 'Not set.')}
 ## Regions
 ${bullets(profile.regions, 'Any.')}
 
+## Experience, from the CV
+${bullets(experience(cv), 'Not set.')}
+
 ## Quick check
 - A role that matches a target role in a listed region can pass.
-- A role that needs work authorization the profile doesn't show, or a seniority far from the CV, fails.
+- A role that needs work authorization the profile doesn't show, or clearly more years of experience than the CV shows, fails, however well its title fits. So does one for graduates only while the CV shows a student.
 - Anything else is marginal: say why in one line.
 `;
 }
@@ -168,7 +187,7 @@ export function careerOpsFiles(input: {
   const files: Record<string, string> = {
     'config/profile.yml': `${JSON.stringify(careerOpsProfile(profile), null, 2)}\n`,
     'modes/_profile.md': profileNotes(profile),
-    'modes/_brief.md': brief(profile),
+    'modes/_brief.md': brief(profile, main?.markdown ?? ''),
   };
   const skipped: Record<string, string> = {};
   if (main?.markdown) files['cv.md'] = `${main.markdown}\n`;

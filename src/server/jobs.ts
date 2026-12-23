@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { appConfirmation } from '../ports/agent.ts';
-import type { TelegramChannels } from '../ports/job-sources.ts';
+import type { JobTexts, TelegramChannels } from '../ports/job-sources.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { Artifact } from '../shared/contracts.ts';
 import { fileBytes, fileName } from '../shared/files.ts';
@@ -371,6 +371,7 @@ export function createJobs(options: {
     signal?: AbortSignal,
   ) => Promise<T>;
   telegram?: TelegramChannels;
+  jobTexts?: JobTexts;
   curator?: MemoryCurator;
   mailboxes?: () => Promise<Array<{ id: string; address: string }>>;
   mail?: JobMailAccess;
@@ -440,6 +441,7 @@ export function createJobs(options: {
     }),
     ...(options.workspace ? { read: options.workspace.read } : {}),
     ...(options.telegram ? { telegram: options.telegram } : {}),
+    ...(options.jobTexts ? { texts: options.jobTexts } : {}),
     scanSummary: async (client) => {
       const state = await profileState(client);
       return {

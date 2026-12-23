@@ -4,7 +4,7 @@ Run `jobs sync` first. Paths below are relative to `shared/career-ops/` unless t
 
 ## Short check
 
-Every new posting gets a short check. It must stay cheap: read only `modes/_brief.md` and the posting's record from `jobs list {scored: "none"}` (title, company, place, link and the source's `excerpt`), never `cv.md`, the profile or the full rubric. Open a posting's page only when its record says too little to decide, and only on a site the owner's rules allow. Follow the steps and verdict table in `/opt/career-ops/modes/triage.md`: a verdict (pass, marginal or fail), a 1-5 score and the reason.
+Every new posting gets a short check. Its `excerpt` holds what the job asks for, such as the years of experience, when Nod could read the job in the company's hiring system (Ashby, Greenhouse, Lever, Recruitee, SmartRecruiters or Workable). Compare it with the brief's experience first. Without an excerpt you only know the title, so Nod keeps that check at 3.5 at most. The check must stay cheap: read only `modes/_brief.md` and the posting's record from `jobs list {scored: "none"}` (title, company, place, link and the source's `excerpt`), never `cv.md`, the profile or the full rubric. Open a posting's page only when its record says too little to decide, and only on a site the owner's rules allow. Follow the steps and verdict table in `/opt/career-ops/modes/triage.md`: a verdict (pass, marginal or fail), a 1-5 score and the reason.
 
 Save the checks in batches with `jobs posting_update {postings: [{id, score, check: "short", summary}]}`, the summary being the reason in one line. Give a clear fail `status: "skipped"` too. A record that isn't a job posting at all, such as an advert in a channel, is a fail.
 

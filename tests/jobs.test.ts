@@ -612,6 +612,89 @@ test('alert emails and channel posts become postings without a model', async () 
   ]);
 });
 
+test('a job’s own text comes only from its hiring system, and gives what the job asks for', async () => {
+  const { createJobTexts } = await import('../src/providers/public-web/job-text.ts');
+  const { askedFor } = await import('../src/server/jobs-parsers.ts');
+  const ashby = '00000000-0000-4000-8000-0000000000a1';
+  const answers: Record<string, unknown> = {
+    'https://api.ashbyhq.com/posting-api/job-board/example': {
+      jobs: [
+        { id: 'other', descriptionPlain: 'Another job. 9 years needed.' },
+        {
+          id: ashby,
+          descriptionPlain:
+            'We build things.\nYou bring 4+ years of hands-on experience in DevOps.\nLunch is free.',
+        },
+      ],
+    },
+    'https://boards-api.greenhouse.io/v1/boards/example/jobs/42': {
+      content:
+        '&lt;p&gt;About us&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Final-year students welcome&lt;/li&gt;&lt;/ul&gt;',
+    },
+    'https://api.lever.co/v0/postings/example/abc-1': {
+      descriptionPlain: 'Join us.',
+      lists: [{ text: 'You', content: '<li>Minimum 2 years of experience</li>' }],
+    },
+    'https://example.recruitee.com/api/offers/data-analyst': {
+      offer: { requirements: '<p>1-3 years with SQL</p>', description: '<p>Hello</p>' },
+    },
+    'https://apply.workable.com/api/v2/accounts/example/jobs/AB12': {
+      requirements: '<p>5 years of Python</p>',
+    },
+    'https://api.smartrecruiters.com/v1/companies/Example/postings/777': {
+      jobAd: { sections: { qualifications: { text: '<p>No experience needed</p>' } } },
+    },
+  };
+  const asked: string[] = [];
+  const reader = createJobTexts({
+    resolver: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async ({ url }) => {
+      asked.push(url.href);
+      const answer = answers[url.href];
+      return {
+        status: answer ? 200 : 404,
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify(answer ?? {})),
+      };
+    },
+  });
+  const jobs = {
+    [`https://jobs.ashbyhq.com/example/${ashby}`]: /^You bring 4\+ years of hands-on experience/,
+    [`https://jobs.ashbyhq.com/example/${ashby}/application`]: /^You bring 4\+ years/,
+    'https://job-boards.greenhouse.io/example/jobs/42?gh_src=x': /^Final-year students welcome$/,
+    'https://jobs.lever.co/example/abc-1': /^Minimum 2 years of experience$/,
+    'https://example.recruitee.com/o/data-analyst': /^1-3 years with SQL$/,
+    'https://apply.workable.com/example/j/AB12/': /^5 years of Python$/,
+    'https://jobs.smartrecruiters.com/Example/777-analyst': /^No experience needed$/,
+  };
+  const missing = 'https://jobs.lever.co/example/gone';
+  const { texts, problems } = await reader.read(
+    [...Object.keys(jobs), missing],
+    AbortSignal.timeout(5000),
+  );
+  for (const [url, expected] of Object.entries(jobs))
+    assert.match(askedFor(texts.get(url) ?? ''), expected, url);
+  assert.equal(texts.has(missing), false);
+  assert.deepEqual(problems, [
+    'api.lever.co answered HTTP 404 for a job’s text.'.replace('’', "'"),
+  ]);
+  assert.equal(asked.filter((url) => url.includes('ashbyhq')).length, 1);
+  for (const url of [
+    'https://www.linkedin.com/jobs/view/1',
+    'https://example.com/jobs/1',
+    'https://jobs.ashbyhq.com.evil.example/example/1',
+    'https://jobs.lever.co/..%2F..%2Fadmin/1',
+    'https://jobs.lever.co/example',
+    'not a link',
+  ])
+    assert.equal(reader.reads(url), false, url);
+  assert.equal(askedFor('Short text.\nNothing else here.'), 'Short text. · Nothing else here.');
+  assert.equal(
+    askedFor('- Hybrid cloud work.\n- Fluent English\n• 2–4 years in data\nWe care.'),
+    '2–4 years in data · Fluent English',
+  );
+});
+
 test('the Telegram reader reads only public channel pages', async () => {
   const { createTelegramChannels } =
     await import('../src/providers/public-web/telegram-channel.ts');
@@ -792,6 +875,7 @@ test(
           notice: { text: string; literal?: string; fallback: string },
         ) => Promise<boolean>;
         automatic?: Automatic;
+        jobTexts?: import('../src/ports/job-sources.ts').JobTexts;
         continueChat?: (text: string, sessionId: string) => Promise<'sent' | 'waiting' | 'empty'>;
       } = {},
     ) => {
@@ -1691,6 +1775,111 @@ test(
           }),
         );
         assert.deepEqual(await sweep(), [false, true]);
+      });
+
+      await t.test('a job known only by its title never scores high on a quick look', async () => {
+        const asked: string[][] = [];
+        let texts = new Map<string, string>();
+        const s = owner('synthetic-owner-texts', false, {
+          jobTexts: {
+            reads: (url) => url.includes('jobs.ashbyhq.com'),
+            read: async (urls) => {
+              asked.push(urls);
+              return { texts, problems: [] };
+            },
+          },
+        });
+        await s.app.ready();
+        const place = await turn(s, 'user');
+        const link = (id: string) => `https://jobs.ashbyhq.com/example/${id}`;
+        const scan = async (ids: string[]) => {
+          put(
+            place.threadId,
+            historyFile,
+            [
+              'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tposted_at',
+              ...ids.map(
+                (id) =>
+                  `${link(id)}\t${new Date().toISOString().slice(0, 10)}\tashby\t${id} engineer\tExample\tadded\tRemote\t`,
+              ),
+            ].join('\n'),
+          );
+          return records(
+            await s.jobs.execute(place, {
+              action: 'import',
+              workspaceFile: historyFile,
+              source: 'career-ops',
+            }),
+          );
+        };
+        const check = async (id: string, score: number, kind?: string) =>
+          records(
+            await s.jobs.execute(place, {
+              action: 'posting_update',
+              postings: [{ id, score, ...(kind ? { check: kind } : {}) }],
+            }),
+          ).updated[0].score;
+        const first = await scan(['alpha', 'beta']);
+        assert.deepEqual(asked, [[link('alpha'), link('beta')]]);
+        const [alpha, beta] = first.postings as Array<{ id: string; excerpt: string }>;
+        assert.equal(alpha!.excerpt, '');
+        assert.equal(await check(alpha!.id, 4.6), 3.5);
+        assert.equal(await check(beta!.id, 4.6, 'full'), 4.6);
+        texts = new Map(
+          ['alpha', 'beta', 'gamma'].map((id) => [link(id), 'You need 4 years of experience.']),
+        );
+        const second = await scan(['alpha', 'beta', 'gamma']);
+        assert.deepEqual(asked.at(-1), [link('alpha'), link('gamma')]);
+        assert.match(second.checkAgain, /what 1 earlier postings ask for/);
+        assert.equal(second.postings[0].excerpt, 'You need 4 years of experience.');
+        const list = async () =>
+          records(await s.jobs.execute(place, { action: 'list', scored: 'none' })).postings.map(
+            (row: { title: string; excerpt: string }) => [row.title, row.excerpt],
+          );
+        assert.deepEqual((await list()).sort(), [
+          ['alpha engineer', 'You need 4 years of experience.'],
+          ['gamma engineer', 'You need 4 years of experience.'],
+        ]);
+        assert.equal(await check(alpha!.id, 4.2), 4.2);
+        assert.equal((await scan(['alpha', 'beta', 'gamma'])).checkAgain, undefined);
+        assert.equal(asked.length, 2);
+        records(
+          await s.jobs.execute(place, {
+            action: 'posting_update',
+            postings: [{ id: alpha!.id, status: 'applied' }],
+          }),
+        );
+        put(
+          place.threadId,
+          'repost.json',
+          ['alpha', 'gamma'].map((id) => ({
+            url: `https://jobs.example.test/${id}-again`,
+            title: `${id} engineer`,
+            company: 'Example',
+            location: 'Remote',
+          })),
+        );
+        const web = async (file: string) =>
+          records(
+            await s.jobs.execute(place, { action: 'import', workspaceFile: file, source: 'web' }),
+          );
+        assert.equal((await web('repost.json')).merged, 2);
+        put(
+          place.threadId,
+          'third.json',
+          ['alpha', 'gamma'].map((id) => ({
+            url: `https://jobs.example.test/${id}-third`,
+            title: `${id} engineer`,
+            company: 'Example',
+            location: 'Remote',
+          })),
+        );
+        const third = await web('third.json');
+        assert.deepEqual(
+          [third.merged, third.postings.map((row: { title: string }) => row.title)],
+          [1, ['gamma engineer']],
+        );
+        await s.app.close();
       });
 
       await t.test('a public channel is read once per post', async () => {

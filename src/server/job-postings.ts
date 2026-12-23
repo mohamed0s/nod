@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { TelegramChannels, TelegramPost } from '../ports/job-sources.ts';
+import type { JobTexts, TelegramChannels, TelegramPost } from '../ports/job-sources.ts';
 import {
   jobPostingStatuses,
   jobSourceKinds,
@@ -17,12 +17,14 @@ import {
   type JobSwitch,
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
+import { logFailure } from './failure-log.ts';
 import { alertStates, type JobAlerts } from './job-alerts.ts';
 import { applyOpen, ensureCompany, peopleLink } from './job-companies.ts';
 import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
   alertPostings,
+  askedFor,
   clean,
   isoDate,
   scanHistoryPostings,
@@ -81,6 +83,7 @@ export const jobPostingTables = `
   );
   CREATE INDEX IF NOT EXISTS job_deleted_postings_fingerprint ON job_deleted_postings(owner_id,fingerprint)
     WHERE fingerprint IS NOT NULL;
+  UPDATE job_postings SET score=3.5 WHERE score_kind='short' AND excerpt='' AND score>3.5;
 `;
 
 export const postingActions = new Set([
@@ -98,6 +101,9 @@ const shown = 50;
 const firstReadDays = 14;
 const morePages = 3;
 const deletedTwinDays = 90;
+const titleOnlyMost = 3.5;
+const mostTexts = 60;
+const textTimeout = 45_000;
 const score = z.number().min(0).max(5);
 const statusFilter = z.enum([...jobPostingStatuses, 'all']);
 const appliedTime = z.iso.datetime({ offset: true }).refine(
@@ -402,6 +408,7 @@ export function createJobPostings(options: {
   ownerId: string;
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
+  texts?: JobTexts;
   alerts: JobAlerts;
   pages: CareersPages;
   scanSummary: (
@@ -478,8 +485,42 @@ export function createJobPostings(options: {
     return found;
   }
 
+  async function described(rows: JobCandidate[], signal?: AbortSignal) {
+    const reader = options.texts;
+    const keyed = rows.flatMap((row) => {
+      const key = !row.excerpt && reader?.reads(row.url) ? jobUrlKey(row.url) : null;
+      return key ? [{ url: row.url, key }] : [];
+    });
+    if (!reader || !keyed.length) return rows;
+    const done = new Set(
+      (
+        await pool.query<{ url_key: string }>(
+          `SELECT l.url_key FROM job_posting_links l
+             JOIN job_postings p ON p.owner_id=l.owner_id AND p.id=l.posting_id
+             WHERE l.owner_id=$1 AND l.url_key=ANY($2::text[])
+               AND (p.excerpt<>'' OR p.score_kind='full' OR p.status<>'new')
+           UNION SELECT url_key FROM job_deleted_postings WHERE owner_id=$1 AND url_key=ANY($2::text[])`,
+          [ownerId, keyed.map((row) => row.key)],
+        )
+      ).rows.map((row) => row.url_key),
+    );
+    const urls = keyed.filter((row) => !done.has(row.key)).map((row) => row.url);
+    if (!urls.length) return rows;
+    const { texts, problems } = await reader.read(
+      urls.slice(0, mostTexts),
+      AbortSignal.any([AbortSignal.timeout(textTimeout), ...(signal ? [signal] : [])]),
+    );
+    signal?.throwIfAborted();
+    if (problems[0]) logFailure('job_text_failed', new Error(problems[0]));
+    return rows.map((row) => {
+      const text = texts.get(row.url);
+      return text ? { ...row, excerpt: askedFor(text) } : row;
+    });
+  }
+
   async function importRows(client: Query, kind: JobSourceKind, rows: JobCandidate[]) {
     const counts = { read: rows.length, new: 0, known: 0, merged: 0, skipped: 0 };
+    let again = 0;
     const problems: string[] = [];
     const created: Created[] = [];
     let deleted = 0;
@@ -504,10 +545,20 @@ export function createJobPostings(options: {
         [ownerId, row.url.key],
       );
       if (known.rowCount) {
+        const posting = [ownerId, known.rows[0]!.posting_id];
         await client.query(
           'UPDATE job_postings SET last_seen_at=now() WHERE owner_id=$1 AND id=$2',
-          [ownerId, known.rows[0]!.posting_id],
+          posting,
         );
+        if (row.excerpt)
+          again +=
+            (
+              await client.query(
+                `UPDATE job_postings SET excerpt=$3,score=NULL,score_kind=NULL,revision=revision+1
+                 WHERE owner_id=$1 AND id=$2 AND excerpt='' AND status='new' AND score_kind='short'`,
+                [...posting, row.excerpt],
+              )
+            ).rowCount ?? 0;
         counts.known++;
         continue;
       }
@@ -522,9 +573,10 @@ export function createJobPostings(options: {
         (
           await client.query<{ id: string }>(
             `SELECT p.id FROM job_postings p WHERE p.owner_id=$1 AND p.fingerprint=$2
-               AND NOT EXISTS (SELECT 1 FROM job_posting_links l WHERE l.owner_id=$1 AND l.posting_id=p.id
-                 AND l.source=$3 AND l.source_detail=$4)
-             ORDER BY p.first_seen_at,p.id LIMIT 1`,
+               AND ((p.status='applied' AND p.applied_at>now()-make_interval(days=>${deletedTwinDays}))
+                 OR NOT EXISTS (SELECT 1 FROM job_posting_links l WHERE l.owner_id=$1 AND l.posting_id=p.id
+                   AND l.source=$3 AND l.source_detail=$4))
+             ORDER BY p.status='applied' DESC,p.first_seen_at,p.id LIMIT 1`,
             [ownerId, fingerprint, kind, row.detail],
           )
         ).rows[0];
@@ -572,7 +624,7 @@ export function createJobPostings(options: {
         [ownerId, row.url.key, id, kind, row.detail, row.url.url],
       );
     }
-    return { counts, problems, created, deleted };
+    return { counts, problems, created, deleted, again };
   }
 
   async function wasDeleted(client: Query, key: string, fingerprint: string | null) {
@@ -637,6 +689,11 @@ export function createJobPostings(options: {
     return {
       ...result.counts,
       ...(result.deleted ? { deletedByOwner: result.deleted } : {}),
+      ...(result.again
+        ? {
+            checkAgain: `Nod can now read what ${result.again} earlier postings ask for, so they need a new short check: jobs list {scored:'none'}.`,
+          }
+        : {}),
       ...extra,
       ...(result.problems.length ? { problems: result.problems } : {}),
       postings: result.created.slice(0, shown),
@@ -736,6 +793,11 @@ export function createJobPostings(options: {
         403,
       );
     const found = await options.alerts.read(source.lastRunAt, signal);
+    const read = await described(
+      found.emails.flatMap((email) => email.rows),
+      signal,
+    );
+    const texts = new Map(read.map((row) => [row.url, row.excerpt]));
     return options.turnWrite(
       turn,
       async (client) => {
@@ -744,7 +806,9 @@ export function createJobPostings(options: {
         const { counts, deleted } = await importRows(
           client,
           'email',
-          emails.flatMap((email) => email.rows),
+          emails.flatMap((email) =>
+            email.rows.map((row) => ({ ...row, excerpt: row.excerpt || texts.get(row.url) })),
+          ),
         );
         await sourceRead(client, 'email', found.readUpTo);
         const next = [
@@ -802,12 +866,13 @@ export function createJobPostings(options: {
       );
     }
     const { rows, extra } = candidates(request.source, Buffer.from(bytes).toString('utf8'));
+    const read = await described(rows, signal);
     return options.turnWrite(
       turn,
       async (client) => {
         await writer(client, turn, 'import job postings');
         if (request.sweep) await sourceRead(client, 'scan:full');
-        return report(await importRows(client, request.source, rows), extra);
+        return report(await importRows(client, request.source, read), extra);
       },
       signal,
     );
@@ -850,8 +915,12 @@ export function createJobPostings(options: {
         const missing: string[] = [];
         for (const change of changes) {
           const current = (
-            await client.query<{ status: JobPosting['status']; company_id: string | null }>(
-              'SELECT status,company_id FROM job_postings WHERE owner_id=$1 AND id=$2 FOR UPDATE',
+            await client.query<{
+              status: JobPosting['status'];
+              company_id: string | null;
+              excerpt: string;
+            }>(
+              'SELECT status,company_id,excerpt FROM job_postings WHERE owner_id=$1 AND id=$2 FOR UPDATE',
               [ownerId, change.id],
             )
           ).rows[0];
@@ -887,6 +956,13 @@ export function createJobPostings(options: {
             status = undefined;
           }
           const applying = status === 'applied';
+          const titleOnly = change.check !== 'full' && !current.excerpt;
+          const score =
+            change.score === undefined
+              ? null
+              : titleOnly
+                ? Math.min(change.score, titleOnlyMost)
+                : change.score;
           await client.query(
             `UPDATE job_postings SET score=COALESCE($3,score),score_kind=CASE WHEN $3::real IS NULL THEN score_kind ELSE $4 END,
                summary=COALESCE($5,summary),status=COALESCE($6,status),
@@ -907,7 +983,7 @@ export function createJobPostings(options: {
             [
               ownerId,
               change.id,
-              change.score ?? null,
+              score,
               change.check ?? 'short',
               change.summary ?? null,
               status ?? null,

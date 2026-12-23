@@ -458,3 +458,26 @@ export function scanHistoryPostings(text: string, since: Date) {
   }
   return { rows, old, other };
 }
+
+const asks = [
+  /\b\d+\s*(?:\+|(?:-|–|to)\s*\d+)?\s*\+?\s*(?:years?|yrs?)\b/i,
+  /\b(?:graduat(?:e|es|ing|ion)|students?|interns?|internship|entry[ -]level|bachelor\S*|degree|military)\b/i,
+  /\b(?:remote(?:ly)?|on-?site|relocat\w*|visa|work permit|authori[sz]ed to|citizen\w*|clearance|time ?zones?|fluen\w*|native)\b|\bhybrid\b(?! (?:cloud|infra|env|deploy|arch|on-prem))/i,
+  /\b(?:experience|must have|required|proficien\w*)\b/i,
+];
+
+export function askedFor(text: string, max = 600) {
+  const lines = text
+    .split(/\n+|(?<=[.!?;])\s+/)
+    .map((line) => clean(line, 220).replace(/^[-–•*·\s]+/, ''))
+    .filter((line) => line.length > 3);
+  const kept = new Set<string>();
+  let length = 0;
+  for (const wanted of asks)
+    for (const line of lines)
+      if (!kept.has(line) && wanted.test(line) && length + line.length + 3 <= max) {
+        kept.add(line);
+        length += line.length + 3;
+      }
+  return clean([...(kept.size ? kept : lines)].join(' · '), max);
+}
