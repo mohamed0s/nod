@@ -1,8 +1,9 @@
 import type { Editor } from '@tiptap/core';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { nodSeat } from '../../shared/bot-rooms';
 import { ChatBots, type Bot } from '../lib/bots';
-import { BotAvatar } from './bot-avatar';
+import { BotAvatar, NodAvatar } from './bot-avatar';
 import './bot-mentions.css';
 
 export function MentionPicker({ editor }: { editor: Editor }) {
@@ -109,7 +110,11 @@ export function MentionPicker({ editor }: { editor: Editor }) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => pick(bot)}
           >
-            <BotAvatar avatar={bot.avatar} name={bot.name} size="sm" paused />
+            {bot.id === nodSeat ? (
+              <NodAvatar size="sm" paused />
+            ) : (
+              <BotAvatar avatar={bot.avatar} name={bot.name} size="sm" paused />
+            )}
             <span>
               <strong>{bot.name}</strong>
               {bot.job && <small>{bot.job}</small>}
