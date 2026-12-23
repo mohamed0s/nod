@@ -41,7 +41,6 @@ const NewTaskChat = lazy(() =>
   import('./pages/task-chat').then((m) => ({ default: m.NewTaskChat })),
 );
 const Jobs = lazy(() => import('./pages/jobs').then((m) => ({ default: m.Jobs })));
-const Pages = lazy(() => import('./pages/pages').then((m) => ({ default: m.Pages })));
 const Apps = lazy(() => import('./pages/apps').then((m) => ({ default: m.Apps })));
 const Channels = lazy(() => import('./pages/channels').then((m) => ({ default: m.Channels })));
 const Artifacts = lazy(() => import('./pages/artifacts').then((m) => ({ default: m.Artifacts })));
@@ -181,6 +180,9 @@ export default function WorkspaceView({
     return () => window.removeEventListener('nod:open-chat', open);
   }, []);
   const main = useMainMessages(state);
+  useEffect(() => {
+    if (path === '/pages') replaceNavigation('/artifacts');
+  }, [path]);
   const mainState = useMemo(
     () =>
       state && {
@@ -365,7 +367,6 @@ export default function WorkspaceView({
                 <Suspense fallback={<ChatSkeleton />}>
                   {(path === '/' || chatVisited) && (
                     <div className="chat-route chat-surface" hidden={path !== '/'}>
-                      {state && <ChatTop toolsRef={setMainTools} />}
                       {state ? (
                         <div className="chat-split">
                           <Suspense fallback={<nav className="chat-list" aria-label="Chats" />}>
@@ -379,59 +380,62 @@ export default function WorkspaceView({
                               refresh={refresh}
                             />
                           </Suspense>
-                          {!showMain && (
-                            <div className="chat-main">
-                              <Suspense fallback={<ChatSkeleton />}>
-                                {openTask ? (
-                                  <TaskChat
-                                    key={openTask.id}
-                                    task={openTask}
-                                    focusMessageId={taskChat.focus}
-                                    browserLink={session.capabilities.developer}
-                                    onRead={unread.markTaskRead}
-                                    {...chatProps}
-                                    state={state}
-                                  />
-                                ) : (
-                                  <NewTaskChat
-                                    onStarted={(id) => setTaskChat({ id })}
-                                    {...chatProps}
-                                    state={state}
-                                  />
+                          <div className="chat-pane">
+                            <ChatTop toolsRef={setMainTools} />
+                            {!showMain && (
+                              <div className="chat-main">
+                                <Suspense fallback={<ChatSkeleton />}>
+                                  {openTask ? (
+                                    <TaskChat
+                                      key={openTask.id}
+                                      task={openTask}
+                                      focusMessageId={taskChat.focus}
+                                      browserLink={session.capabilities.developer}
+                                      onRead={unread.markTaskRead}
+                                      {...chatProps}
+                                      state={state}
+                                    />
+                                  ) : (
+                                    <NewTaskChat
+                                      onStarted={(id) => setTaskChat({ id })}
+                                      {...chatProps}
+                                      state={state}
+                                    />
+                                  )}
+                                </Suspense>
+                              </div>
+                            )}
+                            <div className="chat-main" hidden={!showMain}>
+                              <Chat
+                                turnTraces={session.capabilities.turnTraces === true}
+                                onReset={
+                                  session.capabilities.turnTraces === true
+                                    ? (threadId) => resetConversation(threadId, true)
+                                    : undefined
+                                }
+                                ownerId={ownerId}
+                                state={mainState!}
+                                streams={mainStreams}
+                                connected={connected}
+                                refresh={refresh}
+                                initialFocusMessageId={firstMessage}
+                                onReturnToMemory={onReturnToMemory}
+                                toolbarActions={path === '/' && showMain ? mainTools : null}
+                                visible={path === '/' && showMain}
+                                covered={covered}
+                                readCursor={unread.cursor}
+                                readUnavailable={unread.unavailable}
+                                onReadLatest={unread.markRead}
+                                onFeedback={onFeedback}
+                                onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
+                                requestedMessage={chatRequests.find((request) => !request.botId)}
+                                onRequestHandled={handleRequest}
+                                requestedAttachment={attachmentRequests.find(
+                                  (request) => !request.botId,
                                 )}
-                              </Suspense>
+                                onAttachmentHandled={handleAttachmentRequest}
+                              />
                             </div>
-                          )}
-                          <div className="chat-main" hidden={!showMain}>
-                            <Chat
-                              turnTraces={session.capabilities.turnTraces === true}
-                              onReset={
-                                session.capabilities.turnTraces === true
-                                  ? (threadId) => resetConversation(threadId, true)
-                                  : undefined
-                              }
-                              ownerId={ownerId}
-                              state={mainState!}
-                              streams={mainStreams}
-                              connected={connected}
-                              refresh={refresh}
-                              initialFocusMessageId={firstMessage}
-                              onReturnToMemory={onReturnToMemory}
-                              toolbarActions={path === '/' && showMain ? mainTools : null}
-                              visible={path === '/' && showMain}
-                              covered={covered}
-                              readCursor={unread.cursor}
-                              readUnavailable={unread.unavailable}
-                              onReadLatest={unread.markRead}
-                              onFeedback={onFeedback}
-                              onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
-                              requestedMessage={chatRequests.find((request) => !request.botId)}
-                              onRequestHandled={handleRequest}
-                              requestedAttachment={attachmentRequests.find(
-                                (request) => !request.botId,
-                              )}
-                              onAttachmentHandled={handleAttachmentRequest}
-                            />
                           </div>
                         </div>
                       ) : error ? (
@@ -493,7 +497,6 @@ export default function WorkspaceView({
                     />
                   )}
                   {path === '/jobs' && <Jobs onAsk={askInChat} />}
-                  {path === '/pages' && <Pages />}
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}
                 </Suspense>

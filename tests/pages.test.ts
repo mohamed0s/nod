@@ -175,14 +175,15 @@ test(
       place: { threadId: string; turnId: string; signal?: AbortSignal },
       input: Record<string, unknown>,
     ) => records(await side.pages.execute(place, { action: 'publish', ...input }));
-    const request = (side: Side, method: string, path: string, payload?: unknown) =>
-      side.app.inject({ method: method as 'GET', url: path, payload: payload as object });
-    const expires = async (id: string) =>
-      (await db.pool.query('SELECT expires_at FROM artifacts WHERE id=$1', [id])).rows[0]
-        ?.expires_at as Date | null | undefined;
-    const artifactOf = async (pageId: string) =>
-      (await db.pool.query('SELECT artifact_id FROM pages WHERE id=$1', [pageId])).rows[0]
-        .artifact_id as string;
+    const latest = async (pageId: string) =>
+      (
+        await db.pool.query(
+          `SELECT id,artifact_version,artifact_title,expires_at FROM artifacts
+           WHERE artifact_group_id=$1 ORDER BY artifact_version DESC LIMIT 1`,
+          [pageId],
+        )
+      ).rows[0] as { id: string; artifact_version: number; artifact_title: string };
+    const count = async (side: Side) => (await side.artifacts.listArtifacts()).artifacts.length;
     try {
       await db.initializeDatabase();
       await createTasks({ pool: db.pool, ownerId: 'synthetic-owner-c' }).initialize();
@@ -198,9 +199,8 @@ test(
           workspaceFile: 'tracker.html',
         });
         assert.equal(made.created, true);
-        assert.deepEqual(made.publishedBy, { kind: 'chat', current: true });
+        assert.equal(made.revision, 1);
         trackerId = made.pageId;
-
         const task = await turn(a, 'task', { parent: started.turnId });
         write(task, 'tracker.html', html('from a task'));
         const fromTask = await publish(a, task, {
@@ -210,30 +210,6 @@ test(
         });
         assert.equal(fromTask.revision, 2);
         assert.equal(fromTask.title, 'Reading tracker');
-
-        const scheduleId = randomUUID();
-        await db.pool.query('INSERT INTO schedules(id,owner_id,title) VALUES($1,$2,$3)', [
-          scheduleId,
-          a.ownerId,
-          'Morning refresh',
-        ]);
-        const scheduled = await turn(a, 'schedule', {
-          sourceId: `schedule:${scheduleId}:${randomUUID()}`,
-        });
-        write(scheduled, 'tracker.html', html('from a schedule'));
-        const refreshed = await publish(a, scheduled, {
-          pageId: trackerId,
-          title: 'Renamed by a schedule',
-          workspaceFile: 'tracker.html',
-        });
-        assert.equal(refreshed.pageId, trackerId);
-        assert.equal(refreshed.title, 'Reading tracker');
-        assert.deepEqual(refreshed.publishedBy, {
-          kind: 'schedule',
-          id: scheduleId,
-          title: 'Morning refresh',
-        });
-
         for (const other of [
           await turn(a, 'event'),
           await turn(a, 'schedule'),
@@ -241,59 +217,39 @@ test(
           await turn(a, 'task', { parent: (await turn(a, 'event')).turnId }),
         ]) {
           write(other, 'tracker.html', html('not allowed'));
-          await assert.rejects(
-            publish(a, other, { pageId: trackerId, workspaceFile: 'tracker.html' }),
-            /Only work started by an owner message, or a schedule/,
-          );
-          await assert.rejects(
-            publish(a, other, { title: 'Another page', workspaceFile: 'tracker.html' }),
-            /Only work started by an owner message, or a schedule/,
-          );
+          for (const target of [{ pageId: trackerId }, { title: 'Another page' }])
+            await assert.rejects(
+              publish(a, other, { ...target, workspaceFile: 'tracker.html' }),
+              /Only work started by an owner message, or a schedule/,
+            );
         }
-        assert.equal((await request(a, 'GET', '/api/pages')).json().length, 1);
-        assert.equal((await request(a, 'GET', `/api/pages/${trackerId}`)).json().revision, 3);
+        assert.equal(await count(a), 1);
+        assert.equal((await latest(trackerId)).artifact_version, 2);
       });
 
-      await t.test(
-        'an update keeps the same page and keeps only the last ten versions',
-        async () => {
-          const started = await turn(a, 'user');
-          const version = async (revision: number) =>
-            (
-              await db.pool.query(
-                'SELECT artifact_id FROM page_versions WHERE page_id=$1 AND revision=$2',
-                [trackerId, revision],
-              )
-            ).rows[0].artifact_id as string;
-          const [first, second, third] = [await version(1), await version(2), await version(3)];
-          for (let count = 4; count <= 12; count++) {
-            write(started, 'tracker.html', html(`version ${count}`));
-            const page = await publish(a, started, {
-              title: count % 2 ? 'READING tracker' : undefined,
-              pageId: count % 2 ? undefined : trackerId,
-              workspaceFile: 'tracker.html',
-            });
-            assert.equal(page.pageId, trackerId);
-            assert.equal(page.revision, count);
-          }
-          const unchanged = await publish(a, started, {
-            pageId: trackerId,
-            workspaceFile: 'tracker.html',
-          });
-          assert.equal(unchanged.unchanged, true);
-          assert.equal(unchanged.revision, 12);
-          const versions = (await request(a, 'GET', `/api/pages/${trackerId}/versions`)).json();
-          assert.deepEqual(
-            versions.map((version: { revision: number }) => version.revision),
-            [12, 11, 10, 9, 8, 7, 6, 5, 4, 3],
-          );
-          assert.ok(await expires(first));
-          assert.ok(await expires(second));
-          assert.equal(await expires(third), null);
-          assert.equal(await expires(await artifactOf(trackerId)), null);
-          assert.equal((await request(a, 'GET', '/api/pages')).json().length, 1);
-        },
-      );
+      await t.test('a schedule keeps the same page current after a chat reset', async () => {
+        await db.pool.query('UPDATE threads SET archived_at=now() WHERE owner_id=$1', [a.ownerId]);
+        threads.delete(a.ownerId);
+        const scheduled = await turn(a, 'schedule', {
+          sourceId: `schedule:${randomUUID()}:${randomUUID()}`,
+        });
+        write(scheduled, 'fresh/tracker.html', html('after the reset'));
+        const page = await publish(a, scheduled, {
+          title: 'READING tracker',
+          workspaceFile: 'fresh/tracker.html',
+        });
+        assert.equal(page.pageId, trackerId);
+        assert.equal(page.revision, 3);
+        assert.equal(page.created, false);
+        const again = await publish(a, scheduled, {
+          pageId: trackerId,
+          workspaceFile: 'fresh/tracker.html',
+        });
+        assert.equal(again.unchanged, true);
+        assert.equal(again.revision, 3);
+        assert.equal((await latest(trackerId)).artifact_title, 'Reading tracker');
+        assert.equal(await count(a), 1);
+      });
 
       await t.test('publish takes one .html file of at most 2 MB in UTF-8', async () => {
         const started = await turn(a, 'user');
@@ -301,21 +257,18 @@ test(
         write(started, 'large.html', Buffer.alloc(2 * 1024 * 1024 + 1, 'a'));
         write(started, 'latin.html', Buffer.from([0x3c, 0x70, 0x3e, 0xe9, 0x3c]));
         for (const [workspaceFile, reason] of [
-          ['notes.txt', /not an \.html file/],
+          ['notes.txt', /one \.html file/],
           ['large.html', /larger than 2 MB/],
           ['latin.html', /not UTF-8/],
           ['../elsewhere/page.html', /inside this workspace/],
         ] as const)
           await assert.rejects(publish(a, started, { title: 'Refused', workspaceFile }), reason);
-        assert.equal((await request(a, 'GET', '/api/pages')).json().length, 1);
+        assert.equal(await count(a), 1);
       });
 
       await t.test('another owner never sees or changes a page', async () => {
         const theirs = await turn(b, 'user');
-        assert.deepEqual((await request(b, 'GET', '/api/pages')).json(), []);
         assert.deepEqual(records(await b.pages.execute(theirs, { action: 'list' })).pages, []);
-        assert.equal((await request(b, 'GET', `/api/pages/${trackerId}`)).statusCode, 404);
-        assert.equal((await request(b, 'DELETE', `/api/pages/${trackerId}`)).statusCode, 404);
         await assert.rejects(
           b.pages.execute(theirs, { action: 'get', pageId: trackerId }),
           /No page has that pageId/,
@@ -325,12 +278,10 @@ test(
           publish(b, theirs, { pageId: trackerId, workspaceFile: 'tracker.html' }),
           /No page has that pageId/,
         );
-        assert.equal(
-          (await request(b, 'POST', '/api/pages', { artifactId: await artifactOf(trackerId) }))
-            .statusCode,
-          404,
-        );
-        assert.equal((await request(a, 'GET', `/api/pages/${trackerId}`)).json().revision, 12);
+        const { id } = await latest(trackerId);
+        const kept = await b.app.inject({ method: 'POST', url: `/api/artifacts/${id}/keep` });
+        assert.equal(kept.statusCode, 404);
+        assert.equal((await latest(trackerId)).artifact_version, 3);
       });
 
       await t.test('a publish from a copy read before a newer version is refused', async () => {
@@ -341,137 +292,40 @@ test(
         assert.equal(read.revision, 1);
         const copy = read.workspaceFile.slice(`/workspace/${chat.threadId}/`.length);
         assert.ok(files.has(`${chat.threadId}/${copy}`));
-        const scheduleId = randomUUID();
-        await db.pool.query('INSERT INTO schedules(id,owner_id,title) VALUES($1,$2,$3)', [
-          scheduleId,
-          a.ownerId,
-          'Plan refresh',
-        ]);
-        const scheduled = await turn(a, 'schedule', {
-          sourceId: `schedule:${scheduleId}:${randomUUID()}`,
-        });
-        write(scheduled, 'plan.html', html('plan from the schedule'));
-        await publish(a, scheduled, { pageId: plan.pageId, workspaceFile: 'plan.html' });
+        write(chat, 'plan.html', html('plan two'));
+        await publish(a, chat, { pageId: plan.pageId, workspaceFile: 'plan.html' });
         write(chat, copy, html('plan with a stale edit'));
         await assert.rejects(
           publish(a, chat, { pageId: plan.pageId, revision: 1, workspaceFile: copy }),
           /changed since you read it: it is now at version 2/,
         );
-        const fresh = records(await a.pages.execute(chat, { action: 'get', pageId: plan.pageId }));
-        write(chat, copy, html('plan with a fresh edit'));
-        assert.equal(
-          (
-            await publish(a, chat, {
-              pageId: plan.pageId,
-              revision: fresh.revision,
-              workspaceFile: copy,
-            })
-          ).revision,
-          3,
-        );
-        assert.equal((await request(a, 'DELETE', `/api/pages/${plan.pageId}`)).statusCode, 200);
+        assert.equal((await latest(plan.pageId)).artifact_version, 2);
       });
 
-      await t.test(
-        'Keep in Pages copies an HTML file once and owner saves refuse stale changes',
-        async () => {
-          const shared = await a.artifacts.storeUpload(
-            Buffer.from(html('kept')),
-            'Weekly report.html',
-            'text/html',
-          );
-          const kept = await request(a, 'POST', '/api/pages', { artifactId: shared.id });
-          assert.equal(kept.statusCode, 200, kept.body);
-          assert.equal(kept.json().title, 'Weekly report');
-          assert.deepEqual(kept.json().source, { kind: 'owner' });
-          assert.notEqual(kept.json().file.id, shared.id);
-          assert.equal(
-            (await request(a, 'POST', '/api/pages', { artifactId: shared.id })).statusCode,
-            409,
-          );
-          const text = await a.artifacts.storeUpload(
-            Buffer.from('plain'),
-            'notes.txt',
-            'text/plain',
-          );
-          assert.equal(
-            (await request(a, 'POST', '/api/pages', { artifactId: text.id })).statusCode,
-            400,
-          );
-          const rename = (current: string) =>
-            request(a, 'PATCH', `/api/pages/${trackerId}`, { title: 'Books', current });
-          const named = (await request(a, 'GET', `/api/pages/${trackerId}`)).json().title;
-          assert.equal((await rename(`${named} before`)).statusCode, 409);
-          assert.equal((await rename(named)).json().title, 'Books');
-          const restore = (revision: number) =>
-            request(a, 'POST', `/api/pages/${trackerId}/versions/5/restore`, { revision });
-          assert.equal((await restore(11)).statusCode, 409);
-          const restored = (await restore(12)).json();
-          assert.equal(restored.revision, 13);
-          assert.deepEqual(restored.source, { kind: 'owner' });
-          const fifth = (
-            await db.pool.query(
-              'SELECT artifact_id FROM page_versions WHERE page_id=$1 AND revision=5',
-              [trackerId],
-            )
-          ).rows[0].artifact_id;
-          assert.equal(restored.file.id, fifth);
-          const started = await turn(a, 'user');
-          for (const count of [14, 15]) {
-            write(started, 'tracker.html', html(`after the restore ${count}`));
-            await publish(a, started, { pageId: trackerId, workspaceFile: 'tracker.html' });
-          }
-          const history = (await request(a, 'GET', `/api/pages/${trackerId}/versions`)).json();
-          assert.equal(history.at(-1).revision, 6);
-          assert.equal(
-            history.find((entry: { revision: number }) => entry.revision === 13).file.id,
-            fifth,
-          );
-          assert.equal(await expires(fifth), null);
-          const archived = await request(a, 'POST', `/api/pages/${trackerId}/archive`);
-          assert.ok(archived.json().archivedAt);
-          write(started, 'tracker.html', html('archived'));
-          await assert.rejects(
-            publish(a, started, { pageId: trackerId, workspaceFile: 'tracker.html' }),
-            /archived/,
-          );
-          await assert.rejects(
-            publish(a, started, { title: 'books', workspaceFile: 'tracker.html' }),
-            /archived/,
-          );
-          assert.equal((await request(a, 'GET', '/api/pages')).json().length, 2);
-          await request(a, 'POST', `/api/pages/${trackerId}/unarchive`);
-        },
-      );
-
-      await t.test('delete expires its files unless a chat message still holds them', async () => {
-        const started = await turn(a, 'user');
-        write(started, 'brief.html', html('one'));
-        const page = await publish(a, started, { title: 'Brief', workspaceFile: 'brief.html' });
-        const older = await artifactOf(page.pageId);
-        write(started, 'brief.html', html('two'));
-        await publish(a, started, { pageId: page.pageId, workspaceFile: 'brief.html' });
-        const newer = await artifactOf(page.pageId);
-        await db.pool.query(
-          `INSERT INTO messages(id,owner_id,role,text,thread_id,attachments) VALUES($1,$2,'assistant','synthetic',$3,$4)`,
-          [randomUUID(), a.ownerId, started.threadId, JSON.stringify([{ id: newer }])],
+      await t.test('Keep in Artifacts gives an unlisted HTML file its own entry once', async () => {
+        const upload = await a.artifacts.storeUpload(
+          Buffer.from(html('sent by the owner')),
+          'Synthetic offer.html',
+          'text/html',
         );
-        assert.equal(await expires(older), null);
-        assert.equal((await request(a, 'DELETE', `/api/pages/${page.pageId}`)).statusCode, 200);
-        assert.ok(await expires(older));
-        assert.ok(await expires(newer));
+        const before = await count(a);
+        const keep = () =>
+          a.app.inject({ method: 'POST', url: `/api/artifacts/${upload.id}/keep` });
+        const kept = (await keep()).json();
+        assert.equal(kept.version.title, 'Synthetic offer');
+        assert.deepEqual((await keep()).json().version, kept.version);
+        assert.equal(await count(a), before + 1);
+        const text = await a.artifacts.storeUpload(Buffer.from('plain'), 'a.txt', 'text/plain');
         assert.equal(
-          (await db.pool.query('SELECT 1 FROM page_versions WHERE page_id=$1', [page.pageId]))
-            .rowCount,
-          0,
+          (await a.app.inject({ method: 'POST', url: `/api/artifacts/${text.id}/keep` }))
+            .statusCode,
+          400,
         );
-        await a.artifacts.sweep();
-        assert.equal(await expires(older), undefined);
-        assert.ok(await expires(newer));
       });
 
       await t.test('a stopped turn publishes nothing', async () => {
         const started = await turn(a, 'user');
+        const before = await count(a);
         write(started, 'late.html', html('late'));
         await db.pool.query("UPDATE turns SET status='cancelled' WHERE id=$1", [started.turnId]);
         await assert.rejects(
@@ -486,18 +340,52 @@ test(
           publish(
             a,
             { ...running, signal: stop.signal },
-            {
-              title: 'Late page',
-              workspaceFile: 'late.html',
-            },
+            { title: 'Late page', workspaceFile: 'late.html' },
           ),
           { name: 'AbortError' },
         );
-        assert.equal(
-          (await db.pool.query("SELECT 1 FROM pages WHERE title='Late page'")).rowCount,
-          0,
-        );
+        assert.equal(await count(a), before);
       });
+
+      await t.test(
+        'old pages move into Artifacts once and keep their id and versions',
+        async () => {
+          const { migratePages } = await import('../src/server/fork-migrations.ts');
+          const store = (text: string) =>
+            a.artifacts.storeArtifact(Buffer.from(html(text)), 'Old.html', 'text/html');
+          const [one, two] = [await store('old one'), await store('old two')];
+          const page = randomUUID();
+          await db.pool.query(
+            'INSERT INTO pages(id,owner_id,title,artifact_id,revision) VALUES($1,$2,$3,$4,3)',
+            [page, a.ownerId, 'Old tracker', one.id],
+          );
+          await db.pool.query(
+            `INSERT INTO page_versions(owner_id,page_id,revision,artifact_id,digest)
+           VALUES($1,$2,1,$3,'a'),($1,$2,2,$4,'b'),($1,$2,3,$3,'a')`,
+            [a.ownerId, page, one.id, two.id],
+          );
+          assert.equal(await migratePages(db.pool, a.ownerId), 2);
+          assert.equal(await migratePages(db.pool, a.ownerId), 0);
+          const versions = await a.artifacts.readArtifactVersions(page);
+          assert.deepEqual(
+            versions.map((item) => [item.version, item.artifact.id]),
+            [
+              [3, one.id],
+              [2, two.id],
+            ],
+          );
+          const place = await turn(a, 'user');
+          write(place, 'old.html', html('new text'));
+          const updated = await publish(a, place, { pageId: page, workspaceFile: 'old.html' });
+          assert.equal(updated.revision, 4);
+          assert.equal(updated.title, 'Old tracker');
+          assert.equal(await migratePages(db.pool, a.ownerId), 0);
+          assert.equal(
+            (await db.pool.query('SELECT 1 FROM page_versions WHERE page_id=$1', [page])).rowCount,
+            3,
+          );
+        },
+      );
     } finally {
       await Promise.allSettled([a.app.close(), b.app.close()]);
       await db.pool.end();

@@ -3081,19 +3081,19 @@ test(
           const fromChat = await search(firstAgain.turnId, { query: 'lanterns', chats: 'all' });
           assert.equal(
             fromChat.find(({ text }) => text === 'Synthetic main chat about lanterns')?.chat,
-            'Main',
+            'Nod',
           );
           assert.equal(
             (await search(firstAgain.turnId, { query: 'bicycles' })).find(
               ({ text }) => text === 'Synthetic first chat about bicycles',
             )?.chat,
-            undefined,
+            'Synthetic first chat about bicycles',
           );
           const around = await search(mainAgain.turnId, { around: first.messageId });
           assert.ok(around.length > 1);
           assert.ok(around.every(({ chat }) => chat === 'Synthetic first chat about bicycles'));
           const recalled = async (chat?: string | null) =>
-            (await personal.recall('bicycles lanterns', undefined, null, chat)).map(
+            (await personal.recall('bicycles lanterns', undefined, null, null, chat)).map(
               ({ text }) => text,
             );
           assert.ok(!(await recalled(null)).some((text) => text.includes('bicycles')));
@@ -3962,7 +3962,7 @@ test(
         const active = await thread.submitUserMessage(pending);
         await waitFor(() => Boolean(ran(active.turnId)));
         resume();
-        await waitFor(() => seen.length === 2);
+        await waitFor(() => written.length === 1);
         release(pending);
         await waitFor(settled(active.turnId));
         await waitFor(settled(taskTurn));
@@ -3976,8 +3976,7 @@ test(
         );
         assert.deepEqual(seen, [prompt, later]);
         assert.equal(written[0]?.languageContext.conversationLanguage?.owner?.text, later);
-        assert.equal(written[0]?.languageContext.userMessages.at(-1)?.text, later);
-        assert.ok(!written[0]?.languageContext.userMessages.some((m) => m.text === pending));
+        assert.deepEqual(written[0]?.languageContext.userMessages, []);
       });
 
       await t.test('a failed task check enqueue keeps its planned time', async (t) => {

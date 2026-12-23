@@ -65,6 +65,6 @@ try {
 
 $old = Get-ChildItem $Destination -Directory | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{4}$' } | Sort-Object Name -Descending | Select-Object -Skip $Keep
 foreach ($dir in $old) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
-$size = (Get-ChildItem $target -File | Measure-Object Length -Sum).Sum / 1MB
+$size = (Get-ChildItem $target -File -Recurse | Measure-Object Length -Sum).Sum / 1MB
 Say ("Done: {0:N1} MB in {1}. Kept the newest {2} backups." -f $size, $target, $Keep)
 Write-Host ("Backup saved: {0} ({1:N1} MB)" -f $target, $size)

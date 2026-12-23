@@ -738,6 +738,7 @@ test(
           "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text) VALUES($1,$2,$3,$1,'Synthetic payment chat','Paid','Paying')",
           [task, ownerId, asked.turnId],
         );
+        await verification.bindQuestion(asked.turnId, asked.messageId);
         try {
           for (const extra of [{}, { verificationRequestId: asked.paymentId }]) {
             const refused = await send('482', extra);
