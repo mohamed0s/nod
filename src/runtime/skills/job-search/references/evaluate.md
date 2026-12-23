@@ -16,9 +16,9 @@ Only the top few postings that pass get a full score: five a day unless the owne
 
 1. Read `cv.md`, `modes/_profile.md` and `config/profile.yml`.
 2. Read `/opt/career-ops/modes/_shared.md` and, in `/opt/career-ops/modes/oferta.md`, the parts that score: Step 0 (archetype), Blocks A to D, Block G (legitimacy) and the verdict. Read them with `rg` or `sed` by heading rather than the whole file.
-3. Check the posting is live with Nod's `browser` or the employer's own page. A closed posting gets no score. When its link is on a site the owner's rules avoid, follow [scan.md](scan.md#a-link-on-a-site-to-avoid).
+3. Check the posting is live with Nod's `browser` or the employer's own page. A closed posting gets no score. When its link is on a site the owner's rules avoid, follow [scan.md](scan.md#a-link-on-a-site-to-avoid). Spend at most two searches or addresses on finding one posting's page. When neither shows it, score from its record and say so in the summary.
 4. Score from 1 to 5 as the rubric says, and keep its evidence rules: a requirement counts as met only when `cv.md` shows it.
-5. Save it with `jobs posting_update {postings: [{id, score, check: "full", summary}]}`, the summary naming the two or three reasons that decide it.
+5. Save it before you start the next posting, so a run that stops keeps its scores, with `jobs posting_update {postings: [{id, score, check: "full", summary}]}`, the summary naming the two or three reasons that decide it.
 6. Report the score, those reasons, the gaps, and the apply path (the company's own careers page or ATS link).
 
 Don't write career-ops reports, tracker rows, cover letters or tailored CVs while scoring. Scoring never makes a CV: a tailored CV is made only when Nod applies on a company's own form.
