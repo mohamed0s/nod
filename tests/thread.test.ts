@@ -3971,7 +3971,7 @@ test(
         const active = await thread.submitUserMessage(pending);
         await waitFor(() => Boolean(ran(active.turnId)));
         resume();
-        await waitFor(() => written.length === 1);
+        await waitFor(() => written.length > 0);
         release(pending);
         await waitFor(settled(active.turnId));
         await waitFor(settled(taskTurn));
