@@ -39,6 +39,7 @@ import {
   type Query,
   type TurnRef,
 } from './jobs-shared.ts';
+import { turnFile } from './turn-work.ts';
 
 export const jobPostingTables = `
   CREATE TABLE IF NOT EXISTS job_postings (
@@ -674,6 +675,22 @@ export function createJobPostings(options: {
     };
   }
 
+  async function workspaceFile(
+    turn: TurnRef,
+    path: string,
+    read: NonNullable<typeof options.read>,
+  ) {
+    const own = turnFile(turn, path);
+    const common = turnFile({ threadId: turn.threadId }, path);
+    if (!own) throw new Error('It is outside this workspace.');
+    try {
+      return await read(turn.threadId, own, importBytes);
+    } catch (error) {
+      if (!common?.startsWith('shared/') || common === own) throw error;
+      return read(turn.threadId, common, importBytes);
+    }
+  }
+
   async function importFile(
     turn: TurnRef,
     request: { workspaceFile: string; source: 'career-ops' | 'email' | 'web'; sweep?: true },
@@ -695,7 +712,7 @@ export function createJobPostings(options: {
     }
     let bytes: Uint8Array;
     try {
-      bytes = await options.read(turn.threadId, request.workspaceFile, importBytes);
+      bytes = await workspaceFile(turn, request.workspaceFile, options.read);
     } catch (error) {
       throw failure(
         `Nod couldn't read ${request.workspaceFile}: ${message(error)} The file is missing, outside this workspace or larger than ${importBytes / 1024 / 1024} MB, the most one import reads.${request.source === 'career-ops' ? ' For career-ops, import data/scan-new.tsv, which career-ops scan writes with only the recent rows it added.' : ''}`,

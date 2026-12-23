@@ -172,7 +172,7 @@ test(
     const html = (text: string) => `<!doctype html><title>Synthetic</title><p>${text}</p>`;
     const publish = async (
       side: Side,
-      place: { threadId: string; turnId: string; signal?: AbortSignal },
+      place: { threadId: string; turnId: string; workspaceDir?: string; signal?: AbortSignal },
       input: Record<string, unknown>,
     ) => records(await side.pages.execute(place, { action: 'publish', ...input }));
     const latest = async (pageId: string) =>
@@ -283,6 +283,21 @@ test(
         }
         assert.equal(await count(a), before + 3);
         for (const page of [hotels, flights, trains]) await a.artifacts.deleteArtifact(page.pageId);
+      });
+
+      await t.test('a task publishes the file in its own folder', async () => {
+        const chat = await turn(a, 'user');
+        const folder = `tasks/${randomUUID()}`;
+        write(chat, 'notes.html', html('from the main folder'));
+        write(chat, `${folder}/notes.html`, html('from the task'));
+        const made = await publish(
+          a,
+          { ...chat, workspaceDir: `/workspace/${chat.threadId}/${folder}` },
+          { title: 'Task notes', workspaceFile: 'notes.html' },
+        );
+        const { id } = await latest(made.pageId);
+        assert.match((await a.artifacts.readArtifact(id)).toString(), /from the task/);
+        await a.artifacts.deleteArtifact(made.pageId);
       });
 
       await t.test('publish takes one .html file of at most 2 MB in UTF-8', async () => {
