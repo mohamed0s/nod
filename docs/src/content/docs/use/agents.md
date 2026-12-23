@@ -20,10 +20,11 @@ A few things look different:
 - **Instructions** longer than 2,000 characters keep working, but you need to shorten them before you can save a change to them.
 - **An agent without its own model** gets the model Nod used when it moved.
 - **A GIF picture** is replaced by the agent's emoji.
-
+- **App and skill limits** move with the agent. You find them in the bot's settings, under [**Apps** and **Skills**](/use/bots/#limit-what-a-bot-can-use).
+- **Memory of its own** doesn't move. The bot starts with shared memory, and you can [make it private](/use/bots/#keep-a-bots-memory-private).
 - **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary chat. To reach the bot from your phone, write `@` and its name to Nod.
 
-The fork's group rooms, memory of its own per agent, and app and skill limits per agent aren't part of bots. A group room becomes an ordinary chat.
+A group room becomes an ordinary chat.
 
 ## Related resources
 

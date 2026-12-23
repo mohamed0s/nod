@@ -342,6 +342,22 @@ test(
         assert.equal(mailReads, 0);
         await heard(other, 'jobs', { action: 'match_mail' });
         assert.equal(mailReads, 1);
+
+        const status = async (id: string) =>
+          (await heard(id, 'jobs', { action: 'mail_status' })).result;
+        assert.match(await status(other), /work@example\.test/);
+        for (const hidden of [
+          await status(scout),
+          (await heard(scout, 'jobs', { action: 'mail_setup', account: home })).result,
+        ]) {
+          assert.match(hidden, /limited Scout to Google Calendar/);
+          assert.doesNotMatch(hidden, /example\.test/);
+        }
+        await pool.query('UPDATE job_profile SET mail_account=NULL WHERE owner_id=$1', [ownerId]);
+        await limit(scout, { apps: [home] });
+        const partly = await status(scout);
+        assert.match(partly, /home@example\.test/);
+        assert.doesNotMatch(partly, /work@example\.test/);
       });
 
       await t.test('a skill outside the limit can be neither read nor used', async () => {

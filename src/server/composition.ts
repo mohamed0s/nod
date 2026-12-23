@@ -1554,15 +1554,17 @@ async function initializeApplication(
     telegram: createTelegramChannels(),
     curator,
     mailboxes: async () =>
-      (await integrations.list(ownerId, { refresh: false })).flatMap((entry) =>
-        entry.slug === 'gmail' && entry.connectionId && entry.status === 'connected'
-          ? [
-              {
-                id: entry.connectionId,
-                address: entry.accountEmail ?? entry.accountName ?? 'Gmail',
-              },
-            ]
-          : [],
+      botLimits.mailboxes(
+        (await integrations.list(ownerId, { refresh: false })).flatMap((entry) =>
+          entry.slug === 'gmail' && entry.connectionId && entry.status === 'connected'
+            ? [
+                {
+                  id: entry.connectionId,
+                  address: entry.accountEmail ?? entry.accountName ?? 'Gmail',
+                },
+              ]
+            : [],
+        ),
       ),
     mail: {
       list: async (...args) => {
@@ -1637,8 +1639,8 @@ async function initializeApplication(
     library: skillLibrary,
     learned: learnedSkills.index,
   });
-  const runJobs: typeof jobs.execute = (turn, ...input) =>
-    botLimits.during(turn.turnId, () => jobs.execute(turn, ...input));
+  const runJobs: typeof jobs.execute = (turn, request, ...rest) =>
+    botLimits.runJobs(turn.turnId, request, () => jobs.execute(turn, request, ...rest));
   const bots = createBots({
     pool,
     ownerId,

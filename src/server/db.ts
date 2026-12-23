@@ -323,6 +323,6 @@ export async function initializeDatabase() {
       );
   }, pool);
   await migratePages(pool, ownerId);
-  await migrateAgents(pool, ownerId);
   await extendBots(pool, ownerId);
+  await migrateAgents(pool, ownerId);
 }

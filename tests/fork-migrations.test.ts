@@ -120,13 +120,23 @@ test(
         ]);
       }
 
+      const count = async () => (await one('SELECT count(*)::int AS n FROM bots', [])).n;
+      const limits = async (id: string) =>
+        one('SELECT app_limit,skill_limit FROM bots WHERE id=$1', [id]);
+      await db.pool.query('ALTER TABLE bots DROP COLUMN app_limit, DROP COLUMN skill_limit');
+      await db.pool.query("UPDATE agents SET apps='{gmail}' WHERE id=$1", [scout]);
+      await db.pool.query("UPDATE agents SET skills='{weekly-report}' WHERE id=$1", [plain]);
       await db.pool.query('INSERT INTO model_settings(owner_id) VALUES($1)', [ownerId]);
-      assert.equal(await migrateAgents(db.pool, ownerId), 1);
+      await db.initializeDatabase();
+      assert.equal(await count(), 1);
       await db.pool.query('UPDATE model_settings SET selection=$2 WHERE owner_id=$1', [
         ownerId,
         JSON.stringify(usual),
       ]);
-      assert.equal(await migrateAgents(db.pool, ownerId), 1);
+      await db.initializeDatabase();
+      assert.equal(await count(), 2);
+      assert.deepEqual(await limits(scout), { app_limit: ['gmail'], skill_limit: null });
+      assert.deepEqual(await limits(plain), { app_limit: null, skill_limit: ['weekly-report'] });
       const bot = await one('SELECT * FROM bots WHERE id=$1', [scout]);
       assert.equal(bot.name, 'Synthetic listings scout');
       assert.equal(bot.avatar, '🔎');
@@ -154,13 +164,10 @@ test(
       assert.deepEqual(await schedule(follows), { id: follows, ...named, model: chosen });
       assert.deepEqual(await schedule(keeps), { id: keeps, ...named, model: null });
 
-      const limits = async (id: string) =>
-        one('SELECT app_limit,skill_limit FROM bots WHERE id=$1', [id]);
       await db.pool.query('ALTER TABLE bots DROP COLUMN app_limit, DROP COLUMN skill_limit');
-      await db.pool.query("UPDATE agents SET apps='{gmail}' WHERE id=$1", [scout]);
       await extendBots(db.pool, ownerId);
       assert.deepEqual(await limits(scout), { app_limit: ['gmail'], skill_limit: null });
-      assert.deepEqual(await limits(plain), { app_limit: null, skill_limit: null });
+      assert.deepEqual(await limits(plain), { app_limit: null, skill_limit: ['weekly-report'] });
       await db.pool.query('UPDATE bots SET app_limit=NULL WHERE id=$1', [scout]);
       await extendBots(db.pool, ownerId);
       assert.deepEqual(await limits(scout), { app_limit: null, skill_limit: null });
@@ -169,7 +176,7 @@ test(
       await db.pool.query('UPDATE schedules SET guide_bot_id=NULL WHERE id=$1', [keeps]);
       assert.equal(await migrateAgents(db.pool, ownerId), 0);
       assert.equal((await schedule(keeps)).guide_bot_id, null);
-      assert.equal((await one('SELECT count(*)::int AS n FROM bots', [])).n, 2);
+      assert.equal(await count(), 2);
       assert.equal((await one('SELECT count(*)::int AS n FROM agents', [])).n, 2);
       assert.equal((await one('SELECT count(*)::int AS n FROM agent_schedules', [])).n, 2);
       assert.equal(

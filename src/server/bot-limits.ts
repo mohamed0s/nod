@@ -50,6 +50,9 @@ export const botLimitColumns =
   'b.app_limit AS apps,b.skill_limit AS skills,b.memory_mode AS memory';
 type Saved = { name: string; apps: string[] | null; skills: string[] | null; memory: BotMemory };
 
+const readMail = 'GMAIL_FETCH_EMAILS';
+const mailActions = new Set<unknown>(['match_mail', 'mail_status', 'mail_setup', 'offer_made']);
+
 const memoryNames: Record<BotMemory, string> = {
   shared: 'shared with Nod and every bot',
   private: 'only this bot reads its notes, and it still reads the shared ones',
@@ -100,7 +103,7 @@ export function createBotLimits(options: {
   learned: () => Promise<Skill[]>;
 }) {
   const { pool, ownerId, library } = options;
-  const acting = new AsyncLocalStorage<string>();
+  const acting = new AsyncLocalStorage<{ turnId: string; listing: boolean }>();
   const alwaysOn = new Set([...(library.core ?? []), ...basicGuides]);
 
   async function scope(turnId: string) {
@@ -436,8 +439,34 @@ export function createBotLimits(options: {
   }
 
   async function readsMail(connectionId: string) {
-    const turnId = acting.getStore();
-    if (turnId) await assertApp(turnId, 'GMAIL_FETCH_EMAILS', { connectionId });
+    const turnId = acting.getStore()?.turnId;
+    if (turnId) await assertApp(turnId, readMail, { connectionId });
+  }
+
+  async function runJobs<T>(turnId: string, request: unknown, run: () => Promise<T>): Promise<T> {
+    const listing = mailActions.has((request as { action?: unknown } | undefined)?.action);
+    const allowed = listing ? (await scope(turnId))?.apps : undefined;
+    if (allowed) {
+      const { rows } = await pool.query<{ id: string | null }>(
+        'SELECT mail_account AS id FROM job_profile WHERE owner_id=$1',
+        [ownerId],
+      );
+      const chosen = rows[0]?.id;
+      if (
+        chosen ||
+        !(await options.apps()).some((app) => app.slug === 'gmail' && permits(allowed, app))
+      )
+        await assertApp(turnId, readMail, chosen ? { connectionId: chosen } : {});
+    }
+    return acting.run({ turnId, listing }, run);
+  }
+
+  async function mailboxes<T extends { id: string }>(all: T[]): Promise<T[]> {
+    const at = acting.getStore();
+    const allowed = at?.listing ? (await scope(at.turnId))?.apps : undefined;
+    return allowed
+      ? all.filter(({ id }) => permits(allowed, { slug: 'gmail', connectionId: id }))
+      : all;
   }
 
   function registerRoutes(app: FastifyInstance) {
@@ -454,8 +483,9 @@ export function createBotLimits(options: {
     overlays,
     confirmed,
     narrow,
-    during: <T>(turnId: string, work: () => Promise<T>) => acting.run(turnId, work),
+    runJobs,
     readsMail,
+    mailboxes,
     registerRoutes,
   };
 }

@@ -67,6 +67,16 @@ function avatarOf(agent: AgentRow) {
   return isMessageReaction(agent.emoji) ? agent.emoji : '';
 }
 
+async function carryLimits(client: Client, ownerId: string, id?: string) {
+  const list = (name: string) =>
+    `NULLIF(ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(a)->'${name}','[]'))),'{}')`;
+  await client.query(
+    `UPDATE bots b SET app_limit=${list('apps')},skill_limit=${list('skills')}
+     FROM agents a WHERE a.id=b.id AND a.owner_id=b.owner_id AND b.owner_id=$1 AND ($2::uuid IS NULL OR b.id=$2)`,
+    [ownerId, id ?? null],
+  );
+}
+
 export async function migrateAgents(pool: Pool, ownerId: string) {
   return transaction(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('fork-agents:'||$1,0))", [
@@ -134,6 +144,7 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
           agent.created_at,
         ],
       );
+      await carryLimits(client, ownerId, agent.id);
       const image = avatarUpload(avatar);
       if (image)
         await client.query('UPDATE artifacts SET expires_at=NULL WHERE id=$1 AND owner_id=$2', [
@@ -191,14 +202,7 @@ export async function extendBots(pool: Pool, ownerId: string) {
       ADD COLUMN IF NOT EXISTS skill_limit text[],
       ADD COLUMN IF NOT EXISTS memory_mode text NOT NULL DEFAULT 'shared'
         CHECK (memory_mode IN ('shared','private','separate'))`);
-    if (known.rowCount || !(await present(client, 'agents'))) return;
-    const list = (name: string) =>
-      `NULLIF(ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(a)->'${name}','[]'))),'{}')`;
-    await client.query(
-      `UPDATE bots b SET app_limit=${list('apps')},skill_limit=${list('skills')}
-       FROM agents a WHERE a.id=b.id AND a.owner_id=b.owner_id AND b.owner_id=$1`,
-      [ownerId],
-    );
+    if (!known.rowCount && (await present(client, 'agents'))) await carryLimits(client, ownerId);
   }, pool);
 }
 
