@@ -141,8 +141,42 @@ export type JobRevision<T> = {
   data: T;
 };
 
+export const jobProfileNeeds = [
+  'name',
+  'intro',
+  'targetRoles',
+  'regions',
+  'programmes',
+  'tracks',
+] as const;
+export type JobProfileNeed = (typeof jobProfileNeeds)[number];
+
+export function missingProfile(profile: JobProfile, templates: Array<Pick<JobTemplate, 'body'>>) {
+  const used = (name: (typeof jobPlaceholders)[number]) =>
+    templates.some((entry) => entry.body.includes(`{${name}}`));
+  const missing: Record<JobProfileNeed, boolean> = {
+    name: !profile.name,
+    intro: used('my_intro') && !profile.intro,
+    targetRoles: !profile.targetRoles.length,
+    regions: !profile.regions.length,
+    programmes: (used('programme') || used('track')) && !profile.programmes.length,
+    tracks:
+      used('track') &&
+      profile.programmes.length > 0 &&
+      !profile.programmes.some((entry) => entry.tracks.length),
+  };
+  return jobProfileNeeds.filter((need) => missing[need]);
+}
+
 export type JobSetup = {
-  items: Array<{ key: 'cv' | 'profile' | 'templates'; done: boolean }>;
+  items: Array<
+    | { key: 'cv' | 'templates'; done: boolean }
+    | {
+        key: 'profile';
+        done: boolean;
+        missing: JobProfileNeed[];
+      }
+  >;
   mainCv: { id: string; label: string; status: JobCv['status'] } | null;
 };
 

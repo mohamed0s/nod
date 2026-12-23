@@ -5,6 +5,7 @@ import {
   unknownPlaceholders,
   type JobCv,
   type JobProfile,
+  type JobProfileNeed,
   type JobProfileView,
   type JobRevision,
   type JobSetup,
@@ -28,11 +29,31 @@ import './jobs.css';
 
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 
-const checklist: Record<JobSetup['items'][number]['key'], string> = {
-  cv: 'Add your CV. Nod converts it and drafts your profile.',
-  profile: 'Profile drafted from your main CV',
-  templates: 'Message templates saved',
+type SetupItem = JobSetup['items'][number];
+const setupViews: Record<SetupItem['key'], { view: JobView; label: string }> = {
+  cv: { view: 'cvs', label: 'CVs' },
+  profile: { view: 'profile', label: 'Profile' },
+  templates: { view: 'templates', label: 'Templates' },
 };
+const needLabels: Record<JobProfileNeed, string> = {
+  name: 'your name',
+  intro: 'your introduction',
+  targetRoles: 'a target role',
+  regions: 'a region',
+  programmes: 'a programme with a track',
+  tracks: 'a track for one of your programmes',
+};
+const listed = new Intl.ListFormat('en', { type: 'conjunction' });
+
+function setupText(item: SetupItem) {
+  if (item.key === 'cv')
+    return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
+  if (item.key === 'templates')
+    return item.done ? 'Message templates saved' : 'Save your message templates.';
+  return item.done
+    ? 'Profile ready'
+    : `Finish your profile: add ${listed.format(item.missing.map((need) => needLabels[need]))}.`;
+}
 
 const send = <T,>(path: string, method: string, body?: unknown) =>
   api<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -74,7 +95,7 @@ const greetingFields = [
   { key: 'default', label: 'Any time' },
 ] as const;
 
-function Checklist({ setup }: { setup: JobSetup }) {
+function Checklist({ setup, view }: { setup: JobSetup; view: JobView }) {
   if (setup.items.every((item) => item.done)) return null;
   return (
     <section className="jobs-checklist" aria-labelledby="jobs-checklist-title">
@@ -87,7 +108,12 @@ function Checklist({ setup }: { setup: JobSetup }) {
             ) : (
               <Circle size={16} aria-label="To do" />
             )}
-            {checklist[item.key]}
+            <span>{setupText(item)}</span>
+            {!item.done && view !== setupViews[item.key].view && (
+              <Button size="sm" variant="ghost" onClick={() => openJobs(setupViews[item.key].view)}>
+                Open {setupViews[item.key].label}
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -597,7 +623,8 @@ function Profile() {
       }}
     >
       <p className="muted">
-        Nod drafts this from your main CV. Change anything here; nothing on this tab is required.
+        Nod drafts this from your main CV. Change anything here. Scans need a target role and a
+        region; messages need your name and what your templates use.
       </p>
       {stale && (
         <Notice kind="info">
@@ -904,7 +931,7 @@ export function Jobs() {
   );
   return (
     <div className="content-page secondary-page jobs-page" data-analytics-private>
-      {setup.data && <Checklist setup={setup.data} />}
+      {setup.data && <Checklist setup={setup.data} view={view} />}
       <Tabs
         id={tabsId}
         panelId={`${tabsId}-panel`}

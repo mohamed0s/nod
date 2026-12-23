@@ -723,7 +723,7 @@ function helperCrypto(token: string) {
 
 test(
   'job records stay with their owner and change only through the work allowed to change them',
-  { skip: !process.env.TEST_DATABASE_URL, timeout: 90_000 },
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 240_000 },
   async (t) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
     const schema = `test_jobs_${suffix}`;
@@ -5827,8 +5827,55 @@ test(
           assert.equal((await pair(dApp, last)).response.statusCode, 410);
         },
       );
+
+      const p = owner('synthetic-owner-p');
+      await p.app.ready();
+      const body = async (method: string, path: string, payload?: unknown, side: Side = p) => {
+        const response = await request(side, method, path, payload);
+        assert.equal(response.statusCode, 200, `${method} ${path}: ${response.body}`);
+        return response.json();
+      };
+      const refusal = async (method: string, path: string, payload?: unknown, side: Side = p) => {
+        const response = await request(side, method, path, payload);
+        assert.equal(response.statusCode, 400, `${method} ${path}: ${response.body}`);
+        return response.json().message as string;
+      };
+      const template = (language: string, text: string) => ({
+        language,
+        body: text,
+        greetings: { default: 'Hi' },
+      });
+      const saveTemplates = async (templates: unknown[]) => {
+        const { revision } = await body('GET', '/api/jobs/templates');
+        return request(p, 'PUT', '/api/jobs/templates', { revision, templates });
+      };
+
+      await t.test('the profile is done once a scan and a message can work', async () => {
+        const profileStep = async () =>
+          (await body('GET', '/api/jobs/setup')).items.find(
+            (item: { key: string }) => item.key === 'profile',
+          );
+        await settle(p, { location: 'Example City' });
+        assert.deepEqual(await profileStep(), {
+          key: 'profile',
+          done: false,
+          missing: ['name', 'targetRoles', 'regions'],
+        });
+        await settle(p, { name: 'Sam Example', targetRoles: ['Analyst'], regions: ['Zedland'] });
+        assert.deepEqual(await profileStep(), { key: 'profile', done: true, missing: [] });
+        const text = '{greeting} {first_name}, I am {my_name}, {my_intro}: {programme} ({track}).';
+        assert.equal((await saveTemplates([template('en', text)])).statusCode, 200);
+        assert.deepEqual((await profileStep()).missing, ['intro', 'programmes']);
+        await settle(p, {
+          intro: 'a synthetic analyst',
+          programmes: [{ name: 'Synthetic Programme', tracks: [] }],
+        });
+        assert.deepEqual((await profileStep()).missing, ['tracks']);
+        await settle(p, { programmes: [{ name: 'Synthetic Programme', tracks: ['Data'] }] });
+        assert.equal((await profileStep()).done, true);
+      });
     } finally {
-      await Promise.allSettled([a.app.close(), b.app.close(), c.app.close()]);
+      await Promise.allSettled([a, b, c].map((side) => side.app.close()));
       if (queueStarted) await (await import('../src/server/thread.ts')).stopThreadWorkers();
       await db.pool.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${process.env.PGBOSS_SCHEMA} CASCADE`);

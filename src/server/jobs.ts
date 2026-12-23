@@ -20,6 +20,7 @@ import {
   jobProfilePatch,
   jobProfileSchema,
   jobTemplateSchema,
+  missingProfile,
   unknownPlaceholders,
   type JobCv,
   type JobProfile,
@@ -397,13 +398,7 @@ export function createJobs(options: {
     pool,
     ownerId,
     profile: async (client) => (await profileState(client)).profile,
-    templates: async (client) =>
-      (
-        await client.query<JobTemplate & { revision: number }>(
-          'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
-          [ownerId],
-        )
-      ).rows,
+    templates: savedTemplates,
     timeZone,
     ...(options.curator ? { curator: options.curator } : {}),
     ...(options.notify ? { notify: options.notify } : {}),
@@ -609,11 +604,17 @@ export function createJobs(options: {
     return revision;
   }
 
+  async function savedTemplates(client: Query) {
+    return (
+      await client.query<JobTemplate & { revision: number }>(
+        'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
+        [ownerId],
+      )
+    ).rows;
+  }
+
   async function templates(client: Query): Promise<JobTemplatesView> {
-    const { rows } = await client.query<JobTemplate & { revision: number }>(
-      'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
-      [ownerId],
-    );
+    const rows = await savedTemplates(client);
     const revision = (await profileState(client)).templatesRevision;
     return rows.length
       ? { templates: rows, examples: false, revision }
@@ -676,14 +677,13 @@ export function createJobs(options: {
   async function setup(client: Query): Promise<JobSetup> {
     const main = (await cvs(client)).find((row) => row.is_main);
     const profile = await profileState(client);
-    const saved = await client.query('SELECT 1 FROM job_templates WHERE owner_id=$1 LIMIT 1', [
-      ownerId,
-    ]);
+    const saved = await savedTemplates(client);
+    const missing = missingProfile(profile.profile, saved);
     return {
       items: [
         { key: 'cv', done: Boolean(main?.markdown) },
-        { key: 'profile', done: profile.revision > 0 },
-        { key: 'templates', done: Boolean(saved.rowCount) },
+        { key: 'profile', done: !missing.length, missing },
+        { key: 'templates', done: saved.length > 0 },
       ],
       mainCv: main ? { id: main.id, label: main.label, status: cvView(main).status } : null,
     };
