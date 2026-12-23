@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Artifact } from '../../shared/contracts';
 import {
   jobNumbers,
@@ -29,6 +29,7 @@ import { Helper, helperPath } from './jobs-helper';
 import { fromForm, toForm, type ProfileForm } from './jobs-profile-form';
 import { Postings, refreshPostings, Sources } from './jobs-postings';
 import { openJobs, useJobsAddress, type JobView } from './jobs-address';
+import { UnsavedJobs, useUnsaved, useUnsavedJobs } from './jobs-unsaved';
 import './jobs.css';
 
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
@@ -184,6 +185,10 @@ function CvCard({ cv }: { cv: JobCv }) {
   const format = useDateFormat();
   const [editing, setEditing] = useState<{ base: number; label: string; markdown: string } | null>(
     null,
+  );
+  useUnsaved(
+    `cvs:${cv.id}`,
+    Boolean(editing && (editing.label !== cv.label || editing.markdown !== cv.markdown)),
   );
   const [history, setHistory] = useState(false);
   const [confirming, setConfirming] = useState<'archive' | 'delete' | null>(null);
@@ -441,17 +446,22 @@ function Cvs() {
 }
 
 function useDraft<T, D>(data: T | null, revision: (value: T) => number, draft: (value: T) => D) {
-  const [state, setState] = useState<{ base: number; value: D; dirty: boolean } | null>(null);
+  const [state, setState] = useState<{ base: number; value: D; saved: D } | null>(null);
+  const load = (value: T) => {
+    const saved = draft(value);
+    setState({ base: revision(value), value: saved, saved });
+  };
+  const unsaved = Boolean(state && JSON.stringify(state.value) !== JSON.stringify(state.saved));
   useEffect(() => {
-    if (data && (!state || (!state.dirty && revision(data) !== state.base)))
-      setState({ base: revision(data), value: draft(data), dirty: false });
-  }, [data, state, revision, draft]);
+    if (data && (!state || (!unsaved && revision(data) !== state.base))) load(data);
+  }, [data, state, unsaved, revision, draft]);
   return {
     state,
+    unsaved,
     stale: Boolean(data && state && revision(data) !== state.base),
-    edit: (value: D) => state && setState({ ...state, value, dirty: true }),
-    reset: () => data && setState({ base: revision(data), value: draft(data), dirty: false }),
-    replace: (value: T) => setState({ base: revision(value), value: draft(value), dirty: false }),
+    edit: (value: D) => state && setState({ ...state, value }),
+    reset: () => data && load(data),
+    replace: load,
   };
 }
 
@@ -460,7 +470,12 @@ const profileDraft = (view: JobProfileView) => toForm(view.profile);
 
 function Profile() {
   const data = usePageData<JobProfileView>('/api/jobs/profile');
-  const { state, stale, edit, reset, replace } = useDraft(data.data, profileRevision, profileDraft);
+  const { state, unsaved, stale, edit, reset, replace } = useDraft(
+    data.data,
+    profileRevision,
+    profileDraft,
+  );
+  useUnsaved('profile', unsaved);
   const [saving, setSaving] = useState(false);
   const [history, setHistory] = useState(false);
   const [message, setMessage] = useState<Message>(null);
@@ -604,7 +619,7 @@ function Profile() {
         <Button type="submit" size="sm" disabled={saving}>
           {saving ? 'Saving…' : 'Save profile'}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={reset}>
+        <Button type="button" size="sm" variant="ghost" disabled={!unsaved} onClick={reset}>
           Undo changes
         </Button>
         <Button
@@ -658,11 +673,12 @@ const savedTemplate = ({ language, body, greetings }: TemplateDraft): JobTemplat
 
 function Templates() {
   const data = usePageData<JobTemplatesView>('/api/jobs/templates');
-  const { state, stale, edit, reset, replace } = useDraft(
+  const { state, unsaved, stale, edit, reset, replace } = useDraft(
     data.data,
     templatesRevision,
     templatesDraft,
   );
+  useUnsaved('templates', unsaved);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const areas = useRef<Array<HTMLTextAreaElement | null>>([]);
@@ -817,10 +833,19 @@ function Templates() {
         >
           Add a language
         </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={!unsaved} onClick={reset}>
+          Undo changes
+        </Button>
       </div>
     </form>
   );
 }
+
+const edited: Array<{ name: JobView; panel: ReactNode }> = [
+  { name: 'cvs', panel: <Cvs /> },
+  { name: 'profile', panel: <Profile /> },
+  { name: 'templates', panel: <Templates /> },
+];
 
 export function Jobs() {
   const tabsId = useId();
@@ -828,6 +853,17 @@ export function Jobs() {
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
   const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
+  const unsaved = useUnsavedJobs();
+  const [opened, setOpened] = useState<ReadonlySet<JobView>>(new Set());
+  if (!opened.has(view)) setOpened(new Set([...opened, view]));
+  const label = (name: string, tab: string) =>
+    unsaved.ids.some((id) => id.split(':')[0] === tab) ? (
+      <>
+        {name} <span className="jobs-unsaved" role="img" aria-label="unsaved changes" />
+      </>
+    ) : (
+      name
+    );
   useEffect(() => {
     document
       .getElementById(`${tabsId}-${view}`)
@@ -855,23 +891,31 @@ export function Jobs() {
         items={[
           { value: 'postings', label: 'Postings' },
           { value: 'companies', label: 'Companies' },
-          { value: 'cvs', label: 'CVs', count: cvs.data?.length },
-          { value: 'profile', label: 'Profile' },
-          { value: 'templates', label: 'Templates' },
+          { value: 'cvs', label: label('CVs', 'cvs'), count: cvs.data?.length },
+          { value: 'profile', label: label('Profile', 'profile') },
+          { value: 'templates', label: label('Templates', 'templates') },
           { value: 'sources', label: 'Sources' },
           { value: 'helper', label: 'Helper' },
         ]}
         onValueChange={(next) => openJobs(next)}
       />
       <div id={`${tabsId}-panel`} role="tabpanel" aria-labelledby={`${tabsId}-${view}`}>
-        {view === 'cvs' && <Cvs />}
-        {view === 'profile' && <Profile />}
-        {view === 'templates' && <Templates />}
+        <UnsavedJobs.Provider value={unsaved.mark}>
+          {edited.map(
+            ({ name, panel }) =>
+              opened.has(name) && (
+                <div key={name} hidden={view !== name}>
+                  {panel}
+                </div>
+              ),
+          )}
+        </UnsavedJobs.Provider>
         {view === 'postings' && <Postings />}
         {view === 'companies' && <Companies open={address.company} />}
         {view === 'sources' && <Sources />}
         {view === 'helper' && <Helper />}
       </div>
+      {unsaved.dialog}
     </div>
   );
 }

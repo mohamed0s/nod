@@ -24,6 +24,13 @@
 .jobs-checklist li[data-done='true'] {
   color: var(--muted-foreground);
 }
+.jobs-unsaved {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warning);
+}
 .jobs-panel {
   display: grid;
   gap: 16px;

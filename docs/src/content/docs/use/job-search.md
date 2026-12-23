@@ -9,7 +9,7 @@ sidebar:
 The job search is part of [mohamed0s/nod](https://github.com/mohamed0s/nod), a fork of Nod. Nod from n8n doesn't have it.
 :::
 
-The **Jobs** page holds the jobs Nod found for you, the companies behind them and the people you invited there, your CVs, your job profile, your referral message templates, the sources Nod looks in and the browser helpers you paired. Nod uses them to find, check and score jobs with [career-ops](https://github.com/career-ops-hq/career-ops), which runs in Nod's [workspace](/use/workspace/). Each tab, and each company, has its own address, so refreshing the page, **Back** and a saved link keep your place.
+The **Jobs** page holds the jobs Nod found for you, the companies behind them and the people you invited there, your CVs, your job profile, your referral message templates, the sources Nod looks in and the browser helpers you paired. Nod uses them to find, check and score jobs with [career-ops](https://github.com/career-ops-hq/career-ops), which runs in Nod's [workspace](/use/workspace/). Each tab, and each company, has its own address, so refreshing the page, **Back** and a saved link keep your place. Unsaved edits to a CV, the profile or the templates stay while you move between the tabs, a dot marks the tab that has them, and Nod asks before you leave the page with them.
 
 ## Add a CV
 
