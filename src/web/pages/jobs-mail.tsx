@@ -17,6 +17,7 @@ export function refreshJobMail() {
 }
 
 const countLabels: Array<[JobMailCount, string, string]> = [
+  ['emails', 'email', 'emails'],
   ['accepted', 'accept', 'accepts'],
   ['personReplies', 'reply on LinkedIn', 'replies on LinkedIn'],
   ['employerReplies', 'employer reply', 'employer replies'],
@@ -177,9 +178,7 @@ export function JobMail({ onAsk }: { onAsk: Ask }) {
         <>
           <p className="jobs-meta">
             {view.lastFailure ? 'Last good check' : 'Last run'} {formatDateTime(run.at, format)}:{' '}
-            {run.counts.emails
-              ? `${run.counts.emails} ${run.counts.emails === 1 ? 'email' : 'emails'}${counts.length ? `, ${counts.join(', ')}` : ''}.`
-              : 'no new job mail.'}
+            {counts.length ? `${counts.join(', ')}.` : 'no new job mail.'}
           </p>
           {run.reasons.length > 0 && (
             <ul className="jobs-mail-run">
