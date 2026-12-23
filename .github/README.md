@@ -130,21 +130,21 @@ Before you start:
 
 ### What runs by itself, and what needs you
 
-| Part                                      | Runs by itself / you            | When                                               | How to turn it on                                            |
-| ----------------------------------------- | ------------------------------- | -------------------------------------------------- | ------------------------------------------------------------ |
-| Job radar                                 | By itself                       | Every morning at 07:30                             | Say yes when Nod offers it ([step 5](#switch-it-on))         |
-| Weekly sweep                              | By itself, inside the Job radar | Once a week                                        | Its switch on **Sources**                                    |
-| Job mail: accepts, replies, company mail  | By itself                       | Every 30 minutes, 08:00 to 22:30                   | Choose the mailbox on **Sources**, then say yes              |
-| A message for each accept, and its ping   | By itself                       | When someone you invited accepts                   | Save a template on **Templates**                             |
-| Waves and no luck                         | By itself                       | Whenever your records change                       | On from the start                                            |
-| Apply chats for no-luck companies         | By itself, then you approve     | Within 10 minutes of a company counting as no luck | Send Nod the standing rule ([step 8](#switch-it-on))         |
-| Follow-ups due                            | By itself                       | 3 days after you asked someone, with no reply      | On from the start                                            |
-| Weekly report                             | By itself                       | Sundays at 19:00                                   | Say yes when Nod offers it ([step 7](#switch-it-on))         |
-| Inviting people                           | You                             | On LinkedIn                                        |                                                              |
-| Logging invites                           | You, or a paired helper         | As you invite                                      | Tell Nod in chat, or pair a helper ([step 9](#switch-it-on)) |
-| Sending each message with your CV         | You                             | After the ping                                     |                                                              |
-| **No luck, apply here**                   | You                             | When you give up on referrals at a company         | Tick it on the company                                       |
-| Each new careers site and each **Submit** | You                             | When an apply chat asks                            |                                                              |
+| Part                                      | Runs by itself / you            | When                                               | How to turn it on                                                     |
+| ----------------------------------------- | ------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------- |
+| Job radar                                 | By itself                       | Every morning at 07:30                             | **Look every morning** in **Get started** ([step 5](#switch-it-on))   |
+| Weekly sweep                              | By itself, inside the Job radar | Once a week                                        | Its switch on **Sources**                                             |
+| Job mail: accepts, replies, company mail  | By itself                       | Every 30 minutes, 08:00 to 22:30                   | Choose the mailbox on **Sources**, then **Check it every 30 minutes** |
+| A message for each accept, and its ping   | By itself                       | When someone you invited accepts                   | Save a template on **Templates**                                      |
+| Waves and no luck                         | By itself                       | Whenever your records change                       | On from the start                                                     |
+| Apply chats for no-luck companies         | By itself, then you approve     | Within 10 minutes of a company counting as no luck | Send Nod the standing rule ([step 8](#switch-it-on))                  |
+| Follow-ups due                            | By itself                       | 3 days after you asked someone, with no reply      | On from the start                                                     |
+| Weekly report                             | By itself                       | Sundays at 19:00                                   | Say yes when Nod offers it ([step 7](#switch-it-on))                  |
+| Inviting people                           | You                             | On LinkedIn                                        |                                                                       |
+| Logging invites                           | You, or a paired helper         | As you invite                                      | Tell Nod in chat, or pair a helper ([step 9](#switch-it-on))          |
+| Sending each message with your CV         | You                             | After the ping                                     |                                                                       |
+| **No luck, apply here**                   | You                             | When you give up on referrals at a company         | Tick it on the company                                                |
+| Each new careers site and each **Submit** | You                             | When an apply chat asks                            |                                                                       |
 
 ### What runs by itself
 
@@ -157,7 +157,7 @@ Each part says when it runs, what it does, what it costs, where you see it and h
 - **Weekly sweep.** Off at first. When it's on, the Job radar also reads, once a week, every company that Greenhouse, Lever and Ashby list publicly. That brings in many more jobs, so the run takes a while and its short checks cost more. You see the jobs on **Postings**. Turn it off with its switch on **Sources**.
 - **Job mail.** Every 30 minutes from 08:00 to 22:30, Nod's server checks the Gmail account you linked to LinkedIn for LinkedIn's "accepted your invitation" and new-message emails, and for emails from companies you applied to or asked someone at. It checks each sender, matches the emails to your records without a model, moves people to **Accepted** or **Replied**, and has its small model label each company's email interview, rejection or other. It never replies to anything.
   - **Costs:** no model call when no new mail arrived. Otherwise one short run, plus one small-model label for each company email.
-  - **See it:** one ping per accept, reply and company email; the statuses, the **Interview**, **Rejected** or **Email reply** badge and the **Replied** filter on **Companies**; and the last run under **Job mail** on **Sources**.
+  - **See it:** one ping per accept, reply and company email; the statuses, the **Interview**, **Rejected** or **Email reply** badge and the **Replied** filter on **Companies**; and the last check under **Job mail** on **Sources**, which also says why a check failed. **Check now** there reads the mailbox at once.
   - **Stop it:** pause **Job mail** on the **Scheduled** page.
 - **A message for each accept.** When someone you invited becomes **Accepted**, from Job mail, a helper or your own words, Nod fills in your template for them, its small model adjusts the wording once (for example Arabic forms for a woman), and Nod sends you the message on Telegram or WhatsApp, ready to copy, with **Open profile** and **Message** links. Your first 10 messages also say what it changed and why. Nod sends nothing to the person.
   - **Costs:** filling in the template uses no model; tailoring is one small-model request.
@@ -175,8 +175,9 @@ Each part says when it runs, what it does, what it costs, where you see it and h
 
 - **Everything on LinkedIn.** Nod never opens LinkedIn. You send each invite, paste each message, attach your main CV and follow up. **Open profile** and **Message** open LinkedIn in a new tab for you.
 - **Telling Nod what happened,** when Job mail or a paired helper doesn't see it. In chat or on Telegram: "I invited Sam Example at Example Co" with their profile link, "I asked Sam Example", "Sam Example referred me". Or change the status next to the person on **Companies**, for example to **Asked** after you send your request.
+- **Settling an accept Nod isn't sure about.** LinkedIn's email gives only a first name. When the profile link in it doesn't settle who it was, the accept waits at the top of **Companies**: pick the person, add them or dismiss it.
 - **Yes or no to Nod's offers:** the Job radar, the Telegram channels it suggests, Job mail and the weekly report. It offers each once.
-- **Postings:** **Shortlist** or **Skip** what you've read, and select **I applied** when you applied yourself.
+- **Postings:** **Look for jobs now** starts a search in its own chat at any time. **Shortlist** or **Skip** what you've read, **Find the company on LinkedIn** to invite people there, and select **I applied** when you applied yourself.
 - **No luck, apply here,** when you give up on referrals at a company before Nod would. Your tick opens its apply chat at once, without the standing rule.
 - **In an apply chat:** your yes to each new careers site (**Apply at** _company_ **on** _site_**?**) before Nod enters anything there, any required answer your CV and profile don't give, a CAPTCHA, and your yes to each final **Submit**. When a site signs in only with Google or keeps showing a CAPTCHA, Nod sends you the answer sheet and the tailored CV: finish in your own browser, then select **I applied** on the posting.
 - **Company emails:** Nod tells you about each one; you read and answer it yourself.
@@ -188,15 +189,15 @@ Do these once, in this order. Each step names the button, or the words to send N
 1. **CV.** On **CVs**, select **Add a CV** and choose a PDF or Word file, or send the file on Telegram with "This is my CV". Nod converts it in a new chat, **Convert the CV I just added for job search**, drafts your profile from it and asks at most one short question. Your first CV is the main one; **Mark as main** switches it.
 2. **Profile and programmes.** On **Profile**, check **Name in messages**, **Introduction**, **Target roles** and **Regions**. Add what you're applying to under **Programmes and tracks**, one per line, such as `Example Graduate Programme: Data, Software`. Pick a **Message language**, and add exceptions under **Language by country**, such as `CA = fr-CA`. Select **Save profile**. Or tell Nod: "I'm applying to the Example Graduate Programme, tracks Data and Software."
 3. **Templates.** On **Templates**, pick a **Language** and write your referral message. Select a field under it to insert `{greeting}`, `{first_name}`, `{company}`, `{programme}`, `{track}`, `{role}`, `{my_name}` or `{my_intro}`. Fill in **Morning greeting**, **Afternoon greeting** and **Evening greeting**, or only **Any time**. Use **Add a language** for each other language, then **Save templates**.
-4. **Sources.** On **Sources**, **Company career sites and job boards** and **Job-alert emails** are on from the start; turn on **Weekly sweep of Greenhouse, Lever and Ashby** if you want it. Add public Telegram channels under **Add a channel**.
-5. **Job radar.** Nod offers it when it drafts your profile; say yes. If you missed it, send: "Set up the Job radar: every morning at 07:30, look for new jobs and message me the ones worth a look."
-6. **Job mail.** On **Sources**, under **Job mail**, choose the **Gmail account linked to LinkedIn**. Nod never guesses it. Nod offers the schedule once in chat, after Gmail is connected and you've invited someone; say yes, or send: "Check my job mail every 30 minutes."
+4. **Sources.** On **Sources**, **Company career sites and job boards** and **Job-alert emails** are on from the start; turn on **Weekly sweep of Greenhouse, Lever and Ashby** if you want it. Add public Telegram channels under **Add a channel**. Under **Careers pages**, add the employers you'd like to work for and your country's job boards by their links: the built-in boards list mostly remote jobs, so this is what brings in jobs near you.
+5. **Job radar.** Select **Look every morning** in **Get started**. Nod also offers it when it drafts your profile.
+6. **Job mail.** On **Sources**, under **Job mail**, choose the **Gmail account linked to LinkedIn**, then select **Check it every 30 minutes**. Nod never guesses the account.
 7. **Weekly report.** Nod offers it once, after your first referral request; say yes, or send: "Make me a weekly job report every Sunday evening."
 8. **The standing rule for applying.** Send it once:
 
    > When a company is marked no luck, apply to its matching jobs on its own careers site with a tailored CV. Ask me before the final Submit.
 
-   Without it, an apply chat that Nod starts by itself only picks the jobs and stops. Reply in that chat, or tick **No luck, apply here**, to let it go on there.
+   Without it, an apply chat that Nod starts by itself only picks the jobs and stops. Reply in that chat, or tick **No luck, apply here**, to let it go on there. **Automation** at the top of the Jobs page says whether Nod can apply by itself right now, and what stops it.
 
 9. **The helper (optional).** Pair a browser helper on the **Helper** tab; its own guide explains it.
 10. **Limits.** On **Profile**: **Invites a day** (15) and **Invites a week** (80), **No luck after days without an accept** (7) and **No luck after days without a reply** (5), **Follow up after days without a reply** (3), **People in a wave** (5) and **People a company, at most** (10), **Apply chats Nod starts by itself a day** (3; 0 turns it off) and **Applications a company, at most** (2). Select **Save profile**. When you ask Nod in chat instead, it changes invite limits, no-luck days, waves and apply limits only when your words ask for exactly that change, and asks you first otherwise.
