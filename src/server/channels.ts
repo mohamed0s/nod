@@ -304,6 +304,7 @@ export const channelBlockReasons = Object.keys({
 } satisfies Record<ChannelBlockReason, true>) as ChannelBlockReason[];
 
 const channelNames: Record<string, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp' };
+const longestWaitMs = 3 * 86_400_000;
 
 function conversationChannel(row: ChannelIdentity) {
   const identity = createHash('sha256')
@@ -675,8 +676,13 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     }));
   }
 
+  async function reachableOwner(client: Pool | PoolClient) {
+    const recent = await recentOwners(client, true);
+    return recent.find(permitted) ?? recent[0];
+  }
+
   async function ownerChannel(client: Pool | PoolClient = pool) {
-    return (await recentOwners(client, true))[0]?.channel ?? 'web';
+    return (await reachableOwner(client))?.channel ?? 'web';
   }
 
   function pairedChannels() {
@@ -1946,9 +1952,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         ? 'message_owner_changed'
         : row.answer_choices && !row.answer_choices_pending
           ? 'question_closed'
-          : permitted(row)
-            ? null
-            : 'channel_access_changed';
+          : !permitted(row)
+            ? 'channel_access_changed'
+            : Date.now() - row.created_at.getTime() > longestWaitMs
+              ? 'copy_expired'
+              : null;
     const replyWindowMs = channels.find((channel) => channel.id === row.provider)?.replyWindowMs;
     if (!reason && replyWindowMs !== undefined) {
       const latest = await pool.query(
@@ -2492,7 +2500,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       [ownerId],
     );
     if (!rows.length) return false;
-    const recent = (await recentOwners(pool, true))[0]?.provider;
+    const recent = (await reachableOwner(pool))?.provider;
     for (const row of rows) {
       const provider = row.provider ?? recent ?? pairedChannels()[0]?.id ?? '';
       const posted = await transaction(async (client) => {

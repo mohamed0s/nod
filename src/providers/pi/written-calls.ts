@@ -41,6 +41,10 @@ export function loadWrittenTool(stream: Stream, unloaded: (name: string) => bool
           held.push(event);
           continue;
         }
+        if (held && event.type === 'thinking_end') {
+          out.push(event);
+          continue;
+        }
         const [, tagged, named] =
           (held && event.type === 'done' && event.reason === 'stop' && onlyCalls.exec(text)) || [];
         const name = tagged ?? named;
