@@ -760,6 +760,17 @@ export function createJobs(options: {
     );
   }
 
+  async function radar(client: Query) {
+    const { rows } = await client.query<{ enabled: boolean }>(
+      `SELECT enabled FROM schedules WHERE owner_id=$1 AND kind='recurring'
+         AND (lower(btrim(title))='job radar' OR prompt ~* '^\\s*run the job radar')
+       ORDER BY enabled DESC LIMIT 1`,
+      [ownerId],
+    );
+    const enabled = rows[0]?.enabled ?? false;
+    return { done: enabled, paused: rows.length > 0 && !enabled };
+  }
+
   async function setup(client: Query): Promise<JobSetup> {
     const main = (await cvs(client)).find((row) => row.is_main);
     const profile = await profileState(client);
@@ -770,6 +781,7 @@ export function createJobs(options: {
       items: [
         { key: 'cv', done: Boolean(main?.markdown) },
         { key: 'profile', done: !missing.length, missing },
+        { key: 'radar', ...(await radar(client)) },
         { key: 'templates', done: saved.length > 0 },
         { key: 'mail', done: Boolean(jobMail.account && jobMail.schedule?.enabled) },
       ],

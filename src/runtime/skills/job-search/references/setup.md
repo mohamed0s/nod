@@ -28,6 +28,8 @@ Ask at most one short question in that chat, and only for something that matters
 
 Once the profile is drafted, and only once per owner, offer the Job radar in the same message as the summary: every morning at 07:30 Nod looks for new jobs on the sources that are on, checks and scores them, and sends one short message with what needs the owner: new jobs worth a look, accepts waiting for their message, follow-ups due, replies and next waves. It sends nothing on a day when all of those are empty. Read `nod schedule_list` first; don't offer it when a Job radar exists or the owner already said no.
 
+The owner can also ask for it first, for example with **Look every morning** on the Jobs page. That message is their yes: read `nod schedule_list`, turn a paused Job radar back on instead of making a second one, otherwise create it as below, and propose the channels in the same reply.
+
 Also propose a short starter list of public Telegram job channels for the profile's regions and target roles: find three to six with `web_search`, check each has a public preview at `https://t.me/s/<name>` with `fetch_content`, and give each one line. Follow the owner's rules about websites to avoid while you look.
 
 When the owner says yes:

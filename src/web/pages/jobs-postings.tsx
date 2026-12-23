@@ -241,7 +241,10 @@ export function PostingCard({
   );
 }
 
-export function Postings() {
+const lookRequest =
+  'Look for new jobs now: read my job sources that are on, import what is new, give each new posting a short check, fully score the five best, and tell me here which ones are worth a look.';
+
+export function Postings({ radar, onAsk }: { radar: boolean; onAsk(text: string): void }) {
   const tabsId = useId();
   const [status, setStatus] = useState<StatusFilter>('new');
   const [minScore, setMinScore] = useState('');
@@ -350,13 +353,20 @@ export function Postings() {
             )}
           </div>
         ) : (
-          <p className="muted">
-            {filtered
-              ? `No ${status === 'all' ? '' : `${statusLabels[status].toLowerCase()} `}postings match your search and filters.`
-              : status === 'new'
-                ? 'No new postings. The Job radar adds them each morning, or ask Nod to look for jobs.'
-                : 'No postings here.'}
-          </p>
+          <div className="jobs-empty">
+            <p className="muted">
+              {filtered
+                ? `No ${status === 'all' ? '' : `${statusLabels[status].toLowerCase()} `}postings match your search and filters.`
+                : status === 'new'
+                  ? `No new postings.${radar ? ' The Job radar adds new ones each time it runs.' : ''}`
+                  : 'No postings here.'}
+            </p>
+            {!filtered && status === 'new' && (
+              <Button size="sm" onClick={() => onAsk(lookRequest)}>
+                Look for jobs now
+              </Button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -512,7 +522,7 @@ export function Sources({ onAsk }: { onAsk(text: string): void }) {
         <h2 id="jobs-pages-title">Careers pages</h2>
         <p className="jobs-meta">
           {view.switches.some((entry) => entry.key === 'scan' && entry.enabled)
-            ? 'Nod reads these company pages in each Job radar run, with the career sites and boards below. Add one by its link.'
+            ? 'Nod reads these company pages each time it looks for jobs, with the career sites and boards below. Add one by its link.'
             : `Nod doesn't read these pages while "${switchLabels.scan.label}" is off below.`}
         </p>
         {view.pages.length ? (
