@@ -2809,7 +2809,7 @@ test(
         const sentPings = await pings(f);
         assert.equal(
           sentPings.filter((entry) => entry.text.includes('sol-example accepted')).length,
-          1,
+          2,
         );
       });
 
@@ -5828,52 +5828,124 @@ test(
         },
       );
 
-      const p = owner('synthetic-owner-p');
-      await p.app.ready();
-      const body = async (method: string, path: string, payload?: unknown, side: Side = p) => {
-        const response = await request(side, method, path, payload);
-        assert.equal(response.statusCode, 200, `${method} ${path}: ${response.body}`);
-        return response.json();
-      };
-      const refusal = async (method: string, path: string, payload?: unknown, side: Side = p) => {
-        const response = await request(side, method, path, payload);
-        assert.equal(response.statusCode, 400, `${method} ${path}: ${response.body}`);
-        return response.json().message as string;
-      };
-      const template = (language: string, text: string) => ({
-        language,
-        body: text,
-        greetings: { default: 'Hi' },
-      });
-      const saveTemplates = async (templates: unknown[]) => {
-        const { revision } = await body('GET', '/api/jobs/templates');
-        return request(p, 'PUT', '/api/jobs/templates', { revision, templates });
-      };
+      {
+        const p = owner('synthetic-owner-p');
+        await p.app.ready();
+        const body = async (method: string, path: string, payload?: unknown, side: Side = p) => {
+          const response = await request(side, method, path, payload);
+          assert.equal(response.statusCode, 200, `${method} ${path}: ${response.body}`);
+          return response.json();
+        };
+        const refusal = async (method: string, path: string, payload?: unknown, side: Side = p) => {
+          const response = await request(side, method, path, payload);
+          assert.equal(response.statusCode, 400, `${method} ${path}: ${response.body}`);
+          return response.json().message as string;
+        };
+        const template = (language: string, text: string) => ({
+          language,
+          body: text,
+          greetings: { default: 'Hi' },
+        });
+        const saveTemplates = async (templates: unknown[]) => {
+          const { revision } = await body('GET', '/api/jobs/templates');
+          return request(p, 'PUT', '/api/jobs/templates', { revision, templates });
+        };
 
-      await t.test('the profile is done once a scan and a message can work', async () => {
-        const profileStep = async () =>
-          (await body('GET', '/api/jobs/setup')).items.find(
-            (item: { key: string }) => item.key === 'profile',
+        await t.test('the profile is done once a scan and a message can work', async () => {
+          const profileStep = async () =>
+            (await body('GET', '/api/jobs/setup')).items.find(
+              (item: { key: string }) => item.key === 'profile',
+            );
+          await settle(p, { location: 'Example City' });
+          assert.deepEqual(await profileStep(), {
+            key: 'profile',
+            done: false,
+            missing: ['name', 'targetRoles', 'regions'],
+          });
+          await settle(p, { name: 'Sam Example', targetRoles: ['Analyst'], regions: ['Zedland'] });
+          assert.deepEqual(await profileStep(), { key: 'profile', done: true, missing: [] });
+          const text =
+            '{greeting} {first_name}, I am {my_name}, {my_intro}: {programme} ({track}).';
+          assert.equal((await saveTemplates([template('en', text)])).statusCode, 200);
+          assert.deepEqual((await profileStep()).missing, ['intro', 'programmes']);
+          await settle(p, {
+            intro: 'a synthetic analyst',
+            programmes: [{ name: 'Synthetic Programme', tracks: [] }],
+          });
+          assert.deepEqual((await profileStep()).missing, ['tracks']);
+          await settle(p, { programmes: [{ name: 'Synthetic Programme', tracks: ['Data'] }] });
+          assert.equal((await profileStep()).done, true);
+        });
+
+        const pings: string[] = [];
+        const q = owner('synthetic-owner-q', false, {
+          notify: async (_client, notice) => {
+            pings.push(notice.text);
+            return true;
+          },
+        });
+        await q.app.ready();
+        await body(
+          'PUT',
+          '/api/jobs/templates',
+          {
+            revision: 0,
+            templates: [
+              template('en', '{greeting} {first_name}, a synthetic request at {company}.'),
+            ],
+          },
+          q,
+        );
+        const logged = async (entry: Record<string, unknown>, side: Side = q) =>
+          records(
+            await side.jobs.execute(await turn(side, 'user'), {
+              action: 'person_update',
+              people: [entry],
+            }),
+          ).saved[0] as { id: string; companyId: string };
+        const pageOf = (companyId: string, side: Side = q) =>
+          body('GET', `/api/jobs/companies/${companyId}`, undefined, side);
+        const move = async (companyId: string, id: string, status: string) => {
+          const { revision } = (await pageOf(companyId)).people.find(
+            (entry: { id: string }) => entry.id === id,
           );
-        await settle(p, { location: 'Example City' });
-        assert.deepEqual(await profileStep(), {
-          key: 'profile',
-          done: false,
-          missing: ['name', 'targetRoles', 'regions'],
+          return body('PATCH', `/api/jobs/people/${id}`, { status, revision }, q);
+        };
+
+        await t.test('going back to an earlier status undoes the later ones', async () => {
+          const invited = ago(10 * day);
+          const { id, companyId } = await logged(
+            person('undo-example', 'Undo Example', 'invited', invited),
+          );
+          const waves = (await pageOf(companyId)).waves;
+          assert.equal(waves.today, 0);
+          const accepted = await move(companyId, id, 'accepted');
+          assert.match(accepted.draft, /a synthetic request at Undo Example/);
+          assert.equal(pings.length, 1);
+          await move(companyId, id, 'asked');
+          await body('PUT', `/api/jobs/people/${id}/follow-up`, { state: 'done' }, q);
+          await move(companyId, id, 'declined');
+          const asked = await move(companyId, id, 'asked');
+          assert.deepEqual(Object.keys(asked.times).sort(), ['accepted', 'asked', 'invited']);
+          assert.equal(asked.followUp.state, 'done');
+          assert.equal(asked.draft, accepted.draft);
+          const back = await move(companyId, id, 'invited');
+          assert.deepEqual(back.times, { invited });
+          assert.deepEqual([back.draft, back.draftInfo, back.followUp], ['', null, null]);
+          assert.deepEqual((await pageOf(companyId)).waves, waves);
+          await move(companyId, id, 'accepted');
+          assert.equal(pings.length, 2);
+          const again = (await pageOf(companyId)).people[0];
+          await body(
+            'PUT',
+            `/api/jobs/people/${id}/draft`,
+            { text: 'My own words.', draftRevision: again.draftRevision },
+            q,
+          );
+          const kept = await move(companyId, id, 'invited');
+          assert.deepEqual([kept.draft, kept.times], ['My own words.', { invited }]);
         });
-        await settle(p, { name: 'Sam Example', targetRoles: ['Analyst'], regions: ['Zedland'] });
-        assert.deepEqual(await profileStep(), { key: 'profile', done: true, missing: [] });
-        const text = '{greeting} {first_name}, I am {my_name}, {my_intro}: {programme} ({track}).';
-        assert.equal((await saveTemplates([template('en', text)])).statusCode, 200);
-        assert.deepEqual((await profileStep()).missing, ['intro', 'programmes']);
-        await settle(p, {
-          intro: 'a synthetic analyst',
-          programmes: [{ name: 'Synthetic Programme', tracks: [] }],
-        });
-        assert.deepEqual((await profileStep()).missing, ['tracks']);
-        await settle(p, { programmes: [{ name: 'Synthetic Programme', tracks: ['Data'] }] });
-        assert.equal((await profileStep()).done, true);
-      });
+      }
     } finally {
       await Promise.allSettled([a, b, c].map((side) => side.app.close()));
       if (queueStarted) await (await import('../src/server/thread.ts')).stopThreadWorkers();

@@ -763,6 +763,20 @@ export function createJobDrafts(options: {
     accepted: (client: Query, id: string) => guarded(client, id, { automatic: true }),
     languageChanged: (client: Query, id: string, replace: boolean) =>
       guarded(client, id, { replace }),
+    async unaccepted(client: Query, id: string) {
+      await client.query(
+        `DELETE FROM job_events WHERE owner_id=$1 AND source IN ('accept','accept-missing') AND source_ref=$2`,
+        [ownerId, id],
+      );
+      await client.query(
+        `UPDATE job_people SET draft='',draft_state=NULL,draft_reason='',draft_note='',draft_language='',
+           draft_language_by=NULL,draft_template_revision=NULL,draft_missing='{}',draft_at=NULL,
+           draft_edited_by=NULL,draft_revision=draft_revision+1
+         WHERE owner_id=$1 AND id=$2 AND draft_state IS NOT NULL
+           AND NOT (draft_state='edited' AND draft_edited_by IS DISTINCT FROM 'nod')`,
+        [ownerId, id],
+      );
+    },
     async resume(client: Query, id: string) {
       const row = await person(client, id);
       if (row.draft_state === 'tailoring') afterCommit(client, () => enqueue(id));

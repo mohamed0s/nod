@@ -130,7 +130,7 @@ const stage: Record<JobPersonStatus, number> = {
   referred: 4,
   declined: 3,
 };
-const mergeOrder: JobPersonStatus[] = [
+const statusOrder: JobPersonStatus[] = [
   'invited',
   'accepted',
   'asked',
@@ -807,11 +807,20 @@ export function createJobCompanies(options: {
     );
     if (!stamp && !differs) return current;
     const column = timeColumn[status];
+    const place = statusOrder.indexOf(status);
+    const undone =
+      place < statusOrder.indexOf(current.status)
+        ? statusOrder.slice(place + 1).map((name) => timeColumn[name])
+        : [];
+    const cleared = [
+      ...undone,
+      ...(undone.includes('asked_at') ? ['follow_up', 'follow_up_at'] : []),
+    ];
     return write(label, { profile: fields.profile_key, urn: fields.member_urn }, async () => {
       await client.query(
         `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,
-           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,now()) ELSE ${column} END,
-           revision=revision+1,updated_at=now()
+           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,${undone.length ? `${column},LEAST(${undone.join(',')}),` : ''}now()) ELSE ${column} END,
+           ${cleared.map((name) => `${name}=NULL,`).join('')}revision=revision+1,updated_at=now()
          WHERE owner_id=$1 AND id=$2`,
         [
           ownerId,
@@ -827,6 +836,7 @@ export function createJobCompanies(options: {
           next.at ?? null,
         ],
       );
+      if (undone.includes('accepted_at')) await options.drafts.unaccepted(client, current.id);
       const after = await onePerson(client, current.id);
       if (after.status === 'accepted' && current.status !== 'accepted')
         await options.drafts.accepted(client, after.id);
@@ -882,7 +892,9 @@ export function createJobCompanies(options: {
         a.created_at.getTime() - b.created_at.getTime(),
     ) as [PersonRow, PersonRow];
     const status =
-      mergeOrder.indexOf(drop.status) > mergeOrder.indexOf(keep.status) ? drop.status : keep.status;
+      statusOrder.indexOf(drop.status) > statusOrder.indexOf(keep.status)
+        ? drop.status
+        : keep.status;
     await client.query(
       `UPDATE job_people k SET draft=d.draft,draft_revision=GREATEST(k.draft_revision,d.draft_revision),
          draft_state=d.draft_state,draft_reason=d.draft_reason,draft_note=d.draft_note,
