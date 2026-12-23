@@ -143,10 +143,17 @@ export function JobMail({ onAsk }: { onAsk: Ask }) {
         it never replies or changes your calendar.
       </p>
       <MailSetup view={view} onAsk={onAsk} />
+      {view.lastFailure && (
+        <Notice>
+          The last check, {formatDateTime(view.lastFailure.at, format)}, didn't work.{' '}
+          {view.lastFailure.reason} If it happens again, reconnect this Gmail account on the Apps
+          page.
+        </Notice>
+      )}
       {run ? (
         <>
           <p className="jobs-meta">
-            Last run {formatDateTime(run.at, format)}:{' '}
+            {view.lastFailure ? 'Last good check' : 'Last run'} {formatDateTime(run.at, format)}:{' '}
             {run.counts.emails
               ? `${run.counts.emails} ${run.counts.emails === 1 ? 'email' : 'emails'}${counts.length ? `, ${counts.join(', ')}` : ''}.`
               : 'no new job mail.'}

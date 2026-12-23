@@ -279,7 +279,7 @@ It reads no other email for this, and it never replies to one, messages anyone, 
 
 ### The mailbox
 
-Nod reads job mail only in the Gmail account you linked to LinkedIn. Choose it once on the **Sources** tab, under **Job mail**, or tell Nod in chat. Nod never guesses it, even when you have one Gmail account connected. Until the account is chosen and the schedule is on, **Get started** at the top of the page keeps the step, because job mail is the main way Nod notices an accept.
+Nod reads job mail only in the Gmail account you linked to LinkedIn. Choose it once on the **Sources** tab, under **Job mail**, or tell Nod in chat. Nod never guesses it, even when you have one Gmail account connected. Until the account is chosen and the schedule is on, **Get started** at the top of the page keeps the step, because job mail is the main way Nod notices an accept. When a check can't read the mailbox, **Job mail** on the **Sources** tab says when and why, until a check works again.
 
 ### The Job mail schedule
 

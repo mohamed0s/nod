@@ -6742,6 +6742,32 @@ test(
           await s.app.close();
         });
 
+        await t.test('a job mail check Gmail refuses is shown until one works', async () => {
+          let refused = true;
+          const y = owner('synthetic-owner-y', false, {
+            mailboxes: async () => [{ id: 'gmail-y', address: 'sam@example.test' }],
+            mail: {
+              list: async () => {
+                if (refused) throw new Error('Gmail answered with HTTP 401 (authError).');
+                return { ids: [], more: false };
+              },
+              read: async () => [],
+            },
+          });
+          await y.app.ready();
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-y', revision: 0 }, y);
+          const check = async () => y.jobs.execute(await turn(y, 'user'), { action: 'match_mail' });
+          const view = async (side = y) => body('GET', '/api/jobs/mail', undefined, side);
+          await assert.rejects(check(), /HTTP 401 \(authError\)/);
+          assert.match((await view()).lastFailure.reason, /HTTP 401 \(authError\)/);
+          assert.equal((await view(p)).lastFailure, null);
+          refused = false;
+          await check();
+          assert.equal((await view()).lastFailure, null);
+          assert.ok((await view()).lastRun.at);
+          await y.app.close();
+        });
+
         await t.test('an accept Nod couldn’t match waits for the owner', async () => {
           const inbox: Array<{ id: string; name: string; at: number }> = [];
           const u = owner('synthetic-owner-u', false, {

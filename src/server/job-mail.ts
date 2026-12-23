@@ -16,6 +16,7 @@ import {
   jobMailCounts,
   type JobFunnel,
   type JobMailCount,
+  type JobMailFailure,
   type JobMailRun,
   type JobMailView,
   type JobReport,
@@ -43,6 +44,7 @@ export const jobMailTables = `
   ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS mail_revision integer NOT NULL DEFAULT 0;
   ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS mail_offered_at timestamptz;
   ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS mail_run jsonb;
+  ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS mail_failure jsonb;
   ALTER TABLE job_profile ADD COLUMN IF NOT EXISTS report_offered_at timestamptz;
   ALTER TABLE job_people ADD COLUMN IF NOT EXISTS follow_up text CHECK (follow_up IN ('done','dismissed'));
   ALTER TABLE job_people ADD COLUMN IF NOT EXISTS follow_up_at timestamptz;
@@ -662,8 +664,9 @@ export function createJobMail(options: {
               pendingOlder?: number | null;
             })
           | null;
+        mail_failure: JobMailFailure | null;
       }>(
-        'SELECT mail_account,mail_schedule_id,mail_revision,mail_offered_at,report_offered_at,mail_run FROM job_profile WHERE owner_id=$1',
+        'SELECT mail_account,mail_schedule_id,mail_revision,mail_offered_at,report_offered_at,mail_run,mail_failure FROM job_profile WHERE owner_id=$1',
         [ownerId],
       )
     ).rows[0];
@@ -674,7 +677,19 @@ export function createJobMail(options: {
       offeredAt: row?.mail_offered_at ?? null,
       reportOfferedAt: row?.report_offered_at ?? null,
       run: row?.mail_run ?? null,
+      failure: row?.mail_failure ?? null,
     };
+  }
+
+  async function unread(reason: string) {
+    const failed: JobMailFailure = { at: new Date().toISOString(), reason };
+    await pool.query(
+      `INSERT INTO job_profile(owner_id,mail_failure) VALUES($1,$2)
+       ON CONFLICT (owner_id) DO UPDATE SET mail_failure=$2`,
+      [ownerId, JSON.stringify(failed)],
+    );
+    options.changed();
+    return failure(reason, 502);
   }
 
   async function mailboxes() {
@@ -1020,7 +1035,7 @@ export function createJobMail(options: {
         return await reader.list(account, query, mostListed, stop);
       } catch (error) {
         if (signal?.aborted) throw error;
-        throw failure(`Nod couldn't search the job mail account: ${message(error)}`, 502);
+        throw await unread(`Nod couldn't search the job mail account: ${message(error)}`);
       }
     };
     const newest = await listIds(window.query);
@@ -1048,7 +1063,7 @@ export function createJobMail(options: {
       read = chosen.length ? await options.mail.read(state.account, chosen, stop) : [];
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw failure(`Nod couldn't read the job mail: ${message(error)}`, 502);
+      throw await unread(`Nod couldn't read the job mail: ${message(error)}`);
     }
     const mails = read
       .filter((entry) => chosen.includes(entry.id))
@@ -1408,7 +1423,7 @@ export function createJobMail(options: {
         };
         await client.query(
           `INSERT INTO job_profile(owner_id,mail_run) VALUES($1,$2)
-           ON CONFLICT (owner_id) DO UPDATE SET mail_run=$2`,
+           ON CONFLICT (owner_id) DO UPDATE SET mail_run=$2,mail_failure=NULL`,
           [ownerId, JSON.stringify(run)],
         );
       },
@@ -1450,6 +1465,7 @@ export function createJobMail(options: {
       lastRun: state.run
         ? { at: state.run.at, counts: state.run.counts, reasons: state.run.reasons }
         : null,
+      lastFailure: state.failure,
     };
   }
 
