@@ -153,7 +153,7 @@ export default function WorkspaceView({
   const bots = state?.bots ?? [];
   const openBot = bots.find((bot) => bot.id === openBotId);
   const chatBots = useMemo(
-    () => (openBot?.room ? roomBots(openBot) : bots),
+    () => (openBot?.room ? roomBots(openBot) : bots.filter((bot) => !bot.room)),
     [state?.bots, openBotId],
   );
   const shownBot = useRef<string | undefined>(undefined);
