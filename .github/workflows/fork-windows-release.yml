@@ -11,6 +11,11 @@ on:
         type: string
         required: false
         default: ''
+      publish:
+        description: Publish the release. Turn it off to only build and check the files, from any branch.
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -22,7 +27,9 @@ concurrency:
 jobs:
   plan:
     name: Choose the version and the runtime
-    if: github.repository != 'n8n-io/nod' && github.ref == 'refs/heads/mine'
+    if: >-
+      github.repository != 'n8n-io/nod' &&
+      (github.ref == 'refs/heads/mine' || (github.event_name == 'workflow_dispatch' && !inputs.publish))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -177,6 +184,7 @@ jobs:
   publish:
     name: Publish the release on this fork
     needs: [plan, windows]
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
