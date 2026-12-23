@@ -8075,6 +8075,54 @@ test(
         },
       );
       await t.test(
+        'a schedule that follows a bot runs as Nod with that bot’s instructions, until the bot is removed',
+        async () => {
+          await waitFor(settledThread);
+          const run = dependencies.runTurn;
+          const [bot, schedule] = [randomUUID(), randomUUID()];
+          const contexts: RuntimeContext[] = [];
+          const start = () =>
+            thread.enqueueTurn('Synthetic morning report', {
+              source: 'schedule',
+              sourceId: `schedule:${schedule}:${randomUUID()}`,
+              channel: 'web',
+              background: true,
+            });
+          try {
+            await db.pool.query('ALTER TABLE schedules ADD COLUMN IF NOT EXISTS guide_bot_id uuid');
+            await db.pool.query(
+              `INSERT INTO bots(id,owner_id,name,job,instructions,model,uid) VALUES($1,$2,'Woody','Bills','Keep it short.','{}',100009)`,
+              [bot, ownerId],
+            );
+            await db.pool.query(
+              `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,next_run_at,guide_bot_id)
+               VALUES($1,$2,'Synthetic report','Synthetic morning report','0 8 * * *','Europe/Lisbon',now()+interval '1 day',$3)`,
+              [schedule, ownerId, bot],
+            );
+            dependencies.runTurn = async (context) => {
+              contexts.push(context);
+              return { status: 'succeeded' };
+            };
+            await start();
+            await waitFor(async () => contexts.length === 1 && (await settledThread()));
+            assert.equal(contexts[0]!.bot, undefined);
+            assert.deepEqual(contexts[0]!.scheduleBot, {
+              name: 'Woody',
+              job: 'Bills',
+              instructions: 'Keep it short.',
+            });
+            await db.pool.query('UPDATE bots SET archived_at=now() WHERE id=$1', [bot]);
+            await start();
+            await waitFor(async () => contexts.length === 2 && (await settledThread()));
+            assert.equal(contexts[1]!.scheduleBot, undefined);
+          } finally {
+            dependencies.runTurn = run;
+            await db.pool.query('DELETE FROM schedules WHERE id=$1', [schedule]);
+            await db.pool.query('DELETE FROM bots WHERE id=$1', [bot]);
+          }
+        },
+      );
+      await t.test(
         'handoff 1A: partial-outcome fan-out wakes coordinator after lease-expiry sweep on last child',
         async () => {
           await waitFor(settledThread);

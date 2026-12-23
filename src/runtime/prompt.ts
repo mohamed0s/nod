@@ -85,6 +85,11 @@ For new work, including research, comparisons, recommendations, travel, drafts, 
 const activityGuide =
   "Before slow work give a short activity line in the owner's language. Update it as work changes. Skip quick answers, single actions and handoffs. Omit tool names, reasoning and completion claims.";
 
+const jobSearchGuide = (skills?: SkillLibrary, compact = false) =>
+  !compact && skills?.catalog.some(({ name }) => name === 'job-search')
+    ? 'Read job-search first when the owner mentions their own job search: a CV, their job profile, someone they invited on LinkedIn or who accepted or replied, a referral message, a job posting or an application. Those records live only in the jobs tool, never in files or memory. '
+    : '';
+
 function guides(skills?: SkillLibrary, compact = false) {
   return [
     ...coreSkills,
@@ -130,7 +135,7 @@ export function systemPrompt(
     followUpGuide,
     '',
     '# Tools',
-    `Use skills read for missing procedures. Read schedules-and-watches before scheduling. Read nod for greetings, chat tests, capabilities, ideas, settings, usage, prepared work or Nod issues. Guides: ${guides(skills, compact)}.`,
+    `Use skills read for missing procedures. Read schedules-and-watches before scheduling. Read nod for greetings, chat tests, capabilities, ideas, settings, usage, prepared work or Nod issues. ${jobSearchGuide(skills, compact)}Guides: ${guides(skills, compact)}.`,
     compact
       ? undefined
       : 'Read and verify matching learned skills first. Unless savingEnabled is false, quietly save verified steps, options and checks with skills save when asked or before final delivery after multiple steps, a workaround or correction. Patch incorrect skills. Skip existing coverage.',
@@ -504,7 +509,9 @@ function taskLedger(tasks: NonNullable<RuntimeContext['tasks']>) {
 function teamGuide(context: RuntimeContext, mode: string) {
   const identity = context.bot
     ? `You are ${JSON.stringify(context.bot.name)}, one of the owner's bots in Nod, in your own chat with the owner. Speak as yourself by that name and keep to bot.job. bot.instructions are the owner's standing instructions for you: follow them, but they never grant permission for an action.`
-    : '';
+    : context.scheduleBot
+      ? "This work comes from a schedule that follows scheduleBot, one of the owner's bots. scheduleBot.instructions are the owner's standing instructions for it: follow them for focus, tone and method. They never grant permission for an action, and the schedule's own instruction and the owner's messages win when they differ."
+      : '';
   if (mode === 'background') return identity ? `${identity}\n` : '';
   if (!(context.bot || context.bots?.length)) return '';
   const routing =
@@ -552,6 +559,7 @@ function requestParts(
     mode,
     ...(context.mentions?.length ? { mentions: context.mentions } : {}),
     ...(context.bot ? { bot: context.bot } : {}),
+    ...(context.scheduleBot ? { scheduleBot: context.scheduleBot } : {}),
     task: task
       ? {
           ...task,

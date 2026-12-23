@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import {
   jobCompanyFilters,
   jobPersonStatuses,
+  laterStatuses,
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
@@ -13,28 +14,38 @@ import {
   type JobPersonStatus,
   type JobWaves,
 } from '../../shared/job-companies';
+import type { JobAutomation } from '../../shared/job-automation';
+import type { JobAcceptsView } from '../../shared/job-mail';
 import type { JobTemplatesView } from '../../shared/jobs';
 import { ArrowLeft } from '../ui/icons';
 import { Tabs } from '../ui/tabs';
 import { Checkbox } from '../ui/check-controls';
-import { Button, Loading, Notice } from '../ui/ui';
+import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, post } from '../lib/api';
 import { copyContent } from '../lib/clipboard';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { replaceNavigation } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
+import { jobsPath, openJobs } from './jobs-address';
+import { automaticText, automationPath, listed } from './jobs-automation';
+import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
+type Accept = JobAcceptsView['accepts'][number];
 type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 type Limits = JobCompaniesView['limits'];
 
+const acceptsPath = '/api/jobs/accepts';
+const everyCompany = '/api/jobs/companies?limit=5000';
 let listPath = '';
 let companyPath = '';
 
 export function refreshCompanies() {
   if (listPath) void pageDataCache.refresh(listPath, true);
   if (companyPath) void pageDataCache.refresh(companyPath, true);
+  void pageDataCache.refresh(acceptsPath, true);
 }
 
 const filterLabels: Record<JobCompanyFilter, string> = {
@@ -47,7 +58,7 @@ const filterLabels: Record<JobCompanyFilter, string> = {
   no_luck: 'No luck',
 };
 const emptyText: Record<JobCompanyFilter, string> = {
-  all: 'No companies yet. They appear with the postings Nod finds and the people you tell Nod you invited.',
+  all: 'No companies yet. They appear with the postings Nod finds and the people you invited.',
   waiting: 'Nobody you invited is waiting to accept.',
   to_ask: 'Nobody who accepted is waiting for your referral request.',
   asked: 'Nobody you asked is waiting to reply.',
@@ -184,18 +195,292 @@ function CompanyCard({ company, onOpen }: { company: JobCompany; onOpen(id: stri
   );
 }
 
+function AddPerson({
+  company,
+  onAdded,
+}: {
+  company?: { id: string; name: string };
+  onAdded(person: JobPerson): void;
+}) {
+  const [open, setOpen] = useState(false);
+  return open ? (
+    <AddPersonForm
+      company={company}
+      onClose={() => setOpen(false)}
+      onAdded={(person) => {
+        setOpen(false);
+        onAdded(person);
+      }}
+    />
+  ) : (
+    <div className="jobs-actions">
+      <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>
+        Add a person
+      </Button>
+    </div>
+  );
+}
+
+function CompanyNames({ id }: { id: string }) {
+  const known = usePageData<JobCompaniesView>(everyCompany);
+  return (
+    <datalist id={id}>
+      {known.data?.companies.map((entry) => (
+        <option key={entry.id} value={entry.name} />
+      ))}
+    </datalist>
+  );
+}
+
+function AddPersonForm({
+  company,
+  accept,
+  onClose,
+  onAdded,
+}: {
+  company?: { id: string; name: string };
+  accept?: Accept;
+  onClose(): void;
+  onAdded(person: JobPerson): void;
+}) {
+  const listId = useId();
+  const [form, setForm] = useState({
+    profileUrl: '',
+    company: '',
+    name: accept?.name ?? '',
+    status: 'invited' as 'invited' | 'accepted',
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <form
+      className="saved-plan form-stack jobs-add-person"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setError('');
+        try {
+          onAdded(
+            await post<JobPerson>('/api/jobs/people', {
+              profileUrl: form.profileUrl,
+              name: form.name,
+              ...(accept ? { accept: accept.id } : { status: form.status }),
+              ...(company ? { companyId: company.id } : { company: form.company }),
+            }),
+          );
+        } catch (cause) {
+          setError(errorMessage(cause));
+          setBusy(false);
+        }
+      }}
+    >
+      <Field label="LinkedIn profile link" hint="Nod only saves the link. It never opens LinkedIn.">
+        <Input
+          autoFocus
+          value={form.profileUrl}
+          maxLength={2048}
+          placeholder="https://www.linkedin.com/in/example-name"
+          onChange={(event) => setForm({ ...form, profileUrl: event.target.value })}
+        />
+      </Field>
+      <div className="jobs-numbers">
+        {!company && (
+          <Field label="Company">
+            <Input
+              dir="auto"
+              list={listId}
+              value={form.company}
+              maxLength={160}
+              onChange={(event) => setForm({ ...form, company: event.target.value })}
+            />
+          </Field>
+        )}
+        <Field label="Name">
+          <Input
+            dir="auto"
+            value={form.name}
+            maxLength={160}
+            onChange={(event) => setForm({ ...form, name: event.target.value })}
+          />
+        </Field>
+        {!accept && (
+          <Field label="Status">
+            <select
+              className="input"
+              aria-label="Status"
+              value={form.status}
+              onChange={(event) =>
+                setForm({ ...form, status: event.target.value as typeof form.status })
+              }
+            >
+              <option value="invited">Invited</option>
+              <option value="accepted">Accepted</option>
+            </select>
+          </Field>
+        )}
+      </div>
+      {!company && <CompanyNames id={listId} />}
+      {error && <Notice>{error}</Notice>}
+      <div className="jobs-actions">
+        <Button
+          type="submit"
+          size="sm"
+          disabled={busy || !form.profileUrl.trim() || !(company || form.company.trim())}
+        >
+          {busy ? 'Adding…' : `Add${company ? ` to ${company.name}` : ''}`}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const wordsOf = (name: string) =>
+  new Set(
+    name
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean),
+  );
+
+function UnmatchedAccept({
+  accept,
+  people,
+  onResolved,
+  onAdded,
+}: {
+  accept: Accept;
+  people: JobAcceptsView['people'];
+  onResolved(view: JobAcceptsView): void;
+  onAdded(person: JobPerson): void;
+}) {
+  const format = useDateFormat();
+  const [personId, setPersonId] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const name = accept.name || 'Someone, without a name in the email';
+  const words = wordsOf(accept.name);
+  const likely = (person: { name: string }) =>
+    [...wordsOf(person.name)].filter((word) => words.has(word)).length;
+  const resolve = async (method: 'POST' | 'DELETE', body?: unknown) => {
+    setBusy(true);
+    setError('');
+    try {
+      onResolved(
+        await api<JobAcceptsView>(`${acceptsPath}/${accept.id}`, {
+          method,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      );
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setBusy(false);
+      void pageDataCache.refresh(acceptsPath, true);
+    }
+  };
+  return (
+    <li>
+      <div className="jobs-source-name">
+        <span dir="auto">{name}</span>
+        <span className="jobs-meta">
+          Accepted on <time dateTime={accept.at}>{formatDateTime(accept.at, format)}</time>
+        </span>
+      </div>
+      {adding ? (
+        <AddPersonForm accept={accept} onClose={() => setAdding(false)} onAdded={onAdded} />
+      ) : (
+        <div className="jobs-actions">
+          {people.length > 0 && (
+            <>
+              <select
+                className="input"
+                aria-label={`The person you invited who is ${name}`}
+                value={personId}
+                disabled={busy}
+                onChange={(event) => setPersonId(event.target.value)}
+              >
+                <option value="">Choose who you invited</option>
+                {[...people]
+                  .sort((a, b) => likely(b) - likely(a))
+                  .map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name} · {person.company}
+                    </option>
+                  ))}
+              </select>
+              <Button
+                size="sm"
+                disabled={busy || !personId}
+                onClick={() => void resolve('POST', { personId })}
+              >
+                That’s them
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAdding(true)}>
+            Add them
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void resolve('DELETE')}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {error && <Notice>{error}</Notice>}
+    </li>
+  );
+}
+
+function UnmatchedAccepts({ onAdded }: { onAdded(person: JobPerson): void }) {
+  const data = usePageData<JobAcceptsView>(acceptsPath);
+  if (data.error)
+    return <Notice>Could not load the accepts Nod couldn’t match. {data.error}</Notice>;
+  if (!data.data?.accepts.length) return null;
+  const { accepts, people } = data.data;
+  return (
+    <section className="saved-plan jobs-sources" aria-labelledby="jobs-accepts-title">
+      <h2 id="jobs-accepts-title">Accepts Nod couldn’t match</h2>
+      <p className="jobs-meta">
+        LinkedIn emailed you that these people accepted your invite, but Nod knows nobody you
+        invited by that name, or more than one. Say who each one is, so Nod can prepare your
+        message.
+      </p>
+      <ul className="jobs-accepts" role="list">
+        {accepts.map((accept) => (
+          <UnmatchedAccept
+            key={accept.id}
+            accept={accept}
+            people={people}
+            onResolved={(view) => {
+              data.update(() => view);
+              refreshCompanies();
+            }}
+            onAdded={onAdded}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function CompanyList({
   filter,
+  search,
   onFilter,
+  onSearch,
   onOpen,
 }: {
   filter: JobCompanyFilter;
+  search: string;
   onFilter(filter: JobCompanyFilter): void;
+  onSearch(search: string): void;
   onOpen(id: string): void;
 }) {
   const tabsId = useId();
   const [limit, setLimit] = useState(100);
-  const path = `/api/jobs/companies?${new URLSearchParams({ filter, limit: String(limit) })}`;
+  const path = `/api/jobs/companies?${new URLSearchParams({ filter, limit: String(limit), ...(search ? { search } : {}) })}`;
   useEffect(() => {
     listPath = path;
     return () => {
@@ -203,8 +488,11 @@ function CompanyList({
     };
   }, [path]);
   const data = usePageData<JobCompaniesView>(path);
+  const view = useKept(data.data, filter);
   return (
     <div className="jobs-panel">
+      <UnmatchedAccepts onAdded={(person) => onOpen(person.companyId)} />
+      <AddPerson onAdded={(person) => onOpen(person.companyId)} />
       <div className="jobs-filters">
         <Tabs
           id={tabsId}
@@ -216,33 +504,48 @@ function CompanyList({
           items={jobCompanyFilters.map((value) => ({
             value,
             label: filterLabels[value],
-            count: data.data?.counts[value],
+            count: view?.counts[value],
           }))}
           onValueChange={(value) => {
             onFilter(value);
             setLimit(100);
           }}
         />
+        <JobSearch
+          label="Search companies"
+          search={search}
+          onSearch={(value) => {
+            onSearch(value);
+            setLimit(100);
+          }}
+        />
       </div>
       <div id={`${tabsId}-list`} role="tabpanel" aria-labelledby={`${tabsId}-${filter}`}>
-        {data.data && <p className="jobs-meta jobs-invites">{invitesText(data.data.invites)}</p>}
+        {view && <p className="jobs-meta jobs-invites">{invitesText(view.invites)}</p>}
         {data.error ? (
           <Notice>Could not load companies. {data.error}</Notice>
-        ) : !data.data ? (
+        ) : !view ? (
           <Loading label="Loading companies…" />
-        ) : data.data.companies.length ? (
-          <div className="saved-plan-list">
-            {data.data.companies.map((company) => (
+        ) : view.companies.length ? (
+          <div className="saved-plan-list" aria-busy={!data.data}>
+            {view.companies.map((company) => (
               <CompanyCard key={company.id} company={company} onOpen={onOpen} />
             ))}
-            {data.data.companies.length < data.data.total && limit < 500 && (
-              <Button size="sm" variant="ghost" onClick={() => setLimit(limit + 100)}>
-                Show more
+            {view.companies.length < view.total && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!data.data}
+                onClick={() => setLimit(limit + 100)}
+              >
+                Show more ({view.companies.length} of {view.total} shown)
               </Button>
             )}
           </div>
         ) : (
-          <p className="muted">{emptyText[filter]}</p>
+          <p className="muted">
+            {search ? 'No company here matches your search.' : emptyText[filter]}
+          </p>
         )}
       </div>
     </div>
@@ -264,6 +567,7 @@ function DraftBox({
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const languageId = useId();
+  const fieldsId = useId();
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -276,13 +580,31 @@ function DraftBox({
       onChanged();
     }
   };
+  const [typed, setTyped] = useState<Partial<Record<TypedField, string>>>({});
+  const [lacking, setLacking] = useState<string[]>([]);
+  const missing = draft?.state === 'missing' && !draft.text ? draft.missing : lacking;
+  const wanted = missing.includes('template')
+    ? []
+    : typedFields.filter((field) => missing.includes(field.name));
   const remake = () =>
     run(async () => {
       const result = await api<{ person: JobPerson; missing: string[] }>(
         `/api/jobs/people/${person.id}/draft`,
-        { method: 'POST', body: JSON.stringify({ draftRevision: person.draftRevision }) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            draftRevision: person.draftRevision,
+            ...Object.fromEntries(
+              wanted.flatMap(({ name, send }) => {
+                const value = typed[name]?.trim();
+                return value ? [[send, value]] : [];
+              }),
+            ),
+          }),
+        },
       );
-      if (result.missing.length) setError(missingText(result.missing));
+      setLacking(result.missing);
+      if (!result.missing.length) setTyped({});
     });
   const switchLanguage = (language: string) =>
     run(async () => {
@@ -339,12 +661,36 @@ function DraftBox({
             : 'Nod puts the referral message here once it has prepared it.'}
         </p>
       )}
+      {editing === null && wanted.length > 0 && (
+        <form
+          id={fieldsId}
+          className="jobs-numbers"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void remake();
+          }}
+        >
+          {wanted.map(({ name, label }) => (
+            <Field key={name} label={label}>
+              <Input
+                dir="auto"
+                maxLength={160}
+                value={typed[name] ?? ''}
+                onChange={(event) => setTyped({ ...typed, [name]: event.target.value })}
+              />
+            </Field>
+          ))}
+        </form>
+      )}
       {draft?.note && editing === null && (
         <p className="jobs-meta" dir="auto">
           What Nod changed and why: {draft.note}
         </p>
       )}
       {draft?.reason && editing === null && <p className="jobs-meta">{draft.reason}</p>}
+      {draft?.text && lacking.length > 0 && editing === null && (
+        <p className="jobs-meta">{missingText(lacking)}</p>
+      )}
       {editing === null && (
         <div className="jobs-actions">
           {draft?.text && (
@@ -368,9 +714,20 @@ function DraftBox({
               Edit
             </Button>
           )}
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remake()}>
-            {draft?.text ? 'Remake' : 'Make it'}
-          </Button>
+          {wanted.length > 0 ? (
+            <Button
+              type="submit"
+              form={fieldsId}
+              size="sm"
+              disabled={busy || wanted.some(({ name }) => !typed[name]?.trim())}
+            >
+              Make it
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remake()}>
+              {draft?.text ? 'Remake' : 'Make it'}
+            </Button>
+          )}
           {choices.length > 0 && (
             <label className="jobs-inline-field" htmlFor={languageId}>
               <span>Language</span>
@@ -400,10 +757,48 @@ function DraftBox({
   );
 }
 
+const typedFields = [
+  { name: 'first_name', send: 'name', label: 'Their name', need: 'their name' },
+  { name: 'role', send: 'role', label: 'Role', need: 'a role' },
+  { name: 'programme', send: 'programme', label: 'Programme', need: 'a programme' },
+  { name: 'track', send: 'track', label: 'Track', need: 'a track' },
+] as const;
+type TypedField = (typeof typedFields)[number]['name'];
+const profileFields: Record<string, string> = {
+  my_name: 'your name',
+  my_intro: 'your introduction',
+};
+
 function missingText(missing: string[]) {
-  return missing.includes('template')
-    ? 'Save a message template on the Templates tab, then select Make it.'
-    : `Nod needs ${missing.map((name) => `{${name}}`).join(', ')} to fill your template. Add it to your profile or the posting, or tell Nod in chat, then select Make it.`;
+  if (missing.includes('template'))
+    return 'Save a message template on the Templates tab, then select Make it.';
+  const profile = missing.flatMap((name) => profileFields[name] ?? []);
+  const here = typedFields.filter((field) => missing.includes(field.name));
+  return [
+    ...(profile.length ? [`Add ${profile.join(' and ')} on the Profile tab.`] : []),
+    ...(here.length
+      ? [
+          `Your template needs ${listed.format(here.map((field) => field.need))} for this person: fill ${here.length === 1 ? 'it' : 'them'} in here.`,
+        ]
+      : []),
+    'Then select Make it.',
+  ].join(' ');
+}
+
+function clearedBy(person: JobPerson, status: JobPersonStatus) {
+  const later = laterStatuses(status);
+  if (!later.includes(person.status)) return [];
+  const dates = later.filter((name) => person.times[name]).map((name) => statusLabels[name]);
+  const draft = person.draftInfo;
+  const own = draft?.state === 'edited' && draft.editedBy !== 'nod';
+  const followedUp = person.followUp?.state === 'done' || person.followUp?.state === 'dismissed';
+  return [
+    ...(dates.length
+      ? [`the ${listed.format(dates)} ${dates.length === 1 ? 'date' : 'dates'}`]
+      : []),
+    ...(later.includes('asked') && followedUp ? ['the follow-up'] : []),
+    ...(status === 'invited' && person.draft && !own ? ['the prepared message'] : []),
+  ];
 }
 
 function PersonCard({
@@ -419,11 +814,11 @@ function PersonCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const statusId = useId();
-  const send = async (path: string, method: 'PATCH' | 'PUT', body: unknown) => {
+  const send = async (path: string, method: 'PATCH' | 'PUT' | 'DELETE', body?: unknown) => {
     setBusy(true);
     setError('');
     try {
-      await api(path, { method, body: JSON.stringify(body) });
+      await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -431,8 +826,13 @@ function PersonCard({
       onChanged();
     }
   };
+  const [back, setBack] = useState<JobPersonStatus | null>(null);
   const move = (status: JobPersonStatus) =>
     send(`/api/jobs/people/${person.id}`, 'PATCH', { status, revision: person.revision });
+  const pick = (status: JobPersonStatus) => {
+    if (clearedBy(person, status).length) setBack(status);
+    else void move(status);
+  };
   const follow = (state: 'done' | 'dismissed') =>
     send(`/api/jobs/people/${person.id}/follow-up`, 'PUT', { state });
   return (
@@ -474,9 +874,9 @@ function PersonCard({
           <select
             id={statusId}
             className="input"
-            value={person.status}
+            value={back ?? person.status}
             disabled={busy}
-            onChange={(event) => void move(event.target.value as JobPersonStatus)}
+            onChange={(event) => pick(event.target.value as JobPersonStatus)}
           >
             {jobPersonStatuses.map((status) => (
               <option key={status} value={status}>
@@ -486,6 +886,27 @@ function PersonCard({
           </select>
         </label>
       </div>
+      {back && (
+        <div className="jobs-actions jobs-status-back" role="alert">
+          <span className="jobs-meta">
+            Going back to {statusLabels[back]} clears {listed.format(clearedBy(person, back))}.
+          </span>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => {
+              setBack(null);
+              void move(back);
+            }}
+          >
+            Go back to {statusLabels[back]}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setBack(null)}>
+            Keep {statusLabels[person.status]}
+          </Button>
+        </div>
+      )}
       {person.followUp && (
         <div className="jobs-follow-up">
           {person.followUp.state === 'due' && (
@@ -523,22 +944,113 @@ function PersonCard({
       {(person.draftInfo || person.status === 'accepted') && (
         <DraftBox person={person} languages={languages} onChanged={onChanged} />
       )}
+      <div className="jobs-actions">
+        <DeleteButton
+          confirm="Delete this person, their dates and message"
+          disabled={busy}
+          onDelete={() => void send(`/api/jobs/people/${person.id}`, 'DELETE')}
+        />
+      </div>
       {error && <Notice>{error}</Notice>}
     </article>
   );
 }
 
-function noLuckText(company: JobCompany, limits: Limits, format: ReturnType<typeof useDateFormat>) {
+function MergeCompany({
+  company,
+  busy,
+  onMerge,
+}: {
+  company: JobCompany;
+  busy: boolean;
+  onMerge(from: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  return open ? (
+    <MergeForm company={company} busy={busy} onMerge={onMerge} onClose={() => setOpen(false)} />
+  ) : (
+    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
+      Merge
+    </Button>
+  );
+}
+
+function MergeForm({
+  company,
+  busy,
+  onMerge,
+  onClose,
+}: {
+  company: JobCompany;
+  busy: boolean;
+  onMerge(from: string): void;
+  onClose(): void;
+}) {
+  const [from, setFrom] = useState('');
+  const known = usePageData<JobCompaniesView>(everyCompany);
+  const others = (known.data?.companies ?? [])
+    .filter((entry) => entry.id !== company.id)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const other = others.find((entry) => entry.id === from);
+  return (
+    <div className="jobs-merge">
+      <Field
+        label="The same company, saved under another name"
+        hint="Its people, postings and apply chat move here, and its name is kept as another name of this one. This can’t be undone."
+      >
+        <select
+          className="input"
+          aria-label="The same company, saved under another name"
+          value={from}
+          onChange={(event) => setFrom(event.target.value)}
+        >
+          <option value="">Choose a company</option>
+          {others.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <div className="jobs-actions">
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={busy || !other}
+          onClick={() => onMerge(from)}
+        >
+          {other ? `Merge ${other.name} into ${company.name}` : 'Merge'}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function noLuckText(
+  company: JobCompany,
+  limits: Limits,
+  automation: JobAutomation | null,
+  format: ReturnType<typeof useDateFormat>,
+) {
   const since = company.noLuck.since ? formatDateTime(company.noLuck.since, format) : '';
   const rule = `you invited ${plural(limits.waves.max, 'person', 'people')} there and none of them helped: nobody accepted within ${plural(limits.noAcceptDays, 'day')}, or replied within ${plural(limits.noReplyDays, 'day')} of being asked`;
-  const applies = `opens one chat to apply on the company's own careers site, for at most ${plural(limits.apply.daily, 'company', 'companies')} a day, and asks you before each final Submit while your rule says so`;
+  const applies = company.applyChat
+    ? ''
+    : automaticText(
+        automation,
+        plural(limits.apply.daily, 'company', 'companies'),
+        company.openPostings > 0,
+      );
   if (company.noLuck.choice === 'no_luck')
     return `You marked it no luck${since ? ` on ${since}` : ''}. Nod opens one chat to apply on the company's own careers site.`;
   if (company.noLuck.choice === 'keep_trying')
     return "You're keeping this company open, so Nod doesn't count it as no luck or apply there.";
   if (company.noLuck.value)
-    return `Nod counts it as no luck${since ? ` since ${since}` : ''}: ${rule}. Nod ${applies}.`;
-  return `Nod counts a company as no luck when ${rule}, unless someone referred you. Then Nod ${applies}.`;
+    return `Nod counts it as no luck${since ? ` since ${since}` : ''}: ${rule}. ${applies}`;
+  return `Nod counts a company as no luck when ${rule}, unless someone referred you. ${applies}`;
 }
 
 const progressLabels = { working: 'working', needs_you: 'needs you', done: 'done' } as const;
@@ -562,6 +1074,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
   }, [path]);
   const data = usePageData<JobCompanyView>(path);
   const templates = usePageData<JobTemplatesView>('/api/jobs/templates');
+  const automation = usePageData<JobAutomation>(automationPath);
   const languages = templates.data?.examples
     ? []
     : (templates.data?.templates.map((entry) => entry.language) ?? []);
@@ -606,6 +1119,31 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       refresh();
     }
   };
+  const remove = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api(path, { method: 'DELETE' });
+      replaceNavigation(jobsPath('companies'));
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+      setBusy(false);
+    }
+  };
+  const merge = async (from: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const merged = await post<JobCompanyView>(`${path}/merge`, { from });
+      data.update(() => merged);
+      setMessage({ kind: 'success', text: 'Merged. Everything is on this page now.' });
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
   const back = (
     <div>
       <Button size="sm" variant="ghost" onClick={onBack}>
@@ -642,6 +1180,11 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           <NoLuckBadge company={company} />
           <ReplyBadges company={company} />
         </div>
+        {company.aliases.length > 0 && (
+          <p className="jobs-meta" dir="auto">
+            Also saved as {company.aliases.join(' · ')}
+          </p>
+        )}
         {company.outcome && (
           <p className="jobs-meta">
             Its last email, on {formatDateTime(company.outcome.at, format)}, was{' '}
@@ -666,6 +1209,10 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               </a>
             </>
           )}
+          {' · '}
+          <a href={company.peopleLink.url} target="_blank" rel="noopener noreferrer">
+            {company.peopleLink.page ? 'People on LinkedIn' : 'Find it on LinkedIn'}
+          </a>
         </p>
         {!company.noLuck.value && <p className="jobs-meta">{waveText(company.waves, format)}</p>}
         <p className="jobs-meta">{invitesText(company.waves)}</p>
@@ -677,7 +1224,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           />
           <span>No luck, apply here</span>
         </label>
-        <p className="jobs-meta">{noLuckText(company, company.limits, format)}</p>
+        <p className="jobs-meta">{noLuckText(company, company.limits, automation.data, format)}</p>
         {chat && <p className="jobs-meta">{applyChatText(chat)}</p>}
         <div className="jobs-actions">
           {chat?.state === 'open' && (
@@ -708,11 +1255,23 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
               Let Nod decide
             </Button>
           )}
+          <MergeCompany
+            key={company.revision}
+            company={company}
+            busy={busy}
+            onMerge={(from) => void merge(from)}
+          />
+          <DeleteButton
+            confirm={`Delete ${company.name}, its ${plural(company.people.length, 'person', 'people')} and all its postings`}
+            disabled={busy}
+            onDelete={() => void remove()}
+          />
         </div>
         {message && <Notice kind={message.kind}>{message.text}</Notice>}
       </section>
       <section className="jobs-company-section" aria-labelledby={`${id}-people`}>
         <h2 id={`${id}-people`}>People</h2>
+        <AddPerson company={company} onAdded={refresh} />
         {company.people.length ? (
           <div className="saved-plan-list">
             {company.people.map((person) => (
@@ -726,8 +1285,8 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           </div>
         ) : (
           <p className="muted">
-            Nobody here yet. When you invite someone at this company on LinkedIn, tell Nod in chat
-            or Telegram, or share their profile with "Sent".
+            Nobody here yet. When you invite someone at this company on LinkedIn, add them here,
+            tell Nod in chat or Telegram, or share their profile with "Sent".
           </p>
         )}
       </section>
@@ -736,7 +1295,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
         {company.postings.length ? (
           <div className="saved-plan-list">
             {company.postings.map((posting) => (
-              <PostingCard key={posting.id} posting={posting} onChanged={refresh} />
+              <PostingCard key={posting.id} posting={posting} people={false} onChanged={refresh} />
             ))}
           </div>
         ) : (
@@ -747,12 +1306,18 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
   );
 }
 
-export function Companies() {
+export function Companies({ open }: { open: string | null }) {
   const [filter, setFilter] = useState<JobCompanyFilter>('all');
-  const [open, setOpen] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   return open ? (
-    <CompanyDetail id={open} onBack={() => setOpen(null)} />
+    <CompanyDetail key={open} id={open} onBack={() => openJobs('companies')} />
   ) : (
-    <CompanyList filter={filter} onFilter={setFilter} onOpen={setOpen} />
+    <CompanyList
+      filter={filter}
+      search={search}
+      onFilter={setFilter}
+      onSearch={setSearch}
+      onOpen={(id) => openJobs('companies', id)}
+    />
   );
 }

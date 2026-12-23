@@ -14,6 +14,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { pageDataCache } from '../lib/page-data-cache';
+import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { JobMail, refreshJobMail } from './jobs-mail';
 
 type StatusFilter = JobPostingStatus | 'all';
@@ -67,18 +68,23 @@ function sourceText(source: JobPosting['sources'][number]) {
     : sourceLabels[source.kind];
 }
 
-export function PostingCard({ posting, onChanged }: { posting: JobPosting; onChanged(): void }) {
+export function PostingCard({
+  posting,
+  people = true,
+  onChanged,
+}: {
+  posting: JobPosting;
+  people?: boolean;
+  onChanged(): void;
+}) {
   const format = useDateFormat();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const move = async (status: JobPostingStatus) => {
+  const change = async (method: 'PATCH' | 'DELETE', body?: unknown) => {
     setBusy(true);
     setError('');
     try {
-      await send(`/api/jobs/postings/${posting.id}`, 'PATCH', {
-        status,
-        revision: posting.revision,
-      });
+      await send(`/api/jobs/postings/${posting.id}`, method, body);
       onChanged();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -87,6 +93,8 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
       setBusy(false);
     }
   };
+  const move = (status: JobPostingStatus) =>
+    change('PATCH', { status, revision: posting.revision });
   const place = [posting.company, posting.location].filter(Boolean).join(' · ');
   const programme = [posting.programme, posting.track].filter(Boolean).join(' · ');
   const note = posting.summary || posting.excerpt;
@@ -184,6 +192,15 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
             Apply chat
           </Button>
         )}
+        {people && posting.peopleLink && (
+          <Button
+            size="sm"
+            variant="secondary"
+            render={<a href={posting.peopleLink.url} target="_blank" rel="noopener noreferrer" />}
+          >
+            {posting.peopleLink.page ? 'People on LinkedIn' : 'Find the company on LinkedIn'}
+          </Button>
+        )}
         {posting.status !== 'shortlisted' && !applied && (
           <Button
             size="sm"
@@ -209,6 +226,11 @@ export function PostingCard({ posting, onChanged }: { posting: JobPosting; onCha
             Back to new
           </Button>
         )}
+        <DeleteButton
+          confirm="Delete this posting; scans won’t bring it back"
+          disabled={busy}
+          onDelete={() => void change('DELETE')}
+        />
       </div>
       {error && <Notice>{error}</Notice>}
     </article>
@@ -220,10 +242,13 @@ export function Postings() {
   const [status, setStatus] = useState<StatusFilter>('new');
   const [minScore, setMinScore] = useState('');
   const [source, setSource] = useState<JobSourceKind | ''>('');
+  const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(100);
+  const filtered = Boolean(minScore || source || search);
   const query = new URLSearchParams({ status, limit: String(limit) });
   if (minScore) query.set('minScore', minScore);
   if (source) query.set('source', source);
+  if (search) query.set('search', search);
   const path = `/api/jobs/postings?${query}`;
   useEffect(() => {
     postingsPath = path;
@@ -232,7 +257,8 @@ export function Postings() {
     };
   }, [path]);
   const data = usePageData<JobPostingsView>(path);
-  const counts = data.data?.counts;
+  const view = useKept(data.data, status);
+  const counts = view?.counts;
   const total = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : undefined;
   return (
     <div className="jobs-panel">
@@ -254,12 +280,24 @@ export function Postings() {
             setLimit(100);
           }}
         />
+        <JobSearch
+          label="Search title, company or place"
+          search={search}
+          onSearch={(value) => {
+            setSearch(value);
+            setLimit(100);
+          }}
+        />
         <div className="jobs-numbers">
           <Field label="Score">
             <select
               className="input"
+              aria-label="Score"
               value={minScore}
-              onChange={(event) => setMinScore(event.target.value)}
+              onChange={(event) => {
+                setMinScore(event.target.value);
+                setLimit(100);
+              }}
             >
               <option value="">Any score</option>
               <option value="3">3 or more</option>
@@ -269,8 +307,12 @@ export function Postings() {
           <Field label="Source">
             <select
               className="input"
+              aria-label="Source"
               value={source}
-              onChange={(event) => setSource(event.target.value as JobSourceKind | '')}
+              onChange={(event) => {
+                setSource(event.target.value as JobSourceKind | '');
+                setLimit(100);
+              }}
             >
               <option value="">Every source</option>
               {(Object.keys(sourceLabels) as JobSourceKind[]).map((kind) => (
@@ -285,24 +327,31 @@ export function Postings() {
       <div id={`${tabsId}-list`} role="tabpanel" aria-labelledby={`${tabsId}-${status}`}>
         {data.error ? (
           <Notice>Could not load postings. {data.error}</Notice>
-        ) : !data.data ? (
+        ) : !view ? (
           <Loading label="Loading postings…" />
-        ) : data.data.postings.length ? (
-          <div className="saved-plan-list">
-            {data.data.postings.map((posting) => (
+        ) : view.postings.length ? (
+          <div className="saved-plan-list" aria-busy={!data.data}>
+            {view.postings.map((posting) => (
               <PostingCard key={posting.id} posting={posting} onChanged={refreshPostings} />
             ))}
-            {data.data.postings.length < data.data.total && limit < 500 && !minScore && !source && (
-              <Button size="sm" variant="ghost" onClick={() => setLimit(limit + 100)}>
-                Show more
+            {view.postings.length < view.total && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!data.data}
+                onClick={() => setLimit(limit + 100)}
+              >
+                Show more ({view.postings.length} of {view.total} shown)
               </Button>
             )}
           </div>
         ) : (
           <p className="muted">
-            {status === 'new'
-              ? 'No new postings. The Job radar adds them each morning, or ask Nod to look for jobs.'
-              : 'No postings here.'}
+            {filtered
+              ? `No ${status === 'all' ? '' : `${statusLabels[status].toLowerCase()} `}postings match your search and filters.`
+              : status === 'new'
+                ? 'No new postings. The Job radar adds them each morning, or ask Nod to look for jobs.'
+                : 'No postings here.'}
           </p>
         )}
       </div>
@@ -310,13 +359,65 @@ export function Postings() {
   );
 }
 
-export function Sources() {
+function SourceRow({
+  name,
+  href,
+  detail,
+  enabled,
+  busy,
+  onEnabled,
+  onRemove,
+}: {
+  name: string;
+  href: string;
+  detail: string;
+  enabled: boolean;
+  busy: boolean;
+  onEnabled(enabled: boolean): void;
+  onRemove(): void;
+}) {
+  const [removing, setRemoving] = useState(false);
+  return (
+    <li>
+      <div className="jobs-source-name">
+        <a href={href} target="_blank" rel="noopener noreferrer" dir="auto">
+          {name}
+        </a>
+        <span className="jobs-meta">{detail}</span>
+      </div>
+      <div className="jobs-actions">
+        <Switch
+          checked={enabled}
+          aria-label={`Read ${name}`}
+          disabled={busy}
+          onCheckedChange={onEnabled}
+        />
+        {removing ? (
+          <>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={onRemove}>
+              Remove
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>
+              Keep
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>
+            Remove
+          </Button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function Sources({ onAsk }: { onAsk(text: string): void }) {
   const format = useDateFormat();
   const data = usePageData<JobSourcesView>(sourcesPath);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [removing, setRemoving] = useState('');
+  const [page, setPage] = useState({ url: '', company: '' });
   const act = async (key: string, run: () => Promise<unknown>) => {
     setBusy(key);
     setError('');
@@ -351,62 +452,33 @@ export function Sources() {
         {view.channels.length ? (
           <ul className="jobs-source-list" role="list">
             {view.channels.map((channel) => (
-              <li key={channel.name}>
-                <div className="jobs-source-name">
-                  <a
-                    href={`https://t.me/s/${channel.name}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    @{channel.name}
-                  </a>
-                  <span className="jobs-meta">
-                    {channel.lastError
-                      ? `Last read failed: ${channel.lastError}`
-                      : channel.lastReadAt
-                        ? `Read ${formatDateTime(channel.lastReadAt, format)}`
-                        : 'Not read yet'}
-                  </span>
-                </div>
-                <div className="jobs-actions">
-                  <Switch
-                    checked={channel.enabled}
-                    aria-label={`Read @${channel.name}`}
-                    disabled={Boolean(busy)}
-                    onCheckedChange={(enabled) =>
-                      void act(channel.name, () =>
-                        send(`/api/jobs/sources/telegram/${channel.name}`, 'PATCH', {
-                          enabled,
-                          revision: channel.revision,
-                        }),
-                      )
-                    }
-                  />
-                  {removing === channel.name ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        disabled={Boolean(busy)}
-                        onClick={() =>
-                          void act(channel.name, () =>
-                            send(`/api/jobs/sources/telegram/${channel.name}`, 'DELETE'),
-                          )
-                        }
-                      >
-                        Remove
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setRemoving('')}>
-                        Keep
-                      </Button>
-                    </>
-                  ) : (
-                    <Button size="sm" variant="ghost" onClick={() => setRemoving(channel.name)}>
-                      Remove
-                    </Button>
-                  )}
-                </div>
-              </li>
+              <SourceRow
+                key={channel.name}
+                name={`@${channel.name}`}
+                href={`https://t.me/s/${channel.name}`}
+                detail={
+                  channel.lastError
+                    ? `Last read failed: ${channel.lastError}`
+                    : channel.lastReadAt
+                      ? `Read ${formatDateTime(channel.lastReadAt, format)}`
+                      : 'Not read yet'
+                }
+                enabled={channel.enabled}
+                busy={Boolean(busy)}
+                onEnabled={(enabled) =>
+                  void act(channel.name, () =>
+                    send(`${sourcesPath}/telegram/${channel.name}`, 'PATCH', {
+                      enabled,
+                      revision: channel.revision,
+                    }),
+                  )
+                }
+                onRemove={() =>
+                  void act(channel.name, () =>
+                    send(`${sourcesPath}/telegram/${channel.name}`, 'DELETE'),
+                  )
+                }
+              />
             ))}
           </ul>
         ) : (
@@ -429,6 +501,70 @@ export function Sources() {
           </Field>
           <Button type="submit" size="sm" disabled={!name.trim() || Boolean(busy)}>
             {busy === 'add' ? 'Adding…' : 'Add'}
+          </Button>
+        </form>
+      </section>
+      <section className="saved-plan jobs-sources" aria-labelledby="jobs-pages-title">
+        <h2 id="jobs-pages-title">Careers pages</h2>
+        <p className="jobs-meta">
+          {view.switches.some((entry) => entry.key === 'scan' && entry.enabled)
+            ? 'Nod reads these company pages in each Job radar run, with the career sites and boards below. Add one by its link.'
+            : `Nod doesn't read these pages while "${switchLabels.scan.label}" is off below.`}
+        </p>
+        {view.pages.length ? (
+          <ul className="jobs-source-list" role="list">
+            {view.pages.map((entry) => (
+              <SourceRow
+                key={entry.id}
+                name={entry.company}
+                href={entry.url}
+                detail={entry.url.replace(/^https?:\/\/(?:www\.)?/, '')}
+                enabled={entry.enabled}
+                busy={Boolean(busy)}
+                onEnabled={(enabled) =>
+                  void act(entry.id, () =>
+                    send(`${sourcesPath}/pages/${entry.id}`, 'PATCH', {
+                      enabled,
+                      revision: entry.revision,
+                    }),
+                  )
+                }
+                onRemove={() =>
+                  void act(entry.id, () => send(`${sourcesPath}/pages/${entry.id}`, 'DELETE'))
+                }
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No careers pages yet.</p>
+        )}
+        <form
+          className="jobs-add-channel"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (await act('add-page', () => post(`${sourcesPath}/pages`, page)))
+              setPage({ url: '', company: '' });
+          }}
+        >
+          <Field label="Add a careers page">
+            <Input
+              value={page.url}
+              maxLength={2048}
+              placeholder="https://example.com/careers"
+              onChange={(event) => setPage({ ...page, url: event.target.value })}
+            />
+          </Field>
+          <Field label="Company">
+            <Input
+              dir="auto"
+              value={page.company}
+              maxLength={160}
+              placeholder="Nod takes it from the address"
+              onChange={(event) => setPage({ ...page, company: event.target.value })}
+            />
+          </Field>
+          <Button type="submit" size="sm" disabled={!page.url.trim() || Boolean(busy)}>
+            {busy === 'add-page' ? 'Adding…' : 'Add'}
           </Button>
         </form>
       </section>
@@ -467,7 +603,7 @@ export function Sources() {
           ))}
         </ul>
       </section>
-      <JobMail />
+      <JobMail onAsk={onAsk} />
     </div>
   );
 }

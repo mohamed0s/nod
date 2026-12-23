@@ -48,6 +48,12 @@ import {
 import { signInPage } from '../../shared/sign-in-page.ts';
 import type { PiModelCall, ModelRequestFacts } from './traces.ts';
 import {
+  lastModelPatience,
+  retryAfterHeader,
+  waitOutLimits,
+  type RequestPatience,
+} from './request-wait.ts';
+import {
   ModelRequestError,
   PreparationLimitError,
   type AgentSessionOptions,
@@ -1319,6 +1325,8 @@ export async function createPiModelRuntime(
     sharedSystemPrompt,
     helperContext,
     automatic = false,
+    patience = lastModelPatience,
+    waiting,
   }: {
     trace?: (call: PiModelCall) => void;
     readAudio?: AgentSessionOptions['readAudio'];
@@ -1326,6 +1334,8 @@ export async function createPiModelRuntime(
     sharedSystemPrompt?: string;
     helperContext?: () => string | undefined;
     automatic?: boolean;
+    patience?: RequestPatience;
+    waiting?: (model: string, ms: number) => void;
   } = {},
 ) {
   const subscription = access.method === 'subscription';
@@ -1500,6 +1510,7 @@ export async function createPiModelRuntime(
     const cacheWarm = options?.maxTokens === 1 && options.maxRetries === 0;
     let phase: ModelRequestFacts['requestPhase'] = 'prepare';
     let status: number | undefined;
+    let retryAfterMs: number | undefined;
     let transportCause: string | undefined;
     let requestFailure: ModelFailure | undefined;
     let completeRequest: ((error?: string, status?: number) => Promise<void>) | undefined;
@@ -1609,6 +1620,7 @@ export async function createPiModelRuntime(
               });
               phase = 'response';
               status = response.status;
+              retryAfterMs = retryAfterHeader(response.headers);
               return usage ? usage.response(response) : response;
             },
           }
@@ -1721,6 +1733,7 @@ export async function createPiModelRuntime(
             requestFacts.set(message, {
               requestPhase: phase,
               requestKind: cacheWarm ? 'cache_warm' : 'regular',
+              ...(event.type === 'error' && retryAfterMs ? { retryAfterMs } : {}),
               ...(event.type === 'error' && failure ? { failure } : {}),
             });
           }
@@ -1777,6 +1790,12 @@ export async function createPiModelRuntime(
     }
     return events;
   };
+  runtime.streamSimple = waitOutLimits(runtime.streamSimple, {
+    connection: access.connectionId ?? provider,
+    patience,
+    facts: (message) => requestFacts.get(message),
+    waiting,
+  }) as typeof runtime.streamSimple;
   const model = runtime.getModel(provider, access.definition.choice.id);
   if (!model) throw new Error('The selected model is unavailable. Refresh the model list.');
   return {

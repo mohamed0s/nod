@@ -18,8 +18,13 @@ import {
   jobPortalsSchema,
   jobProfileFields,
   jobProfilePatch,
+  brokenPlaceholders,
   jobProfileSchema,
   jobTemplateSchema,
+  missingProfile,
+  profileProblem,
+  storedProfile,
+  templateProblem,
   unknownPlaceholders,
   type JobCv,
   type JobProfile,
@@ -31,12 +36,20 @@ import {
 } from '../shared/jobs.ts';
 import type { ArtifactService } from './artifacts.ts';
 import { logFailure } from './failure-log.ts';
+import { createJobAccepts, jobAcceptTables } from './job-accepts.ts';
 import { createJobApply, entryStep, jobApplyTables, type Automatic } from './job-apply.ts';
-import { createJobCompanies, jobCompanyTables, linkPostings } from './job-companies.ts';
+import {
+  aliasCompanies,
+  createJobCompanies,
+  jobCompanyTables,
+  linkPostings,
+} from './job-companies.ts';
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
 import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } from './job-mail.ts';
+import { createCareersPages } from './job-pages.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
+import { createApplyRule, jobRuleTables } from './job-rule.ts';
 import { careerOpsFiles, scanConfig, scanSummary } from './jobs-files.ts';
 import { failure, parse, rootedIn as lineage, type Query, type TurnRef } from './jobs-shared.ts';
 import { lockKey } from './locks.ts';
@@ -78,6 +91,8 @@ export const jobTables = `
   ${jobMailTables}
   ${jobHelperTables}
   ${jobApplyTables}
+  ${jobRuleTables}
+  ${jobAcceptTables}
 `;
 
 export const exampleTemplates: JobTemplate[] = [
@@ -223,6 +238,8 @@ const toolInput = z.discriminatedUnion('action', [
       message: 'cv_main needs id or label.',
     }),
 ]);
+const inProfile = (issue: z.core.$ZodIssue) =>
+  issue.path[0] === 'profile' ? profileProblem(issue, issue.path.slice(1).map(String)) : undefined;
 const quietActions = new Set(['setup_status', 'cv_get', 'cv_file', 'sync']);
 
 type Actor = 'owner' | 'nod';
@@ -273,6 +290,9 @@ function cvKind(name: string, mimeType: string) {
   if (lower.endsWith('.docx')) return docx;
   return undefined;
 }
+
+const isPdf = (bytes: Buffer) => bytes.subarray(0, 1024).includes('%PDF-');
+const isZip = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04'));
 
 function uploadedPdf(row: CvRow) {
   return Boolean(row.file_name && cvKind(row.file_name, row.file_mime ?? '') === 'application/pdf');
@@ -380,14 +400,16 @@ export function createJobs(options: {
     );
   };
   const followUpDays = async (client: Query) => (await profileState(client)).profile.followUpDays;
+  const pages = createCareersPages({ pool, ownerId });
   const postings = createJobPostings({
     pool,
     ownerId,
+    pages,
     ...(options.workspace ? { read: options.workspace.read } : {}),
     ...(options.telegram ? { telegram: options.telegram } : {}),
     scanSummary: async (client) => {
       const state = await profileState(client);
-      return scanSummary(scanConfig(state.profile, state.portals));
+      return scanSummary(scanConfig(state.profile, state.portals, await pages.list(client)));
     },
     turnWrite,
     owned,
@@ -397,13 +419,7 @@ export function createJobs(options: {
     pool,
     ownerId,
     profile: async (client) => (await profileState(client)).profile,
-    templates: async (client) =>
-      (
-        await client.query<JobTemplate & { revision: number }>(
-          'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
-          [ownerId],
-        )
-      ).rows,
+    templates: savedTemplates,
     timeZone,
     ...(options.curator ? { curator: options.curator } : {}),
     ...(options.notify ? { notify: options.notify } : {}),
@@ -418,6 +434,7 @@ export function createJobs(options: {
     followUpDays,
     drafts,
     postings: postings.ofCompany,
+    removePostings: postings.remove,
     ...(options.startChat ? { startChat: options.startChat } : {}),
     ...(options.continueChat ? { continueChat: options.continueChat } : {}),
     turnWrite,
@@ -430,6 +447,18 @@ export function createJobs(options: {
     ...(options.automatic ? { automatic: options.automatic } : {}),
     lock,
     startAutomatic: companies.startAutomatic,
+    startsToday: companies.startsToday,
+    needs: async (client) => ({
+      cv: (await cvs(client)).some((row) => row.is_main && Boolean(row.markdown)),
+      missing: missingProfile((await profileState(client)).profile, []),
+    }),
+    rule: createApplyRule({
+      pool,
+      ownerId,
+      changed: notify,
+      ...(options.curator ? { curator: options.curator } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     posting: postings.one,
     profileName: async (client) => (await profileState(client)).profile.name,
     artifacts: options.artifacts,
@@ -444,6 +473,12 @@ export function createJobs(options: {
     companies: companies.helper,
     inviteLimits: async (client) => (await profileState(client)).profile.inviteLimits,
     mainCv,
+    owned,
+  });
+  const accepts = createJobAccepts({
+    pool,
+    ownerId,
+    setStatus: companies.helper.setStatus,
     owned,
   });
   const mail = createJobMail({
@@ -572,7 +607,9 @@ export function createJobs(options: {
         [ownerId],
       )
     ).rows[0];
-    const parsed = jobProfileSchema.safeParse(merged(defaultJobProfile, row?.data ?? {}));
+    const parsed = jobProfileSchema.safeParse(
+      merged(defaultJobProfile, storedProfile(row?.data ?? {})),
+    );
     return {
       profile: parsed.success ? parsed.data : defaultJobProfile,
       portals: row?.portals ?? {},
@@ -609,11 +646,17 @@ export function createJobs(options: {
     return revision;
   }
 
+  async function savedTemplates(client: Query) {
+    return (
+      await client.query<JobTemplate & { revision: number }>(
+        'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
+        [ownerId],
+      )
+    ).rows;
+  }
+
   async function templates(client: Query): Promise<JobTemplatesView> {
-    const { rows } = await client.query<JobTemplate & { revision: number }>(
-      'SELECT language,body,greetings,revision FROM job_templates WHERE owner_id=$1 ORDER BY language',
-      [ownerId],
-    );
+    const rows = await savedTemplates(client);
     const revision = (await profileState(client)).templatesRevision;
     return rows.length
       ? { templates: rows, examples: false, revision }
@@ -630,6 +673,11 @@ export function createJobs(options: {
       if (languages.has(entry.language))
         throw failure(`There are two ${entry.language} templates. Keep one per language.`);
       languages.add(entry.language);
+      const broken = brokenPlaceholders(entry.body);
+      if (broken.length)
+        throw failure(
+          `The ${entry.language} template has a field with a missing brace: ${broken.map((text) => `"${text}"`).join(', ')}. Write each field as {first_name}, with both braces.`,
+        );
       const unknown = unknownPlaceholders(entry.body);
       if (unknown.length)
         throw failure(
@@ -641,6 +689,13 @@ export function createJobs(options: {
       throw failure(
         'The templates changed while you were editing them. Reload them, then make your change again.',
         409,
+      );
+    for (const entry of list)
+      await client.query(
+        `UPDATE job_templates t SET language=$2 WHERE owner_id=$1 AND language<>$2 AND lower(language)=lower($2)
+           AND id=(SELECT id FROM job_templates o WHERE o.owner_id=$1 AND lower(o.language)=lower($2)
+             ORDER BY o.language<>$2,o.updated_at DESC,o.id LIMIT 1)`,
+        [ownerId, entry.language],
       );
     await client.query('DELETE FROM job_templates WHERE owner_id=$1 AND NOT (language=ANY($2))', [
       ownerId,
@@ -670,20 +725,30 @@ export function createJobs(options: {
         'The main CV has no PDF for its current text yet. Ask Nod to make it, or add the CV as a PDF on the Jobs page.',
         409,
       );
-    return { name: pdfName(row, pdf.name), bytes: await options.artifacts.readArtifact(pdf.id) };
+    return { name: pdfName(row, pdf.name), bytes: await readPdf(pdf.id) };
+  }
+
+  async function readPdf(id: string) {
+    const bytes = await options.artifacts.readArtifact(id);
+    if (isPdf(bytes)) return bytes;
+    throw failure(
+      "This CV's file isn't a PDF, so Nod doesn't send it. Delete the CV on the Jobs page, then add it again as a PDF or Word (.docx) file.",
+      409,
+    );
   }
 
   async function setup(client: Query): Promise<JobSetup> {
     const main = (await cvs(client)).find((row) => row.is_main);
     const profile = await profileState(client);
-    const saved = await client.query('SELECT 1 FROM job_templates WHERE owner_id=$1 LIMIT 1', [
-      ownerId,
-    ]);
+    const saved = await savedTemplates(client);
+    const missing = missingProfile(profile.profile, saved);
+    const jobMail = await mail.view(client);
     return {
       items: [
         { key: 'cv', done: Boolean(main?.markdown) },
-        { key: 'profile', done: profile.revision > 0 },
-        { key: 'templates', done: Boolean(saved.rowCount) },
+        { key: 'profile', done: !missing.length, missing },
+        { key: 'templates', done: saved.length > 0 },
+        { key: 'mail', done: Boolean(jobMail.account && jobMail.schedule?.enabled) },
       ],
       mainCv: main ? { id: main.id, label: main.label, status: cvView(main).status } : null,
     };
@@ -694,8 +759,8 @@ export function createJobs(options: {
     artifact: { id: string; name: string; mime_type: string },
     name?: string,
   ) {
-    if (!cvKind(artifact.name, artifact.mime_type))
-      throw failure('A CV must be a PDF or a Word (.docx) file.');
+    const kind = cvKind(artifact.name, artifact.mime_type);
+    if (!kind) throw failure('A CV must be a PDF or a Word (.docx) file.');
     const existing = (
       await client.query<{ id: string }>(
         'SELECT id FROM job_cvs WHERE owner_id=$1 AND artifact_id=$2 AND archived_at IS NULL',
@@ -703,6 +768,11 @@ export function createJobs(options: {
       )
     ).rows[0];
     if (existing) return { row: await oneCv(client, existing.id), added: false };
+    const bytes = await options.artifacts.readArtifact(artifact.id);
+    if (!(kind === docx ? isZip(bytes) : isPdf(bytes)))
+      throw failure(
+        `This file isn't a ${kind === docx ? 'Word (.docx) file' : 'PDF'}, although its name or type says so. Open it to check, then add the CV as a PDF or Word (.docx) file.`,
+      );
     await options.artifacts.retainArtifacts([artifact.id], client);
     const first = !(
       await client.query('SELECT 1 FROM job_cvs WHERE owner_id=$1 AND archived_at IS NULL', [
@@ -847,6 +917,7 @@ export function createJobs(options: {
       const { files, skipped } = careerOpsFiles({
         profile: state.profile,
         portals: state.portals,
+        pages: await pages.list(client),
         main: (await cvs(client)).find((row) => row.is_main),
       });
       const previous = state.synced.thread === turn.threadId ? (state.synced.files ?? {}) : {};
@@ -1051,7 +1122,7 @@ export function createJobs(options: {
     if (postings.handles(raw)) return postings.execute(turn, raw, context.signal);
     if (companies.handles(raw)) return companies.execute(turn, raw, context.signal);
     if (apply.handles(raw)) return apply.execute(turn, raw, context.signal);
-    const request = parse(toolInput, raw, 'The jobs request');
+    const request = parse(toolInput, raw, 'The jobs request', inProfile);
     const result = async (): Promise<unknown> => {
       switch (request.action) {
         case 'setup_status': {
@@ -1104,7 +1175,7 @@ export function createJobs(options: {
           await options.workspace.write(
             turn.threadId,
             `${folder}/cv-pdf/${name}`,
-            await options.artifacts.readArtifact(pdf.id),
+            await readPdf(pdf.id),
             context.signal,
           );
           return {
@@ -1172,10 +1243,11 @@ export function createJobs(options: {
   function registerRoutes(app: FastifyInstance) {
     postings.registerRoutes(app);
     companies.registerRoutes(app);
+    apply.registerRoutes(app);
     helper.registerRoutes(app);
     mail.registerRoutes(app);
-    const body = <T extends z.ZodType>(schema: T, value: unknown, what: string) =>
-      parse(schema, value, what);
+    accepts.registerRoutes(app);
+    const body = parse;
     app.get('/api/jobs/setup', () => setup(pool));
     app.get('/api/jobs/cvs', async () => (await cvs(pool)).map(cvView));
     app.post('/api/jobs/cvs', async (request) => {
@@ -1218,7 +1290,11 @@ export function createJobs(options: {
         z
           .object({
             label: label.optional(),
-            markdown: z.string().trim().max(200_000).optional(),
+            markdown: z
+              .string()
+              .trim()
+              .max(200_000, 'The CV text can have at most 200,000 characters.')
+              .optional(),
             revision: z.int().min(0).optional(),
           })
           .strict()
@@ -1273,6 +1349,7 @@ export function createJobs(options: {
           .strict(),
         request.body,
         'The profile',
+        inProfile,
       );
       await owned((client) =>
         saveProfile(
@@ -1301,7 +1378,7 @@ export function createJobs(options: {
             {
               profile: parse(
                 jobProfileSchema,
-                merged(defaultJobProfile, earlier.data.profile),
+                merged(defaultJobProfile, storedProfile(earlier.data.profile)),
                 'The earlier profile',
               ),
               portals: earlier.data.portals,
@@ -1321,6 +1398,10 @@ export function createJobs(options: {
           .strict(),
         request.body,
         'The templates',
+        (issue) =>
+          issue.path[0] === 'templates'
+            ? templateProblem(issue, issue.path.slice(1).map(String))
+            : undefined,
       );
       await owned((client) => saveTemplates(client, input.templates, input.revision));
       return templates(pool);
@@ -1348,7 +1429,10 @@ export function createJobs(options: {
         .catch((error: unknown) => logFailure('job_drafts_resume_failed', error));
       let linked = 0;
       try {
-        linked = await owned((client) => linkPostings(client, ownerId));
+        linked = await owned(async (client) => {
+          await aliasCompanies(client, ownerId);
+          return linkPostings(client, ownerId);
+        });
       } catch (error) {
         logFailure('job_postings_link_failed', error);
       }

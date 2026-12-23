@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { avatarUpload, botJobLimit, botName, botNameLimit } from '../shared/bot-profile.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
-import type { ModelRoute, ModelSelection } from '../shared/models.ts';
+import type { ModelSelection } from '../shared/models.ts';
 import { transaction } from './transaction.ts';
 
 export const pageTables = `
@@ -40,9 +40,6 @@ async function present(client: Client, ...tables: string[]) {
   );
   return rows[0]?.ready === true;
 }
-
-const isSelection = (route: ModelRoute | null | undefined): route is ModelSelection =>
-  Boolean(route && typeof route === 'object' && route.connectionId && route.modelId);
 
 function shortName(value: string, taken: Set<string>) {
   const base = botName(Array.from(value).slice(0, botNameLimit).join('')) ?? 'Bot';
@@ -95,11 +92,8 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
     if (!agents.length) return 0;
     const settings = (await present(client, 'model_settings'))
       ? (
-          await client.query<{
-            selection: ModelSelection | null;
-            routes: { schedule?: ModelRoute | null } | null;
-          }>(
-            "SELECT selection,to_jsonb(s)->'routes' AS routes FROM model_settings s WHERE owner_id=$1",
+          await client.query<{ selection: ModelSelection | null }>(
+            'SELECT selection FROM model_settings WHERE owner_id=$1',
             [ownerId],
           )
         ).rows[0]
@@ -114,7 +108,10 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
       ).rows.map((row) => row.name.toLowerCase()),
     ]);
     const schedules = await present(client, 'agent_schedules', 'schedules');
-    if (schedules) await client.query('ALTER TABLE schedules ADD COLUMN IF NOT EXISTS bot_id uuid');
+    if (schedules)
+      await client.query('ALTER TABLE schedules ADD COLUMN IF NOT EXISTS guide_bot_id uuid');
+    const rooms = await present(client, 'rooms');
+    const topics = await present(client, 'channel_topics');
     let moved = 0;
     for (const agent of agents) {
       const model = agent.model ?? settings?.selection;
@@ -146,7 +143,7 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
       const chats = (
         await client.query<{ id: string }>(
           `SELECT t.id FROM agent_chats c JOIN tasks t ON t.id=c.chat_id AND t.owner_id=c.owner_id
-           WHERE c.owner_id=$1 AND c.agent_id=$2`,
+           WHERE c.owner_id=$1 AND c.agent_id=$2${rooms ? ' AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.id=c.chat_id)' : ''}`,
           [ownerId, agent.id],
         )
       ).rows.map((row) => row.id);
@@ -165,23 +162,19 @@ export async function migrateAgents(pool: Pool, ownerId: string) {
            AND (session_id=ANY($2::uuid[]) OR task_id=ANY($2::uuid[]))`,
         [ownerId, chats, agent.id],
       );
-      if (schedules) {
-        const usual = settings?.routes?.schedule ?? settings?.selection ?? null;
+      if (topics)
         await client.query(
-          `UPDATE schedules s SET bot_id=$2,
-             model=CASE WHEN s.model IS NULL AND NOT l.use_agent_model AND $3::jsonb IS DISTINCT FROM $4::jsonb
-               THEN COALESCE($3::jsonb,s.model) ELSE s.model END
-           FROM agent_schedules l
-           WHERE l.owner_id=$1 AND l.agent_id=$2 AND s.id=l.schedule_id AND s.owner_id=l.owner_id
-             AND s.bot_id IS NULL`,
-          [
-            ownerId,
-            agent.id,
-            isSelection(usual) ? JSON.stringify(usual) : null,
-            JSON.stringify(model),
-          ],
+          'DELETE FROM channel_topics WHERE owner_id=$1 AND task_id=ANY($2::uuid[])',
+          [ownerId, chats],
         );
-      }
+      if (schedules)
+        await client.query(
+          `UPDATE schedules s SET guide_bot_id=$2,
+             model=CASE WHEN s.model IS NULL AND l.use_agent_model THEN $3::jsonb ELSE s.model END
+           FROM agent_schedules l
+           WHERE l.owner_id=$1 AND l.agent_id=$2 AND s.id=l.schedule_id AND s.owner_id=l.owner_id`,
+          [ownerId, agent.id, agent.model ? JSON.stringify(agent.model) : null],
+        );
       moved++;
     }
     return moved;

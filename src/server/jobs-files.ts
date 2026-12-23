@@ -1,4 +1,7 @@
 import type { JobProfile } from '../shared/jobs.ts';
+import { jobUrlKey } from './job-urls.ts';
+
+export type ScanPage = { url: string; company: string; enabled: boolean };
 
 function bullets(items: string[], empty: string) {
   return items.length ? items.map((item) => `- ${item}`).join('\n') : empty;
@@ -91,16 +94,46 @@ const defaultBoards = [
   { name: 'Working Nomads', provider: 'workingnomads' },
 ];
 
-export function scanConfig(profile: JobProfile, portals: Record<string, unknown>) {
-  if (!profile.targetRoles.length && !Object.keys(portals).length) return undefined;
+function trackedCompanies(portals: Record<string, unknown>, pages: ScanPage[]) {
+  const own: unknown[] = Array.isArray(portals.tracked_companies) ? portals.tracked_companies : [];
+  const known = new Set(
+    own.map((entry) => {
+      const address = (entry as { careers_url?: unknown } | null)?.careers_url;
+      return typeof address === 'string' ? jobUrlKey(address) : null;
+    }),
+  );
+  return [
+    ...own,
+    ...pages
+      .filter((page) => page.enabled && !known.has(jobUrlKey(page.url)))
+      .map((page) => ({
+        name: page.company,
+        careers_url: page.url,
+        scan_method: 'websearch',
+        scan_query: page.url,
+      })),
+  ];
+}
+
+export function scanConfig(
+  profile: JobProfile,
+  portals: Record<string, unknown>,
+  pages: ScanPage[] = [],
+) {
+  if (
+    !profile.targetRoles.length &&
+    !Object.keys(portals).length &&
+    !pages.some((page) => page.enabled)
+  )
+    return undefined;
   return {
     title_filter: { positive: profile.targetRoles, negative: [] },
     ...(profile.regions.length
       ? { location_filter: { allow: [...new Set([...profile.regions, 'Remote'])] } }
       : {}),
-    tracked_companies: [],
     job_boards: defaultBoards,
     ...portals,
+    tracked_companies: trackedCompanies(portals, pages),
   };
 }
 
@@ -121,9 +154,10 @@ export function scanSummary(config: Record<string, unknown> | undefined) {
 export function careerOpsFiles(input: {
   profile: JobProfile;
   portals: Record<string, unknown>;
+  pages?: ScanPage[];
   main?: { markdown: string } | undefined;
 }) {
-  const { profile, portals, main } = input;
+  const { profile, portals, pages, main } = input;
   const files: Record<string, string> = {
     'config/profile.yml': `${JSON.stringify(careerOpsProfile(profile), null, 2)}\n`,
     'modes/_profile.md': profileNotes(profile),
@@ -133,7 +167,7 @@ export function careerOpsFiles(input: {
   if (main?.markdown) files['cv.md'] = `${main.markdown}\n`;
   else
     skipped['cv.md'] = main ? 'The main CV has no converted text yet.' : 'There is no main CV yet.';
-  const scan = scanConfig(profile, portals);
+  const scan = scanConfig(profile, portals, pages);
   if (scan) files['portals.yml'] = `${JSON.stringify(scan, null, 2)}\n`;
   else skipped['portals.yml'] = 'The profile has no target roles or scan sources yet.';
   return { files, skipped };

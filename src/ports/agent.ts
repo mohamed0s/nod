@@ -192,6 +192,7 @@ export interface RuntimeContext {
   };
   tasks?: import('../shared/contracts.ts').Task[];
   bot?: { id: string; uid: number; name: string; job: string; instructions: string };
+  scheduleBot?: { name: string; job: string; instructions: string };
   mentions?: Array<{ id: string; name: string; job: string; label: string }>;
   bots?: Array<{ id: string; name: string; job: string }>;
   workspacePath: string;
@@ -376,6 +377,7 @@ export type AgentEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'thinking'; title: string }
   | { type: 'retry'; model: string; attempt: number; attempts: number }
+  | { type: 'waiting'; model: string; seconds: number }
   | { type: 'fallback'; from: string; to: string }
   | { type: 'final'; text: string }
   | ModelUsageObservation

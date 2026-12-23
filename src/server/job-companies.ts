@@ -5,6 +5,8 @@ import { z } from 'zod';
 import {
   jobCompanyFilters,
   jobPersonStatuses,
+  jobStatusOrder,
+  laterStatuses,
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
@@ -16,19 +18,23 @@ import {
   type JobPersonStatus,
   type JobWaves,
 } from '../shared/job-companies.ts';
-import type { JobPosting } from '../shared/job-postings.ts';
+import type { JobPeopleLink, JobPosting } from '../shared/job-postings.ts';
 import { languageTag, type JobProfile } from '../shared/jobs.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { tailoringRules, type JobDrafts } from './job-drafts.ts';
+import { forgetAccepts, takeAccept } from './job-accepts.ts';
 import { companyReplies, followUpOf } from './job-mail.ts';
 import { companyKey, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import {
+  careersUrl,
   chatWaiting,
   companyLabel,
   failure,
+  mostListed,
   parse,
   rootedIn,
+  toolPosting,
   type Query,
   type TurnRef,
 } from './jobs-shared.ts';
@@ -60,6 +66,18 @@ export const jobCompanyTables = `
   CREATE UNIQUE INDEX IF NOT EXISTS job_people_profile ON job_people(owner_id,profile_key);
   CREATE UNIQUE INDEX IF NOT EXISTS job_people_member ON job_people(owner_id,member_urn) WHERE member_urn IS NOT NULL;
   CREATE INDEX IF NOT EXISTS job_people_company ON job_people(owner_id,company_id);
+  CREATE TABLE IF NOT EXISTS job_company_aliases (
+    owner_id text NOT NULL, key text NOT NULL, name text NOT NULL,
+    company_id uuid NOT NULL REFERENCES job_companies(id) ON DELETE CASCADE, PRIMARY KEY (owner_id,key)
+  );
+  CREATE INDEX IF NOT EXISTS job_company_aliases_company ON job_company_aliases(company_id);
+  CREATE TABLE IF NOT EXISTS job_career_pages (
+    id uuid PRIMARY KEY, owner_id text NOT NULL, url text NOT NULL, url_key text NOT NULL,
+    company text NOT NULL, company_key text NOT NULL, enabled boolean NOT NULL DEFAULT true,
+    revision integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS job_career_pages_url ON job_career_pages(owner_id,url_key);
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS company_id uuid REFERENCES job_companies(id);
   CREATE INDEX IF NOT EXISTS job_postings_company ON job_postings(owner_id,company_id);
 `;
@@ -130,14 +148,6 @@ const stage: Record<JobPersonStatus, number> = {
   referred: 4,
   declined: 3,
 };
-const mergeOrder: JobPersonStatus[] = [
-  'invited',
-  'accepted',
-  'asked',
-  'replied',
-  'declined',
-  'referred',
-];
 const peopleOrder: Record<JobPersonStatus, number> = {
   accepted: 0,
   replied: 1,
@@ -177,6 +187,14 @@ export function memberUrn(raw: string) {
 
 const companyPage = (slug: string) =>
   `https://www.linkedin.com/company/${encodeURIComponent(slug)}/`;
+
+export const peopleLink = (slug: string | null, name: string): JobPeopleLink =>
+  slug
+    ? { url: `${companyPage(slug)}people/`, page: true }
+    : {
+        url: `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(name)}`,
+        page: false,
+      };
 
 type PersonState = {
   status: JobPersonStatus;
@@ -326,25 +344,86 @@ function keyOf(name: string) {
   return placeholderCompanies.has(key) ? '' : key;
 }
 
-export async function ensureCompany(client: Query, ownerId: string, name: string) {
+function shortName(name: string) {
+  const short = clean(name, 160).split(/,\s+(?:now|formerly)\s+|\s+\(/i)[0]!;
+  const key = keyOf(short);
+  return key && key !== keyOf(name) ? { name: short, key } : null;
+}
+
+const slugKey = (slug: string) => `linkedin:${slug}`;
+
+async function companyNamed(client: Query, ownerId: string, name: string, slug?: string) {
+  const key = keyOf(name);
+  const { rows } = await client.query<{ id: string; exact: boolean }>(
+    `SELECT c.id,k.key=$2 AS exact FROM (SELECT id,key,true AS own FROM job_companies WHERE owner_id=$1 AND key=ANY($3::text[])
+       UNION ALL SELECT company_id,key,false FROM job_company_aliases WHERE owner_id=$1 AND key=ANY($3::text[])) k
+     JOIN job_companies c ON c.id=k.id
+     WHERE (k.own AND k.key=$2) OR $4::text IS NULL OR c.linkedin_slug IS NULL OR c.linkedin_slug=$4
+     ORDER BY k.key=$2 DESC,k.own DESC LIMIT 1`,
+    [ownerId, key, [key, shortName(name)?.key ?? key], slug ?? null],
+  );
+  return rows[0];
+}
+
+async function addAlias(
+  client: Query,
+  ownerId: string,
+  companyId: string,
+  alias: { name: string; key: string },
+) {
+  await client.query(
+    `INSERT INTO job_company_aliases(owner_id,key,name,company_id) SELECT $1,$2,$3,$4
+     WHERE NOT EXISTS (SELECT 1 FROM job_companies WHERE owner_id=$1 AND key=$2) ON CONFLICT DO NOTHING`,
+    [ownerId, alias.key, alias.name, companyId],
+  );
+}
+
+export const usableCompany = keyOf;
+
+export async function knownCompanyName(client: Query, ownerId: string, name: string) {
+  const known = await companyNamed(client, ownerId, name);
+  if (!known) return undefined;
+  return (
+    await client.query<{ name: string }>(
+      'SELECT name FROM job_companies WHERE owner_id=$1 AND id=$2',
+      [ownerId, known.id],
+    )
+  ).rows[0]?.name;
+}
+
+export async function ensureCompany(client: Query, ownerId: string, name: string, slug?: string) {
   const display = clean(name, 160);
   const key = keyOf(display);
   if (!key) return null;
-  const find = async () =>
-    (
-      await client.query<{ id: string }>(
-        'SELECT id FROM job_companies WHERE owner_id=$1 AND key=$2',
-        [ownerId, key],
-      )
-    ).rows[0]?.id;
-  const known = await find();
-  if (known) return known;
+  const short = shortName(display);
+  const known = await companyNamed(client, ownerId, display, slug);
+  if (known) {
+    if (!known.exact) await addAlias(client, ownerId, known.id, { name: display, key });
+    return known.id;
+  }
   const added = await client.query<{ id: string }>(
     `INSERT INTO job_companies(id,owner_id,name,key) VALUES($1,$2,$3,$4)
      ON CONFLICT (owner_id,key) DO NOTHING RETURNING id`,
     [randomUUID(), ownerId, display, key],
   );
-  return added.rows[0]?.id ?? (await find()) ?? null;
+  const id = added.rows[0]?.id ?? (await companyNamed(client, ownerId, display, slug))?.id ?? null;
+  await client.query('DELETE FROM job_company_aliases WHERE owner_id=$1 AND key=$2', [
+    ownerId,
+    key,
+  ]);
+  if (id && short) await addAlias(client, ownerId, id, short);
+  return id;
+}
+
+export async function aliasCompanies(client: Query, ownerId: string) {
+  const { rows } = await client.query<{ id: string; name: string }>(
+    'SELECT id,name FROM job_companies WHERE owner_id=$1 ORDER BY created_at,id',
+    [ownerId],
+  );
+  for (const row of rows) {
+    const short = shortName(row.name);
+    if (short) await addAlias(client, ownerId, row.id, short);
+  }
 }
 
 export async function linkPostings(client: Query, ownerId: string) {
@@ -405,6 +484,7 @@ const personEntry = z
     company: companyName.optional(),
     companyId: z.uuid().optional(),
     at: when.optional(),
+    undo: z.boolean().optional(),
     ...personFields,
   })
   .strict()
@@ -415,6 +495,19 @@ const personEntry = z
     message: 'Give company or companyId, not both.',
   });
 type PersonEntry = z.infer<typeof personEntry>;
+const newPerson = z
+  .object({
+    profileUrl: z.string().trim().min(1).max(2048),
+    company: companyName.optional(),
+    companyId: z.uuid().optional(),
+    name: personFields.name,
+    status: z.enum(['invited', 'accepted']).optional(),
+    accept: z.uuid().optional(),
+  })
+  .strict()
+  .refine((entry) => (entry.company === undefined) !== (entry.companyId === undefined), {
+    message: 'Enter the company they work at.',
+  });
 type LinkedInCompany = { slug?: string; name?: string };
 type SeenPerson = { profileUrl: string; memberUrn?: string; name: string; headline: string };
 
@@ -477,6 +570,7 @@ type CompanyRow = {
   best: number | null;
   people: PersonState[];
   active: Date | null;
+  aliases: string[];
 };
 type PersonRow = {
   id: string;
@@ -550,6 +644,11 @@ function personView(row: PersonRow, show: Show): JobPerson {
   };
 }
 
+const toolCompany = <T extends Pick<JobCompany, 'linkedinUrl' | 'peopleLink'>>({
+  linkedinUrl: _page,
+  peopleLink: _people,
+  ...company
+}: T) => company;
 const toolPerson = ({ profileUrl: _profile, messageUrl: _message, ...person }: JobPerson) => person;
 
 const byActivity = (a: Summary, b: Summary) =>
@@ -566,6 +665,7 @@ export function createJobCompanies(options: {
   followUpDays: (client: Query) => Promise<number>;
   drafts: JobDrafts;
   postings: (client: Query, companyId: string) => Promise<JobPosting[]>;
+  removePostings: (client: Query, ids: string[]) => Promise<number>;
   startChat?: (text: string, attachments: [], sessionId: string) => Promise<unknown>;
   continueChat?: (text: string, sessionId: string) => Promise<'sent' | 'waiting' | 'empty'>;
   turnWrite: <T>(
@@ -599,18 +699,20 @@ export function createJobCompanies(options: {
     const invites = await inviteCounts(client);
     const search = filter.search?.toLowerCase() ?? null;
     const { rows } = await client.query<CompanyRow>(
-      `SELECT c.id,c.name,c.linkedin_slug,c.careers_url,c.status,c.no_luck_at,c.no_luck_by,c.apply_session_id,
+      `SELECT c.id,c.name,c.linkedin_slug,${careersUrl} AS careers_url,c.status,c.no_luck_at,c.no_luck_by,c.apply_session_id,
          c.apply_by,c.revision,c.updated_at,
          ${applyState} AS apply_state,${applyProgress} AS apply_progress,
-         p.open,p.best,COALESCE(f.people,'[]') AS people,f.active
+         p.open,p.best,COALESCE(f.people,'[]') AS people,f.active,
+         ARRAY(SELECT a.name FROM job_company_aliases a WHERE a.company_id=c.id AND a.name<>'' ORDER BY a.name) AS aliases
        FROM job_companies c
        LEFT JOIN LATERAL (SELECT count(*)::int AS open,max(j.score) AS best FROM job_postings j
          WHERE j.owner_id=c.owner_id AND j.company_id=c.id AND j.status IN ('new','shortlisted')) p ON true
-       LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',e.invited_at,
+       LEFT JOIN LATERAL (SELECT json_agg(json_build_object('status',e.status,'invited_at',COALESCE(e.invited_at,e.created_at),
            'asked_at',e.asked_at,'declined_at',e.declined_at)) AS people,max(e.updated_at) AS active
          FROM job_people e WHERE e.owner_id=c.owner_id AND e.company_id=c.id) f ON true
        WHERE c.owner_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
-         AND ($3::text IS NULL OR strpos(lower(c.name),$3)>0 OR ($4<>'' AND strpos(c.key,$4)>0))`,
+         AND ($3::text IS NULL OR strpos(lower(c.name),$3)>0 OR ($4<>'' AND (strpos(c.key,$4)>0
+           OR EXISTS (SELECT 1 FROM job_company_aliases a WHERE a.company_id=c.id AND strpos(a.key,$4)>0))))`,
       [ownerId, filter.id ?? null, search, search ? companyKey(search) : ''],
     );
     const now = Date.now();
@@ -648,7 +750,9 @@ export function createJobCompanies(options: {
         company: {
           id: row.id,
           name: row.name,
+          aliases: row.aliases,
           linkedinUrl: row.linkedin_slug ? companyPage(row.linkedin_slug) : null,
+          peopleLink: peopleLink(row.linkedin_slug, row.name),
           careersUrl: row.careers_url,
           openPostings: row.open,
           bestScore: row.best,
@@ -807,11 +911,24 @@ export function createJobCompanies(options: {
     );
     if (!stamp && !differs) return current;
     const column = timeColumn[status];
+    const later = laterStatuses(status);
+    const undone = later.includes(current.status) ? later.map((name) => timeColumn[name]) : [];
+    const cleared = [
+      ...undone,
+      ...(undone.includes('asked_at') ? ['follow_up', 'follow_up_at'] : []),
+    ];
+    const original = !undone.length
+      ? 'now()'
+      : status === 'invited'
+        ? column
+        : stage[status] === stage[current.status]
+          ? `${column},now()`
+          : `${column},LEAST(${undone.join(',')}),now()`;
     return write(label, { profile: fields.profile_key, urn: fields.member_urn }, async () => {
       await client.query(
         `UPDATE job_people SET company_id=$3,profile_key=$4,member_urn=$5,name=$6,headline=$7,language=$8,status=$9,
-           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,now()) ELSE ${column} END,
-           revision=revision+1,updated_at=now()
+           ${column}=CASE WHEN $10 THEN COALESCE($11::timestamptz,${original}) ELSE ${column} END,
+           ${cleared.map((name) => `${name}=NULL,`).join('')}revision=revision+1,updated_at=now()
          WHERE owner_id=$1 AND id=$2`,
         [
           ownerId,
@@ -827,7 +944,10 @@ export function createJobCompanies(options: {
           next.at ?? null,
         ],
       );
+      if (undone.includes('accepted_at')) await options.drafts.unaccepted(client, current.id);
       const after = await onePerson(client, current.id);
+      if (after.status !== current.status && after.status !== 'invited')
+        await forgetAccepts(client, ownerId, after.name);
       if (after.status === 'accepted' && current.status !== 'accepted')
         await options.drafts.accepted(client, after.id);
       else if (
@@ -882,7 +1002,9 @@ export function createJobCompanies(options: {
         a.created_at.getTime() - b.created_at.getTime(),
     ) as [PersonRow, PersonRow];
     const status =
-      mergeOrder.indexOf(drop.status) > mergeOrder.indexOf(keep.status) ? drop.status : keep.status;
+      jobStatusOrder.indexOf(drop.status) > jobStatusOrder.indexOf(keep.status)
+        ? drop.status
+        : keep.status;
     await client.query(
       `UPDATE job_people k SET draft=d.draft,draft_revision=GREATEST(k.draft_revision,d.draft_revision),
          draft_state=d.draft_state,draft_reason=d.draft_reason,draft_note=d.draft_note,
@@ -960,6 +1082,11 @@ export function createJobCompanies(options: {
         : found[0];
     const companyId = await companyFor(client, entry, label);
     if (current) {
+      if (entry.status && stage[entry.status] < stage[current.status] && !entry.undo)
+        throw failure(
+          `${label}: this person is already ${current.status}, which is further than ${entry.status}, so nothing was saved. Leave status out to change anything else about them. Only when the owner says ${current.status} was a mistake, send undo: true too; it clears the later dates, the follow-up and the prepared message.`,
+          409,
+        );
       const readable = !memberId.test(current.profile_key);
       return {
         created: false,
@@ -1004,8 +1131,37 @@ export function createJobCompanies(options: {
         ],
       ),
     );
+    if (status !== 'invited') await forgetAccepts(client, ownerId, entry.name ?? '');
     if (status === 'accepted') await options.drafts.accepted(client, id);
     return { created: true, row: await onePerson(client, id) };
+  }
+
+  async function addPerson(client: Query, { accept, ...input }: z.infer<typeof newPerson>) {
+    const profile = linkedInPerson(input.profileUrl);
+    if (!profile)
+      throw failure(
+        "That isn't a LinkedIn profile link. Copy it from the person's profile, such as https://www.linkedin.com/in/example-name.",
+      );
+    const known = (
+      await client.query<{ name: string; company: string; status: JobPersonStatus }>(
+        `SELECT COALESCE(NULLIF(p.name,''),p.profile_key) AS name,c.name AS company,p.status FROM job_people p
+         JOIN job_companies c ON c.owner_id=p.owner_id AND c.id=p.company_id
+         WHERE p.owner_id=$1 AND (p.profile_key=$2 OR p.member_urn=$3) LIMIT 1`,
+        [ownerId, profile.key, profile.urn],
+      )
+    ).rows[0];
+    if (known)
+      throw failure(
+        `${known.name} is already in your list, at ${known.company} (${known.status}). Change them there.`,
+        409,
+      );
+    if (input.company && !keyOf(input.company))
+      throw failure(`"${input.company}" isn't a company name Nod can use. Enter the real one.`);
+    const accepted = accept
+      ? { status: 'accepted' as const, at: await takeAccept(client, ownerId, accept) }
+      : {};
+    const { row } = await savePerson(client, { ...input, ...accepted }, 'The person');
+    return personView(row, await viewer(client));
   }
 
   async function updatePeople(turn: TurnRef, entries: PersonEntry[], signal?: AbortSignal) {
@@ -1233,15 +1389,20 @@ export function createJobCompanies(options: {
     return { company: await company(pool, id), apply };
   }
 
+  async function startsToday(client: Query) {
+    const { rows } = await client.query<{ today: number }>(
+      "SELECT count(*)::int AS today FROM job_events WHERE owner_id=$1 AND kind='apply_started' AND created_at>=$2",
+      [ownerId, localDayStart(await options.timeZone(), new Date())],
+    );
+    return {
+      daily: (await options.settings(client)).applyLimits.daily,
+      today: rows[0]?.today ?? 0,
+    };
+  }
+
   async function startAutomatic(client: PoolClient, start: StartWork) {
-    const settings = await options.settings(client);
-    const today = (
-      await client.query<{ count: number }>(
-        "SELECT count(*)::int AS count FROM job_events WHERE owner_id=$1 AND kind='apply_started' AND created_at>=$2",
-        [ownerId, localDayStart(await options.timeZone(), new Date())],
-      )
-    ).rows[0]!.count;
-    let room = settings.applyLimits.daily - today;
+    const { daily, today } = await startsToday(client);
+    let room = daily - today;
     if (room <= 0) return [];
     const due = (await summaries(client)).list
       .map((entry) => entry.company)
@@ -1306,6 +1467,116 @@ export function createJobCompanies(options: {
     });
   }
 
+  async function removePeople(client: Query, ids: string[]) {
+    await client.query(
+      `DELETE FROM job_events WHERE owner_id=$1 AND source IN ('draft','accept','accept-missing')
+         AND source_ref=ANY($2::text[])`,
+      [ownerId, ids],
+    );
+    await client.query(
+      'UPDATE job_events SET person_id=NULL WHERE owner_id=$1 AND person_id=ANY($2::uuid[])',
+      [ownerId, ids],
+    );
+    await client.query('DELETE FROM job_people WHERE owner_id=$1 AND id=ANY($2::uuid[])', [
+      ownerId,
+      ids,
+    ]);
+  }
+
+  async function removeCompany(client: Query, id: string) {
+    const row = (
+      await client.query<{ id: string; busy: boolean }>(
+        `SELECT c.id,${applyState}='starting' OR EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=c.owner_id
+           AND t.id=c.apply_session_id AND t.state='open') AS busy
+         FROM job_companies c WHERE c.owner_id=$1 AND c.id=$2 FOR UPDATE`,
+        [ownerId, parse(z.uuid(), id, 'The company id')],
+      )
+    ).rows[0];
+    if (!row) throw failure('Company not found.', 404);
+    if (row.busy)
+      throw failure(
+        'The apply chat for this company is still open. Tell Nod there to stop, then delete the company.',
+        409,
+      );
+    const ids = async (table: 'job_people' | 'job_postings') =>
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM ${table} WHERE owner_id=$1 AND company_id=$2 FOR UPDATE`,
+          [ownerId, row.id],
+        )
+      ).rows.map((entry) => entry.id);
+    await removePeople(client, await ids('job_people'));
+    await options.removePostings(client, await ids('job_postings'));
+    await client.query(
+      'UPDATE job_events SET company_id=NULL WHERE owner_id=$1 AND company_id=$2',
+      [ownerId, row.id],
+    );
+    await client.query('DELETE FROM job_companies WHERE owner_id=$1 AND id=$2', [ownerId, row.id]);
+  }
+
+  async function mergeCompanies(client: Query, id: string, from: string) {
+    const ids = [
+      parse(z.uuid(), id, 'The company id'),
+      parse(z.uuid(), from, 'The other company id'),
+    ];
+    if (ids[0] === ids[1]) throw failure('Choose another company to merge with.');
+    const { rows } = await client.query<{
+      id: string;
+      name: string;
+      key: string;
+      linkedin_slug: string | null;
+      chat: number;
+    }>(
+      `SELECT c.id,c.name,c.key,c.linkedin_slug,CASE WHEN c.apply_session_id IS NULL THEN 0
+         WHEN ${applyState}='starting' THEN 3 WHEN ${applyState}='lost' THEN 1
+         ELSE (SELECT CASE WHEN t.state='open' THEN 3 ELSE 2 END FROM tasks t
+           WHERE t.owner_id=c.owner_id AND t.id=c.apply_session_id) END AS chat
+       FROM job_companies c WHERE c.owner_id=$1 AND c.id=ANY($2::uuid[]) ORDER BY c.id FOR UPDATE`,
+      [ownerId, ids],
+    );
+    const keep = rows.find((row) => row.id === ids[0]);
+    const drop = rows.find((row) => row.id === ids[1]);
+    if (!keep || !drop) throw failure('Company not found.', 404);
+    if (keep.chat === 3 && drop.chat === 3)
+      throw failure(
+        'Both companies have an open apply chat. Tell Nod in one of them to stop, then merge.',
+        409,
+      );
+    const move = (sql: string) => client.query(sql, [ownerId, keep.id, drop.id]);
+    await move('UPDATE job_people SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
+    await move('UPDATE job_postings SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
+    await move('UPDATE job_events SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
+    await move(
+      `UPDATE job_events SET source_ref=$2::uuid::text WHERE owner_id=$1 AND source='apply-auto' AND source_ref=$3::uuid::text
+         AND NOT EXISTS (SELECT 1 FROM job_events WHERE owner_id=$1 AND source='apply-auto' AND source_ref=$2::uuid::text)`,
+    );
+    await move('UPDATE job_company_aliases SET company_id=$2 WHERE owner_id=$1 AND company_id=$3');
+    const chat = drop.chat > keep.chat ? 'd' : 'k';
+    await move(`WITH d AS (DELETE FROM job_companies WHERE owner_id=$1 AND id=$3 RETURNING *)
+      UPDATE job_companies k SET careers_url=COALESCE(k.careers_url,d.careers_url),
+        status=CASE WHEN k.status='auto' THEN d.status ELSE k.status END,
+        no_luck_at=CASE WHEN k.status='auto' THEN d.no_luck_at ELSE k.no_luck_at END,
+        no_luck_by=CASE WHEN k.status='auto' THEN d.no_luck_by ELSE k.no_luck_by END,
+        ${['apply_session_id', 'apply_started_at', 'apply_by', 'apply_resume_at']
+          .map((column) => `${column}=${chat}.${column}`)
+          .join(',')},
+        apply_origins=ARRAY(SELECT DISTINCT unnest(k.apply_origins||d.apply_origins)),
+        outcome=CASE WHEN d.outcome_at>k.outcome_at OR k.outcome_at IS NULL THEN d.outcome ELSE k.outcome END,
+        outcome_at=GREATEST(k.outcome_at,d.outcome_at),revision=k.revision+1,updated_at=now()
+      FROM d WHERE k.owner_id=$1 AND k.id=$2`);
+    if (drop.linkedin_slug && !keep.linkedin_slug)
+      await client.query('UPDATE job_companies SET linkedin_slug=$3 WHERE owner_id=$1 AND id=$2', [
+        ownerId,
+        keep.id,
+        drop.linkedin_slug,
+      ]);
+    else if (drop.linkedin_slug)
+      await addAlias(client, ownerId, keep.id, { name: '', key: slugKey(drop.linkedin_slug) });
+    const short = shortName(drop.name);
+    for (const alias of [{ name: drop.name, key: drop.key }, ...(short ? [short] : [])])
+      await addAlias(client, ownerId, keep.id, alias);
+  }
+
   async function seenPerson(client: Query, key: string, urn: string | null, label: string) {
     const { rows } = await client.query<PersonRow>(
       `SELECT * FROM job_people WHERE owner_id=$1
@@ -1337,22 +1608,15 @@ export function createJobCompanies(options: {
     const bySlug = page.slug
       ? (
           await client.query<{ id: string }>(
-            'SELECT id FROM job_companies WHERE owner_id=$1 AND linkedin_slug=$2',
-            [ownerId, page.slug],
+            `SELECT id FROM job_companies WHERE owner_id=$1 AND linkedin_slug=$2
+             UNION ALL SELECT company_id FROM job_company_aliases WHERE owner_id=$1 AND key=$3 LIMIT 1`,
+            [ownerId, page.slug, slugKey(page.slug)],
           )
-        ).rows[0]?.id
+        ).rows[0]
       : undefined;
-    if (bySlug) return bySlug;
-    const key = page.name ? keyOf(page.name) : '';
-    if (!key) return null;
-    return (
-      (
-        await client.query<{ id: string }>(
-          'SELECT id FROM job_companies WHERE owner_id=$1 AND key=$2',
-          [ownerId, key],
-        )
-      ).rows[0]?.id ?? null
-    );
+    if (bySlug) return bySlug.id;
+    if (!page.name || !keyOf(page.name)) return null;
+    return (await companyNamed(client, ownerId, page.name, page.slug))?.id ?? null;
   }
 
   async function pageCompany(client: Query, page: LinkedInCompany) {
@@ -1368,7 +1632,8 @@ export function createJobCompanies(options: {
     people: SeenPerson[],
   ) {
     const companyId =
-      (await onLinkedIn(client, page)) ?? (await ensureCompany(client, ownerId, page.name));
+      (await onLinkedIn(client, page)) ??
+      (await ensureCompany(client, ownerId, page.name, page.slug));
     if (!companyId)
       throw failure(`"${page.name}" isn't a company name Nod can use, so the invite wasn't saved.`);
     if (page.slug)
@@ -1377,6 +1642,11 @@ export function createJobCompanies(options: {
            AND NOT EXISTS (SELECT 1 FROM job_companies o WHERE o.owner_id=$1 AND o.linkedin_slug=$3)`,
         [ownerId, companyId, page.slug],
       );
+    const name = clean(page.name, 160);
+    const key = keyOf(name);
+    const short = shortName(name);
+    for (const alias of [...(key ? [{ name, key }] : []), ...(short ? [short] : [])])
+      await addAlias(client, ownerId, companyId, alias);
     const saved = [];
     for (const [index, person] of people.entries()) {
       const profile = linkedInPerson(person.profileUrl);
@@ -1487,12 +1757,16 @@ export function createJobCompanies(options: {
           const view = await companies(pool, { ...request, limit: request.limit ?? 50 });
           return {
             ...view,
-            companies: view.companies.map(({ linkedinUrl: _page, ...entry }) => entry),
+            companies: view.companies.map(toolCompany),
           };
         }
         case 'company': {
-          const { linkedinUrl: _page, people, ...view } = await company(pool, request.id);
-          return { ...view, people: people.map(toolPerson) };
+          const { people, postings, ...view } = await company(pool, request.id);
+          return {
+            ...toolCompany(view),
+            people: people.map(toolPerson),
+            postings: postings.map(toolPosting),
+          };
         }
         case 'person_update':
           return updatePeople(turn, request.people, signal);
@@ -1529,7 +1803,7 @@ export function createJobCompanies(options: {
             .object({
               filter: z.enum(jobCompanyFilters).optional(),
               search: z.string().trim().min(1).max(80).optional(),
-              limit: z.coerce.number().int().min(1).max(500).optional(),
+              limit: z.coerce.number().int().min(1).max(mostListed).optional(),
             })
             .strict(),
           request.query,
@@ -1557,6 +1831,37 @@ export function createJobCompanies(options: {
         return markNoLuck(request.params.id, noLuck, revision);
       },
     );
+    app.post<{ Params: { id: string } }>('/api/jobs/companies/:id/merge', async (request) => {
+      const { from } = parse(
+        z.object({ from: z.uuid() }).strict(),
+        request.body,
+        'The company to merge',
+      );
+      return options.owned(async (client) => {
+        await mergeCompanies(client, request.params.id, from);
+        return company(client, request.params.id);
+      });
+    });
+    app.post('/api/jobs/people', async (request) => {
+      const input = parse(newPerson, request.body, 'The new person', (issue) =>
+        issue.path[0] === 'profileUrl'
+          ? 'Enter the link to their LinkedIn profile, such as https://www.linkedin.com/in/example-name.'
+          : issue.path[0] === 'company' || issue.code === 'custom'
+            ? 'Enter the company they work at.'
+            : undefined,
+      );
+      return options.owned((client) => addPerson(client, input));
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/companies/:id', async (request) => {
+      await options.owned((client) => removeCompany(client, request.params.id));
+      return { ok: true };
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/people/:id', async (request) => {
+      await options.owned(async (client) =>
+        removePeople(client, [(await onePerson(client, request.params.id)).id]),
+      );
+      return { ok: true };
+    });
     app.patch<{ Params: { id: string } }>('/api/jobs/people/:id', async (request) => {
       const { revision, ...next } = parse(
         z
@@ -1576,8 +1881,16 @@ export function createJobCompanies(options: {
       return updatePerson(request.params.id, next, revision, { replaceEdits: true });
     });
     app.post<{ Params: { id: string } }>('/api/jobs/people/:id/draft', async (request) => {
-      const { draftRevision } = parse(
-        z.object({ draftRevision: z.int().min(0) }).strict(),
+      const { draftRevision, name, ...inputs } = parse(
+        z
+          .object({
+            draftRevision: z.int().min(0),
+            name: text(160).optional(),
+            role: text(160).optional(),
+            programme: text(160).optional(),
+            track: text(160).optional(),
+          })
+          .strict(),
         request.body,
         'The remake',
       );
@@ -1588,7 +1901,8 @@ export function createJobCompanies(options: {
             'This message changed since you opened it. Reload the company, then remake it again.',
             409,
           );
-        const made = await options.drafts.make(client, current.id, { replace: true });
+        if (name) await change(client, current, { name }, 'The person');
+        const made = await options.drafts.make(client, current.id, { replace: true, inputs });
         return {
           person: personView(await onePerson(client, current.id), await viewer(client)),
           missing: made.missing,
@@ -1618,6 +1932,7 @@ export function createJobCompanies(options: {
     execute,
     registerRoutes,
     startAutomatic,
+    startsToday,
     helper: {
       find: onLinkedIn,
       company: pageCompany,

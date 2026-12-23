@@ -36,10 +36,13 @@ export const telegramChannel = z
       ),
   );
 
+export type JobPeopleLink = { url: string; page: boolean };
+
 export type JobPosting = {
   id: string;
   title: string;
   company: string;
+  peopleLink: JobPeopleLink | null;
   location: string;
   url: string;
   sources: Array<{ kind: JobSourceKind; detail: string; url: string }>;
@@ -75,8 +78,17 @@ export type JobChannel = {
   lastError: string | null;
 };
 
+export type JobCareersPage = {
+  id: string;
+  url: string;
+  company: string;
+  enabled: boolean;
+  revision: number;
+};
+
 export type JobSourcesView = {
   channels: JobChannel[];
+  pages: JobCareersPage[];
   switches: Array<{ key: JobSwitch; enabled: boolean; revision: number; lastRunAt: string | null }>;
   sweepDue: boolean;
   boards: string[];
