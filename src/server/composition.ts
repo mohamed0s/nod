@@ -553,6 +553,10 @@ function lazyComposio(
       load().then(({ provider }) => provider.inboxSnippets!(accountId, signal)),
     inboxThreads: (accountId, signal) =>
       load().then(({ provider }) => provider.inboxThreads!(accountId, signal)),
+    jobMail: {
+      list: (...args) => load().then(({ provider }) => provider.jobMail!.list(...args)),
+      read: (...args) => load().then(({ provider }) => provider.jobMail!.read(...args)),
+    },
     activity,
     pollInbox: (accountId, cursor, signal) =>
       load().then(({ provider }) => provider.pollInbox!(accountId, cursor, signal)),
