@@ -213,7 +213,6 @@ interface SubmitUserMessageOptions {
   threadId?: string;
   sessionId?: string;
   chatModel?: ModelSelection;
-  chatAgent?: string;
   sourceId?: string;
   channel?: string;
   client?: PoolClient;
@@ -270,7 +269,6 @@ export interface ThreadDependencies {
     operation: () => Promise<void>,
     sessionId: string,
   ) => Promise<void>;
-  routeTurn?: (turnId: string, sessionId: string, run: () => Promise<void>) => Promise<void>;
   taskChecks?: (threadId: string) => Promise<void>;
   taskClassification?: boolean;
   activityLine?: (
@@ -319,7 +317,7 @@ export interface ThreadDependencies {
   localFiles?: boolean;
   computerUse?: boolean;
   mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
-  memoryContext?: (turnId: string) => Promise<Pick<RuntimeContext, 'memory' | 'agentMemory'>>;
+  memoryContext?: () => Promise<RuntimeContext['memory']>;
   recall?: (
     text: string,
     before: Date | undefined,
@@ -339,10 +337,6 @@ export interface ThreadDependencies {
   checkTyping?: (turn: TurnRef) => Promise<boolean>;
   settleTask?: (turn: TurnRef, result: string) => Promise<void>;
   taskLedger?: (threadId: string) => Promise<NonNullable<RuntimeContext['tasks']>>;
-  agentContext?: (
-    turnId: string,
-  ) => Promise<Pick<RuntimeContext, 'agent' | 'agents' | 'fromMain' | 'roomMessages' | 'rooms'>>;
-  fromMain?: (sessionId: string, messageId: string) => Promise<string | undefined>;
   startTurn?: (turn: TurnRef) => Promise<void>;
   runTurn: (context: RuntimeContext) => Promise<RuntimeResult>;
   speech: Pick<SpeechService, 'synthesize'> & Partial<Pick<SpeechService, 'configured'>>;
@@ -866,7 +860,6 @@ type StartChat = (
     text: string;
     live: boolean;
     model?: ModelSelection;
-    agentId?: string;
   },
 ) => Promise<void>;
 
@@ -894,8 +887,6 @@ export async function submitUserMessage(
     throw httpError('A new chat starts without a reply. Send it as a new message.', 400);
   if (options.chatModel && !newChat)
     throw httpError('Only a new chat can start with its own model.', 400);
-  if (options.chatAgent && !newChat)
-    throw httpError('Only a new chat can start for an agent.', 400);
   const confirmation = {
     text,
     displayText: options.displayText,
@@ -1123,7 +1114,6 @@ export async function submitUserMessage(
         text: options.prompt ?? text,
         live: queued,
         ...(options.chatModel ? { model: options.chatModel } : {}),
-        ...(options.chatAgent ? { agentId: options.chatAgent } : {}),
       });
     if (queued) await sendDrain(client, thread.id, startAfter ?? undefined);
     markInserted();
@@ -2020,14 +2010,10 @@ async function drainThread(threadId: string, dependencies: ThreadDependencies) {
   if (claimed.length) refresh();
   for (const turn of claimed) {
     const execute = () => executeTurn(turn, dependencies);
-    const observed = () =>
+    const work = (
       dependencies.observeTurn
         ? dependencies.observeTurn(turn.id, execute, turn.session_id)
-        : execute();
-    const work = (
-      dependencies.routeTurn
-        ? dependencies.routeTurn(turn.id, turn.session_id, observed)
-        : observed()
+        : execute()
     )
       .catch((error) => logFailure('turn_unfinished', error, { threadId, turnId: turn.id }))
       .then(() => drainNext(threadId))
@@ -2152,7 +2138,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       [ownerId],
     ),
     dependencies.accountProfile?.().catch(() => undefined),
-    dependencies.memoryContext?.(turn.id).catch(() => undefined),
+    dependencies.memoryContext?.().catch(() => ''),
     dependencies.learnedSkills?.().catch(() => undefined),
     turn.background
       ? dependencies.connectedApps?.()
@@ -2219,8 +2205,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
         quietEnd: preference?.quiet_end ?? defaultPreferences.quietEnd,
       }),
       ...(account ? { account } : {}),
-      memory: '',
-      ...memory,
+      memory: memory ?? '',
       ...(previous.rows[0]?.status === 'failed' && previous.rows[0].error
         ? { previousFailure: previous.rows[0].error }
         : {}),
@@ -2535,7 +2520,6 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     const checkTyping = Boolean(taskContext && (await dependencies.checkTyping?.(ref)));
     const tasks = await dependencies.taskLedger?.(threadId);
     const workspacePath = join(dataRoot, 'workspaces', threadId);
-    const agentParts = await dependencies.agentContext?.(turn.id);
     await mkdir(workspacePath, { recursive: true });
     const workspaceReference = (path: string) =>
       taskContext ? `/workspace/${threadId}/${path}` : path;
@@ -2767,7 +2751,6 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       channel: String(turn.channel).split(':')[0],
       ...loaded.context,
       speech,
-      ...agentParts,
       ...(proactivity ? { proactivity } : {}),
       taskContext,
       ...(checkTyping ? { checkTyping } : {}),
@@ -2972,10 +2955,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
                 const { uploads, replyTo } = loadedMessage;
                 voice ||= loadedMessage.voice;
                 ownerMessage = true;
-                const fromMain = await dependencies.fromMain?.(turn.session_id, message.id);
                 messages.push({
                   ...message,
-                  ...(fromMain ? { fromMain } : {}),
                   ...(loadedMessage.audioCaption !== undefined
                     ? { audioCaption: loadedMessage.audioCaption }
                     : {}),

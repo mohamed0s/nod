@@ -106,13 +106,7 @@ interface ChannelOptions {
     onInserted?: () => void,
     stopSignal?: AbortSignal,
     sessionId?: string,
-    chatAgent?: string,
   ) => Promise<string>;
-  topicAgent?: (topic: InboxRow) => Promise<string | undefined>;
-  topicName?: (owner: string, task: string, title: string) => string;
-  answerRefusal?: (approvalId: string) => Promise<string | undefined>;
-  speaker?: (messageId: string) => Promise<string | undefined>;
-  mirrored?: (turn: string) => string;
   stopSignal?: () => AbortSignal;
   messageAccepted?: () => (channel: string) => void;
   answer?: (
@@ -313,7 +307,6 @@ export async function channelReply(
 
 export async function createChannels(pool: Pool, options: ChannelOptions) {
   const { ownerId } = options;
-  const topicName = options.topicName ?? ((_owner: string, _task: string, title: string) => title);
   let sendFencePool: Pool | undefined;
   const fencePool = () => {
     if (!sendFencePool) {
@@ -782,7 +775,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       [messageId, ownerId],
     );
     const approval = rows[0];
-    if (approval && (await options.answerRefusal?.(approval.approval_id))) return;
     if (approval && channelText(approval.text).text === approval.text.trim()) return approval;
   }
 
@@ -1281,7 +1273,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     const topic = inMain ? null : pending.topic_id;
     const topicTarget = topic ? await taskInTopic(pending) : undefined;
     const newChat = Boolean(topic) && !topicTarget?.id;
-    const chatAgent = newChat ? await options.topicAgent?.(pending) : undefined;
     const native =
       pending.provider_reply_id && !newChat
         ? await nativeReply(pending, pending.thread_id, pending.provider_reply_id)
@@ -1422,21 +1413,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         afterCommit = reply.afterCommit;
         return true;
       }
-      const refusal =
-        answer?.approved === undefined
-          ? undefined
-          : await options.answerRefusal?.(answer.approvalId);
-      if (refusal) {
-        const conversation =
-          currentThread?.id ??
-          (options.activeThread ? (await options.activeThread(client)).id : null);
-        await saveReply(client, row.source_id, conversation, { text: refusal });
-        await client.query(
-          "UPDATE channel_inbox SET state='submitted',channel=$3 WHERE source_id=$1 AND owner_id=$2",
-          [row.source_id, ownerId, channel],
-        );
-        return true;
-      }
       const messageId = row.message_id ?? randomUUID();
       let inserted = false;
       const turnId = await options.submit(
@@ -1453,7 +1429,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         },
         stopSignal,
         newChat ? randomUUID() : undefined,
-        chatAgent,
       );
       if (newChat)
         await client.query(
@@ -1543,10 +1518,9 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     if (!transport.topics) return;
     const mirrored = `FROM messages m JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
       WHERE m.owner_id=$1 AND m.created_at>now()-interval '10 minutes' AND m.role='assistant'
-        AND m.hidden_at IS NULL AND u.channel='web' AND ((u.session_id::text=to_jsonb(u)->>'task_id'
+        AND m.hidden_at IS NULL AND u.channel='web' AND u.session_id::text=to_jsonb(u)->>'task_id'
         AND EXISTS (SELECT 1 FROM (SELECT f.source,f.source_id FROM turns f WHERE f.owner_id=u.owner_id AND f.session_id=u.session_id
-          ORDER BY f.created_at,f.id LIMIT 1) f WHERE ${ownerStarted('f')} OR starts_with(f.source_id,'job-apply:')))
-          OR ${options.mirrored?.('u') ?? 'false'})
+          ORDER BY f.created_at,f.id LIMIT 1) f WHERE ${ownerStarted('f')} OR starts_with(f.source_id,'job-apply:'))
         AND NOT EXISTS (SELECT 1 FROM channel_outbox q WHERE q.message_id=m.id)`;
     if (!(await pool.query(`SELECT 1 ${mirrored} LIMIT 1`, [ownerId])).rowCount) return;
     const [route] = await topicRoutes((mode) => mode.enabled);
@@ -1956,7 +1930,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         options.acceptApproval &&
         text === row.text.trim() &&
         (await pendingTelegramApproval(pool, row.message_id));
-      const speaker = await options.speaker?.(row.message_id);
       const post = (database: Pool | PoolClient) => {
         const input = {
           ...(target
@@ -1972,7 +1945,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           threadId: row.thread_id,
           ...(topicId ? { topicId } : {}),
           ...(silent ? { silent } : {}),
-          text: speaker ? `${channelText(speaker).text}: ${text}` : text,
+          text,
           ...(approval
             ? {
                 approval:
@@ -2098,7 +2071,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     if (!row.turn_id) return wanted ?? undefined;
     const task = wanted
       ? await pool.query<{ title: string; topic_id: string | null; name: string | null }>(
-          `SELECT ${topicName('t.owner_id', 't.id', 't.title')} AS title,c.topic_id,c.name FROM tasks t LEFT JOIN channel_topics c ON c.task_id=t.id AND c.owner_id=t.owner_id
+          `SELECT t.title,c.topic_id,c.name FROM tasks t LEFT JOIN channel_topics c ON c.task_id=t.id AND c.owner_id=t.owner_id
              AND c.provider=$3 AND c.account_id=$4 AND c.sender_id=$5
            WHERE t.id=$1 AND t.owner_id=$2 AND t.session_id=t.id`,
           [wanted, ownerId, row.provider, row.account_id, row.sender_id],
@@ -2207,14 +2180,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
 
   async function renameTopic(taskId: string, title: string) {
     if (closed || replacing || !transport.renameTopic) return;
-    const name = topicName('c.owner_id', 'c.task_id', '$3::text');
-    const topics = await pool.query<
-      ChannelIdentity & { topic_id: string; thread_id: string; title: string }
-    >(
-      `SELECT c.provider,c.account_id,c.sender_id,c.topic_id,i.thread_id,${name} AS title FROM channel_topics c
+    const topics = await pool.query<ChannelIdentity & { topic_id: string; thread_id: string }>(
+      `SELECT c.provider,c.account_id,c.sender_id,c.topic_id,i.thread_id FROM channel_topics c
        CROSS JOIN LATERAL (SELECT i.thread_id FROM channel_inbox i WHERE i.owner_id=c.owner_id AND i.provider=c.provider
          AND i.account_id=c.account_id AND i.sender_id=c.sender_id ORDER BY i.received_at DESC LIMIT 1) i
-       WHERE c.owner_id=$1 AND c.task_id=$2 AND c.name IS DISTINCT FROM ${name}`,
+       WHERE c.owner_id=$1 AND c.task_id=$2 AND c.name IS DISTINCT FROM $3`,
       [ownerId, taskId, title],
     );
     for (const row of topics.rows)
@@ -2222,7 +2192,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         await nameTopic(
           row,
           row.topic_id,
-          row.title,
+          title,
           false,
           AbortSignal.any([receiving.signal, AbortSignal.timeout(30_000)]),
         );

@@ -188,33 +188,10 @@ export async function recentOwnerWords(
   threadId: string,
   requestIds: string[],
   taskId: string | null = null,
-  chainIds: string[] = requestIds,
-  sessionId?: string,
 ) {
-  const tables = (
-    await pool.query(
-      "SELECT to_regclass('channel_main_topics') AS topics,to_regclass('agent_chats') AS agents,to_regclass('rooms') AS rooms",
-    )
-  ).rows[0];
-  const topics = Boolean(tables?.topics);
-  const room = Boolean(
-    taskId &&
-    tables?.rooms &&
-    (await pool.query('SELECT 1 FROM rooms WHERE owner_id=$1 AND id=$2', [ownerId, taskId]))
-      .rowCount,
+  const topics = Boolean(
+    (await pool.query("SELECT to_regclass('channel_main_topics') AS name")).rows[0]?.name,
   );
-  const agentChat =
-    room ||
-    Boolean(
-      taskId &&
-      tables?.agents &&
-      (
-        await pool.query('SELECT 1 FROM agent_chats WHERE owner_id=$1 AND chat_id=$2', [
-          ownerId,
-          taskId,
-        ])
-      ).rowCount,
-    );
   const { rows } = await pool.query<{
     id: string;
     text: string;
@@ -225,9 +202,7 @@ export async function recentOwnerWords(
     reply_presentation: unknown;
     reply_withdrawn: boolean | null;
     reply_chat: string | null;
-    reply_session: string | null;
     founding: boolean;
-    elsewhere: boolean;
   }>(
     `WITH cleared AS (SELECT COALESCE((SELECT chat_cleared_at FROM threads WHERE id=$2 AND owner_id=$1),'-infinity'::timestamptz) AS at),
      visible AS NOT MATERIALIZED (SELECT m.id,m.created_at FROM messages m
@@ -237,13 +212,11 @@ export async function recentOwnerWords(
            AND NOT EXISTS (SELECT 1 FROM turns tt WHERE tt.owner_id=m.owner_id
              AND (tt.id=m.turn_id OR tt.message_id=m.id) AND tt.task_id IS NOT NULL)),
      anchors AS (${
-       agentChat
-         ? 'SELECT NULL::timestamptz AS created_at WHERE false'
-         : taskId
-           ? `SELECT t.created_at FROM tasks t WHERE t.id=$4::uuid AND t.owner_id=$1
+       taskId
+         ? `SELECT t.created_at FROM tasks t WHERE t.id=$4::uuid AND t.owner_id=$1
            AND NOT EXISTS (SELECT 1 FROM messages s JOIN turns st ON st.id=s.turn_id AND st.owner_id=s.owner_id
              WHERE s.id=t.source_message_id AND s.owner_id=t.owner_id AND st.session_id=t.id)`
-           : 'SELECT m.created_at FROM messages m WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.id=ANY($3::uuid[])'
+         : 'SELECT m.created_at FROM messages m WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.id=ANY($3::uuid[])'
      }),
      recent AS (${
        taskId
@@ -256,13 +229,9 @@ export async function recentOwnerWords(
              AND v.created_at>=CASE WHEN r.created_at>=cleared.at THEN cleared.at ELSE '-infinity'::timestamptz END
            ORDER BY v.created_at DESC,v.id DESC LIMIT ${recentMessages}) w${
              taskId
-               ? ` UNION (SELECT tm.id FROM turns tu JOIN messages tm ON tm.owner_id=tu.owner_id
+               ? ` UNION SELECT tm.id FROM turns tu JOIN messages tm ON tm.owner_id=tu.owner_id
            AND (tm.id=tu.message_id OR tm.turn_id=tu.id)
-           WHERE tu.owner_id=$1 AND tu.task_id=$4::uuid AND tm.role='user'${
-             agentChat
-               ? ` AND tm.created_at>now()-interval '24 hours' ORDER BY tm.created_at DESC,tm.id DESC LIMIT ${recentMessages}`
-               : ''
-           })`
+           WHERE tu.owner_id=$1 AND tu.task_id=$4::uuid AND tm.role='user'`
                : ''
            })
      SELECT m.id,m.text,m.created_at,r.id AS reply_id,r.text AS reply_text,r.presentation AS reply_presentation,
@@ -272,24 +241,13 @@ export async function recentOwnerWords(
                WHERE rm.id=r.id AND rm.owner_id=$1)`
            : 'NULL::uuid'
        } AS reply_chat,${
-         room
-           ? `(SELECT rt.session_id FROM messages rm JOIN turns rt ON rt.id=rm.turn_id AND rt.owner_id=rm.owner_id
-               WHERE rm.id=r.id AND rm.owner_id=$1)`
-           : 'NULL::uuid'
-       } AS reply_session,${
-         taskId && !agentChat
+         taskId
            ? `EXISTS (SELECT 1 FROM tasks k WHERE k.id=$4::uuid AND k.owner_id=$1
                AND (k.source_message_id=m.id OR m.created_at<=k.created_at))`
            : 'false'
        } AS founding,EXISTS (SELECT 1 FROM approvals p
          JOIN turns e ON e.id=p.execution_turn_id AND e.owner_id=p.owner_id
-         WHERE p.owner_id=$1 AND e.message_id=m.id) AS answer,${
-           room
-             ? `NOT EXISTS (SELECT 1 FROM turns dt JOIN room_dispatches d ON d.turn_id=dt.id AND d.owner_id=dt.owner_id
-               JOIN room_members s ON s.owner_id=d.owner_id AND s.room_id=d.room_id AND s.session_id=$5::uuid
-               WHERE dt.owner_id=$1 AND dt.message_id=m.id AND s.agent_id=ANY(d.targets))`
-             : 'false'
-         } AS elsewhere
+         WHERE p.owner_id=$1 AND e.message_id=m.id) AS answer
      FROM (SELECT id FROM recent UNION SELECT unnest($3::uuid[])) ids
      JOIN messages m ON m.id=ids.id CROSS JOIN cleared
      LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id${
@@ -331,22 +289,13 @@ export async function recentOwnerWords(
        AND m.text NOT IN (SELECT task->>'title' FROM messages offer,jsonb_array_elements(offer.suggestions->'tasks') task
          WHERE offer.owner_id=$1 AND offer.thread_id=$2 AND offer.suggestions IS NOT NULL AND task->>'title' IS NOT NULL)
      ORDER BY m.created_at,m.id`,
-    taskId
-      ? [
-          ownerId,
-          threadId,
-          agentChat ? chainIds : requestIds,
-          taskId,
-          ...(room ? [sessionId ?? null] : []),
-        ]
-      : [ownerId, threadId, requestIds],
+    taskId ? [ownerId, threadId, requestIds, taskId] : [ownerId, threadId, requestIds],
   );
   const messages = rows.map((row) => {
     const replied =
       row.reply_id &&
       !row.reply_withdrawn &&
-      (!taskId || row.reply_chat === taskId || row.founding) &&
-      (!room || row.reply_session === sessionId);
+      (!taskId || row.reply_chat === taskId || row.founding);
     const visual = replied ? presentationSchema.safeParse(row.reply_presentation) : undefined;
     const reply = replied
       ? [row.reply_text ?? '', visual?.success ? presentationText(visual.data) : '']
@@ -357,21 +306,21 @@ export async function recentOwnerWords(
       id: row.id,
       at: row.created_at.toISOString(),
       text: row.text,
-      limitsOnly: row.answer || row.elsewhere,
+      answer: row.answer,
       ...(row.reply_id && reply ? { replyTo: { id: row.reply_id, text: reply } } : {}),
     };
   });
   return {
     words: {
-      userMessages: messages.map(({ replyTo, limitsOnly, ...message }) => ({
+      userMessages: messages.map(({ replyTo, answer, ...message }) => ({
         ...message,
-        ...(limitsOnly ? { canAuthorize: false } : {}),
+        ...(answer ? { canAuthorize: false } : {}),
         ...(replyTo ? { replyTo: excerpt(replyTo.text, 2000) } : {}),
       })),
     } satisfies TrustWords,
     evidence: (messageId?: string): OwnerInstructions => ({
       messages: messages
-        .filter((message) => !message.limitsOnly && message.id === messageId)
+        .filter((message) => !message.answer && message.id === messageId)
         .map(({ id, at, text, replyTo }) => ({ id, at, text, ...(replyTo ? { replyTo } : {}) })),
     }),
   };

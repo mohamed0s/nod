@@ -58,8 +58,6 @@ import { LiveLine } from '../components/live-line';
 import { TaskChip, TaskLine, TaskStackCard } from '../components/task-stack';
 import { TaskCard } from './tasks';
 import { MainChatModel, NewChatModel, TaskChatModel } from '../components/chat-model';
-import { BotWelcome, TaskChatAgent } from '../components/chat-agent';
-import { RoomHeader } from '../components/chat-room';
 import { recordingSource } from '../lib/recording';
 import { money } from '../lib/money';
 import type { ImagePreview } from '../components/attachment-images';
@@ -346,8 +344,6 @@ export function Chat({
   onReturnToMemory,
   chatId,
   startsChat = false,
-  chatAgent,
-  chatModel,
   browserLink = false,
   onOpenChat,
   turnTraces = false,
@@ -373,14 +369,11 @@ export function Chat({
   onReturnToMemory?(): void;
   chatId?: string;
   startsChat?: boolean;
-  chatAgent?: string;
-  chatModel?: ModelSelection;
   browserLink?: boolean;
   onOpenChat?(id?: string, focus?: string): void;
 }) {
   const dateFormat = useDateFormat();
   const chatTask = chatId ? state.tasks?.find((task) => task.id === chatId) : undefined;
-  const chatRoom = chatId ? state.rooms?.find((room) => room.id === chatId) : undefined;
   const inChat = (message: Message) =>
     !startsChat &&
     (chatId ? message.taskId === chatId || message.id === chatTask?.messageId : !message.taskId);
@@ -392,10 +385,7 @@ export function Chat({
       ? {}
       : { task: 'main' };
   const [startedChat, setStartedChat] = useState<string>();
-  const freshAgent = startsChat ? state.agents?.find((agent) => agent.id === chatAgent) : undefined;
-  const [newChatModel, setNewChatModel] = useState<ModelSelection | null>(
-    () => chatModel ?? freshAgent?.model ?? null,
-  );
+  const [newChatModel, setNewChatModel] = useState<ModelSelection | null>(null);
   const [traceOpen, setTraceOpen] = useState(() => readUiPreference('nod.trace-open') === 'true');
   const tracing = turnTraces && traceOpen;
   function toggleTrace(open: boolean) {
@@ -1694,7 +1684,6 @@ export function Chat({
           ...(approvalAnswer ? { approvalAnswer } : {}),
           ...(startsChat ? { newChat: true } : {}),
           ...(startsChat && newChatModel ? { chatModel: newChatModel } : {}),
-          ...(startsChat && chatAgent ? { chatAgent } : {}),
         });
       submittedBody = messageBody;
       let body: string | FormData = messageBody;
@@ -2490,18 +2479,7 @@ export function Chat({
                   live={live.find((item) => item.taskId === chatTask.id)}
                   pinned
                 />
-                {chatRoom ? (
-                  <RoomHeader room={chatRoom} agents={state.agents ?? []} refresh={refresh} />
-                ) : (
-                  <>
-                    <TaskChatAgent
-                      task={chatTask}
-                      agent={state.agents?.find((agent) => agent.chatId === chatTask.id)}
-                      refresh={refresh}
-                    />
-                    <TaskChatModel task={chatTask} />
-                  </>
-                )}
+                <TaskChatModel task={chatTask} />
                 {browserLink && (
                   <a
                     href={`/browser?task=${encodeURIComponent(chatTask.id)}`}
@@ -2514,9 +2492,7 @@ export function Chat({
               </div>
             )}
             {startsChat ? (
-              <>
-                <NewChatModel value={newChatModel} onChange={setNewChatModel} />
-              </>
+              <NewChatModel value={newChatModel} onChange={setNewChatModel} />
             ) : (
               !chatId && <MainChatModel />
             )}
@@ -2572,15 +2548,7 @@ export function Chat({
               !welcoming &&
               !working &&
               !sending &&
-              (state.configuration.llmReady ? (
-                freshAgent ? (
-                  <BotWelcome agent={freshAgent} />
-                ) : (
-                  <Welcome />
-                )
-              ) : (
-                modelSetup
-              ))}
+              (state.configuration.llmReady ? <Welcome /> : modelSetup)}
             <div
               className="messages"
               role="log"

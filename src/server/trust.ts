@@ -103,15 +103,7 @@ export function createTrust(options: {
           : undefined;
       const said =
         origin.source === 'user'
-          ? await recentOwnerWords(
-              pool,
-              ownerId,
-              turn.threadId,
-              origin.messageIds,
-              origin.taskId,
-              origin.chainMessageIds,
-              origin.sessionId,
-            )
+          ? await recentOwnerWords(pool, ownerId, turn.threadId, origin.messageIds, origin.taskId)
           : undefined;
       const words: TrustWords = {
         timeZone: preferences?.time_zone ?? 'UTC',

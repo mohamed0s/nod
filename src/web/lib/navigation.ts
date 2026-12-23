@@ -1,6 +1,5 @@
 import {
   Blocks,
-  Bot,
   Briefcase,
   CalendarClock,
   Gauge,
@@ -19,7 +18,6 @@ export const sidebarItems = [
   { path: '/vault', label: 'Vault', key: '6', icon: Vault },
   { path: '/jobs', label: 'Jobs', key: '7', icon: Briefcase },
   { path: '/pages', label: 'Pages', key: '8', icon: LayoutDashboard },
-  { path: '/bots', label: 'Bots', key: '9', icon: Bot },
 ] as const;
 
 type NavigationGuard = (path: string, proceed: () => void) => boolean;

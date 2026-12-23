@@ -232,9 +232,6 @@ export interface AppDependencies {
   onboard?: (timeZone?: string, threadId?: string) => Promise<unknown>;
   forgetLearned?: () => Promise<void>;
   taskLedger?: (threadId?: string) => Promise<import('../shared/contracts.ts').Task[]>;
-  agents?: (threadId: string) => Promise<import('../shared/agents.ts').Agent[]>;
-  rooms?: (threadId: string) => Promise<import('../shared/rooms.ts').Room[]>;
-  speakers?: (turnIds: string[]) => Promise<Map<string, { name: string; agentId: string | null }>>;
   activity?: () => Promise<Activity[]>;
   planningTasks?: () => string | undefined;
   rateLimit?: boolean;
@@ -266,23 +263,16 @@ export async function createApp(dependencies: AppDependencies = {}) {
         ),
       ]),
     );
-    const speakers = await dependencies.speakers?.(
-      rows.flatMap((row) => (row.role === 'assistant' && row.turnId ? [row.turnId] : [])),
-    );
-    return rows.map((message) => {
-      const view = messageView(
+    return rows.map((message) =>
+      messageView(
         message.replyTo && !message.replyTo.isQuote
           ? {
               ...message,
               replyTo: { ...message.replyTo, text: previews.get(message.replyTo.id) ?? '' },
             }
           : message,
-      );
-      const speaker = message.role === 'assistant' && speakers?.get(message.turnId ?? '');
-      return speaker
-        ? { ...view, agent: speaker.name, ...(speaker.agentId ? { agentId: speaker.agentId } : {}) }
-        : view;
-    });
+      ),
+    );
   }
   const app = Fastify({
     logger: false,
@@ -457,8 +447,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ...(cleared ? { chatClearedAt: cleared } : {}),
       ...(recovery ? { chatRecovery: recovery } : {}),
       tasks: await dependencies.taskLedger?.(thread.id),
-      agents: await dependencies.agents?.(thread.id),
-      rooms: await dependencies.rooms?.(thread.id),
       hasEarlierMessages,
       hiddenMessageCount: hiddenMessages.rows[0]!.count,
       hiddenMessageIds: hiddenMessages.rows[0]!.ids,
@@ -687,7 +675,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
         approvalAnswer: input.approvalAnswer,
         ...(input.newChat ? { sessionId: randomUUID() } : {}),
         ...(input.chatModel ? { chatModel: input.chatModel } : {}),
-        ...(input.chatAgent ? { chatAgent: input.chatAgent } : {}),
         stopSignal: arrival,
       },
     );

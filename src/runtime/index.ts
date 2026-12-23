@@ -47,7 +47,6 @@ import {
   steeredInstruction,
   systemPrompt,
 } from './prompt.ts';
-import { agentScope, agentSkills } from './agent-context.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { currentUserTime, localResultTimes } from './time-context.ts';
 import { connectedTools, mcpNamespaces, nodTools } from './tools.ts';
@@ -250,11 +249,7 @@ export function createAgentRuntime(dependencies: {
     threadIdentity(input.threadId);
     if (activeTurns.has(input.turnId)) throw new Error('This turn is already active.');
     const lifecycle = new AbortController();
-    const context = {
-      ...agentScope(input),
-      signal: AbortSignal.any([input.signal, lifecycle.signal]),
-    };
-    const library = agentSkills(skills, context.agent);
+    const context = { ...input, signal: AbortSignal.any([input.signal, lifecycle.signal]) };
     const { signal, threadId } = context;
     const sessionId = threadIdentity(context.sessionId);
     const browserId = sessionId;
@@ -914,7 +909,7 @@ export function createAgentRuntime(dependencies: {
         };
       const bind = (turn: Turn, take: () => Promise<unknown>): AgentTool[] =>
         [
-          ...nodTools(turn, library, dependencies.documentation, dependencies.flights),
+          ...nodTools(turn, skills, dependencies.documentation, dependencies.flights),
           ...(context.proactivity ? [] : connectedTools(turn)),
         ]
           .filter(
@@ -998,11 +993,17 @@ export function createAgentRuntime(dependencies: {
           });
       const system =
         context.proactivity?.instructions ??
-        systemPrompt(workspace, library, context.taskContext, context.background);
+        systemPrompt(workspace, dependencies.skills, context.taskContext, context.background);
       const compactInstructions = {
         systemPrompt:
           context.proactivity?.instructions ??
-          systemPrompt(workspace, library, context.taskContext, context.background, true),
+          systemPrompt(
+            workspace,
+            dependencies.skills,
+            context.taskContext,
+            context.background,
+            true,
+          ),
         ownerContext: compactOwnerContext(context),
       };
       const ownerGate = () =>

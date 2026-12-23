@@ -10,8 +10,6 @@ import { Credentials, Payment } from './pages/credentials';
 import { Scheduled } from './pages/tasks';
 import { Jobs } from './pages/jobs';
 import { Pages } from './pages/pages';
-import { Bots } from './pages/bots';
-import type { ModelSelection } from '../shared/models';
 import { PreparedWork } from './pages/prepared';
 import { useAppState } from './hooks/use-app-state';
 import { useChatUnread } from './hooks/use-chat-unread';
@@ -132,17 +130,9 @@ function Workspace({
     media?.addEventListener('change', update);
     return () => media?.removeEventListener('change', update);
   }, []);
-  const [chat, setChat] = useState<{
-    id?: string;
-    fresh?: true;
-    focus?: string;
-    agent?: string;
-    model?: ModelSelection;
-  }>(() => ({
+  const [chat, setChat] = useState<{ id?: string; fresh?: true; focus?: string }>(() => ({
     focus: initialFocusMessageId,
   }));
-  const startChat = (agent?: string, model?: ModelSelection | null) =>
-    setChat({ fresh: true, ...(agent ? { agent } : {}), ...(model ? { model } : {}) });
   const mainChat = !chat.id && !chat.fresh;
   const { markTaskRead } = unread;
   const readTask = useMemo(
@@ -265,19 +255,16 @@ function Workspace({
                 <div className="chat-split">
                   <ChatList
                     tasks={state.tasks ?? []}
-                    agents={state.agents ?? []}
-                    rooms={state.rooms ?? []}
                     chat={chat.id}
-                    fresh={Boolean(chat.fresh) && !chat.agent}
-                    freshAgent={chat.fresh ? chat.agent : undefined}
+                    fresh={Boolean(chat.fresh)}
                     unread={unread.taskCounts}
                     onChat={(id) => setChat({ id })}
-                    onNewChat={startChat}
+                    onNewChat={() => setChat({ fresh: true })}
                     refresh={refresh}
                   />
                   <div className="chat-main">
                     <Chat
-                      key={chat.fresh ? `new-${chat.agent ?? ''}` : (chat.id ?? 'main')}
+                      key={chat.fresh ? 'new' : (chat.id ?? 'main')}
                       turnTraces={mainChat && session.capabilities.turnTraces === true}
                       onReset={
                         mainChat && session.capabilities.turnTraces === true
@@ -310,8 +297,6 @@ function Workspace({
                       }
                       chatId={chat.id}
                       startsChat={Boolean(chat.fresh)}
-                      chatAgent={chat.fresh ? chat.agent : undefined}
-                      chatModel={chat.fresh ? chat.model : undefined}
                       browserLink={session.capabilities.developer}
                       onOpenChat={(id, focus) => setChat({ id, focus })}
                     />
@@ -343,21 +328,6 @@ function Workspace({
             )}
             {path === '/jobs' && <Jobs />}
             {path === '/pages' && <Pages />}
-            {path === '/bots' && (
-              <Bots
-                agents={state?.agents}
-                rooms={state?.rooms}
-                refresh={refresh}
-                onOpen={(id) => {
-                  setChat({ id });
-                  navigate('/');
-                }}
-                onStart={(agent, model) => {
-                  startChat(agent, model);
-                  navigate('/');
-                }}
-              />
-            )}
             {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
             {settings}
             {!settingsPage(path) &&

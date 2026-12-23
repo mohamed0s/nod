@@ -10,8 +10,6 @@ import Fastify from 'fastify';
 import pg from 'pg';
 import { markdownToPlainText } from 'chat';
 import { channelReply, createChannels } from '../src/server/channels.ts';
-import { agentTopicName } from '../src/server/agent-pictures.ts';
-import { createRooms, roomMirrorSql } from '../src/server/rooms.ts';
 import { createAgentReactionService } from '../src/server/agent-reactions.ts';
 import { createChatVerification } from '../src/server/chat-verification.ts';
 import { createCommunication } from '../src/server/communication.ts';
@@ -6465,9 +6463,7 @@ test(
     const ownerId = 'fixture-topic-owner';
     const threadId = await createFixtureTables(pool, ownerId);
     await pool.query(`ALTER TABLE turns ADD COLUMN task_id uuid;
-      CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text NOT NULL,turn_id uuid,session_id uuid,message_id uuid,title text NOT NULL,title_by text);
-      CREATE TABLE agents(id uuid PRIMARY KEY,owner_id text NOT NULL,emoji text NOT NULL,chat_id uuid);
-      CREATE TABLE agent_chats(owner_id text NOT NULL,agent_id uuid NOT NULL,chat_id uuid NOT NULL)`);
+      CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text NOT NULL,turn_id uuid,session_id uuid,message_id uuid,title text NOT NULL,title_by text)`);
     let topics = false;
     let refuse = false;
     let refuseRename = false;
@@ -6554,9 +6550,7 @@ test(
         throw new Error('Unexpected fixture provider call.');
       },
     );
-    const submitted: Array<{ replyToMessageId?: string; sessionId?: string; chatAgent?: string }> =
-      [];
-    const topicAgentId = randomUUID();
+    const submitted: Array<{ replyToMessageId?: string; sessionId?: string }> = [];
     const answers: Array<{ replyToMessageId?: string; shownMessageId?: string }> = [];
     const commands: Array<{ replyToMessageId?: string; hasReply?: boolean }> = [];
     const codes: Array<string | undefined> = [];
@@ -6588,12 +6582,10 @@ test(
         commands.push({ replyToMessageId, hasReply });
         return { threadId, replies: [{ text: 'Synthetic task status' }] };
       },
-      topicAgent: async (topic) => (topic.topic_id === '900' ? topicAgentId : undefined),
-      topicName: agentTopicName,
       submit: async (text, sourceId, client, channel, ...rest) => {
-        const [, , replyToMessageId, , , , sessionId, chatAgent] = rest;
+        const [, , replyToMessageId, , , , sessionId] = rest;
         if (text === failText) throw new Error('Synthetic turn queue failure.');
-        submitted.push({ replyToMessageId, sessionId, ...(chatAgent ? { chatAgent } : {}) });
+        submitted.push({ replyToMessageId, sessionId });
         const task =
           sessionId ??
           (replyToMessageId
@@ -6776,23 +6768,6 @@ test(
     await say(taskTurn, 'Update after an unchanged topic name');
     await service.drain();
     assert.equal(renamed.length, 3);
-    const botId = randomUUID();
-    await pool.query("INSERT INTO agents(id,owner_id,emoji,chat_id) VALUES($1,$2,'🦉',$3)", [
-      botId,
-      ownerId,
-      taskId,
-    ]);
-    await pool.query('INSERT INTO agent_chats(owner_id,agent_id,chat_id) VALUES($1,$2,$3)', [
-      ownerId,
-      botId,
-      taskId,
-    ]);
-    await service.renameTopic(taskId, 'Synthetic report again');
-    assert.deepEqual(renamed.at(-1), {
-      chat_id: '123456',
-      message_thread_id: 701,
-      name: '🦉 Synthetic report again',
-    });
     const mainReply = await say(await turn(main.channel), 'Main chat reply');
     await service.drain();
     assert.equal(delivery('Main chat reply').message_thread_id, undefined);
@@ -6811,7 +6786,6 @@ test(
     const chat = submitted.at(-1)!;
     assert.equal(chat.replyToMessageId, undefined);
     assert.ok(chat.sessionId);
-    assert.equal(chat.chatAgent, topicAgentId);
     assert.equal(
       (await pool.query('SELECT title_by FROM tasks WHERE id=$1', [chat.sessionId])).rows[0]
         .title_by,
@@ -6936,10 +6910,7 @@ test(
       ALTER TABLE turns ADD COLUMN session_id uuid;
       CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text NOT NULL,turn_id uuid,session_id uuid,message_id uuid,title text NOT NULL,title_by text);
       CREATE TABLE approvals(id uuid PRIMARY KEY,owner_id text NOT NULL,thread_id uuid NOT NULL,turn_id uuid NOT NULL,
-        confirmation_message_id uuid NOT NULL,status text NOT NULL,action text NOT NULL,title text,decline text);
-      CREATE TABLE agents(id uuid PRIMARY KEY,owner_id text NOT NULL,name text NOT NULL)`);
-    const rooms = createRooms({ pool, ownerId });
-    await rooms.initialize();
+        confirmation_message_id uuid NOT NULL,status text NOT NULL,action text NOT NULL,title text,decline text)`);
     let topicsOn = true;
     let ownerTopics = true;
     let creating: 'ok' | 'refused' | 'busy' = 'ok';
@@ -7029,24 +7000,16 @@ test(
     const commands: Array<{ command: string; replyToMessageId?: string; hasReply?: boolean }> = [];
     const codes: Array<string | undefined> = [];
     const tapped: Array<{ messageId: string; approvalId: string }> = [];
-    const appOnly = new Set<string>();
-    let typed: { approvalId: string; approved: boolean } | undefined;
     channels = await createChannels(pool, {
       ownerId,
       transport: createChatSdkTransport(pool, fixtureEnv),
       present: async (_thread, input) => (input.kind === 'delivery' ? input.text : 'Synthetic'),
       subscribe: () => () => {},
       intervalMs: 600_000,
-      answer: async (text, _channel, replyToMessageId, shownMessageId) => {
+      answer: async (_text, _channel, replyToMessageId, shownMessageId) => {
         answers.push({ replyToMessageId, shownMessageId });
-        return text === 'Synthetic typed answer' ? typed : undefined;
+        return undefined;
       },
-      answerRefusal: async (approvalId) =>
-        appOnly.has(approvalId)
-          ? 'Open Nod in the app to read the exact new text and answer there.'
-          : undefined,
-      speaker: rooms.speaker,
-      mirrored: roomMirrorSql,
       acceptApproval: async (_client, input) => {
         tapped.push({ messageId: input.messageId, approvalId: input.approvalId });
       },
@@ -7270,39 +7233,6 @@ test(
     );
     await receive('yes', 701, beforeInvoice);
     assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: seenInMain });
-    const before = submitted.length;
-    typed = { approvalId: invoice, approved: true };
-    await receive('Synthetic typed answer', 701);
-    assert.equal(submitted.length, before + 1);
-    await pool.query("UPDATE approvals SET status='confirmed' WHERE id=$1", [invoice]);
-    await pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [invoiceTurn]);
-    const agentTurn = await turn(general.channel, null, 'waiting');
-    const agentQuestion = 'Change the synthetic agent? Open the chat in Nod to read the exact text';
-    const agentApproval = await approve(agentTurn, await say(agentTurn, agentQuestion));
-    appOnly.add(agentApproval);
-    await service.drain();
-    assert.equal(delivery(agentQuestion).reply_markup, undefined);
-    const taps = tapped.length;
-    await tap(agentQuestion);
-    assert.equal(tapped.length, taps);
-    const classified = answers.length;
-    for (const approved of [true, false]) {
-      typed = { approvalId: agentApproval, approved };
-      await say(agentTurn, `Synthetic agent note ${approved}`);
-      await service.drain();
-      await receive('Synthetic typed answer', 701);
-    }
-    typed = undefined;
-    assert.equal(submitted.length, before + 1);
-    assert.equal(answers.length, classified + 2);
-    await service.drain();
-    assert.equal(
-      sent.filter(({ text }) =>
-        String(text).startsWith('Open Nod in the app to read the exact new text and answer there'),
-      ).length,
-      2,
-    );
-    await pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [agentTurn]);
 
     const web = await chat('Synthetic price check', 'running');
     const progress = await say(web.turn, 'Checking synthetic prices');
@@ -7403,38 +7333,6 @@ test(
     assert.equal(
       delivery('Synthetic form summary before the final Submit').message_thread_id,
       newest(),
-    );
-    const room = await chat('Synthetic room', 'succeeded', 'event');
-    const scout = randomUUID();
-    const seat = randomUUID();
-    await pool.query('INSERT INTO rooms(id,owner_id) VALUES($1,$2)', [room.id, ownerId]);
-    await pool.query("INSERT INTO agents(id,owner_id,name) VALUES($1,$2,'Synthetic scout')", [
-      scout,
-      ownerId,
-    ]);
-    await pool.query(
-      "INSERT INTO room_members(session_id,owner_id,room_id,agent_id,name,position) VALUES($1,$2,$3,$4,'Synthetic scout',1)",
-      [seat, ownerId, room.id, scout],
-    );
-    const scouting = randomUUID();
-    await pool.query(
-      "INSERT INTO turns(id,owner_id,thread_id,channel,status,session_id,source) VALUES($1,$2,$3,'web','succeeded',$4,'task')",
-      [scouting, ownerId, threadId, seat],
-    );
-    assert.equal(
-      (await pool.query('SELECT task_id FROM turns WHERE id=$1', [scouting])).rows[0].task_id,
-      room.id,
-    );
-    const finding = await say(scouting, 'Synthetic room finding');
-    await service.drain();
-    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Synthetic room' });
-    assert.equal(delivery('Synthetic scout: Synthetic room finding').message_thread_id, newest());
-    const followUp = await receive('Synthetic room follow-up', newest());
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: finding, sessionId: undefined });
-    assert.equal(
-      (await pool.query('SELECT task_id FROM turns WHERE id=$1', [followUp.turn_id])).rows[0]
-        .task_id,
-      room.id,
     );
 
     creating = 'refused';

@@ -40,7 +40,6 @@ export const messageInput = z
     verificationRequestId: z.uuid().optional(),
     newChat: z.literal(true).optional(),
     chatModel: modelSelectionInput.optional(),
-    chatAgent: z.uuid().optional(),
   })
   .strict();
 
@@ -53,7 +52,7 @@ export const startsWithoutReply = (value: z.infer<typeof messageInput>) =>
     !value.verificationRequestId);
 
 export const newChatOnly = (value: z.infer<typeof messageInput>) =>
-  Boolean(value.newChat) || (!value.chatModel && !value.chatAgent);
+  Boolean(value.newChat) || !value.chatModel;
 
 export const codeChat = (value: { newChat?: true; replyToMessageId?: string }) =>
   value.newChat ? ('new' as const) : value.replyToMessageId ? undefined : ('main' as const);

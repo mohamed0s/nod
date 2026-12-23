@@ -118,7 +118,6 @@ function chatConfirmationSql(match: string, delivered = false) {
 type TurnRow = {
   id: string;
   thread_id: string;
-  session_id: string;
   task_id: string | null;
   source: string;
   source_id: string | null;
@@ -174,7 +173,7 @@ function confirmedOutcome(
 async function turnRow(client: PoolClient, turnId: string) {
   return (
     await client.query<TurnRow>(
-      "SELECT id,thread_id,session_id,to_jsonb(turns)->>'task_id' AS task_id,source,to_jsonb(turns)->>'source_id' AS source_id,parent_turn_id,message_id,prompt,background,channel FROM turns WHERE id=$1 AND owner_id=$2",
+      "SELECT id,thread_id,to_jsonb(turns)->>'task_id' AS task_id,source,to_jsonb(turns)->>'source_id' AS source_id,parent_turn_id,message_id,prompt,background,channel FROM turns WHERE id=$1 AND owner_id=$2",
       [turnId, ownerId],
     )
   ).rows[0];
@@ -266,23 +265,22 @@ export async function turnOrigin(turnId: string) {
           )
         ).rows[0]
       : undefined;
-    const chained =
-      origin.source === 'user'
-        ? chain.flatMap((turn) => (turn.message_id ? [turn.message_id] : []))
-        : [];
     const said =
       origin.source === 'user'
-        ? [...new Set([...chained, ...(task?.source_message_id ? [task.source_message_id] : [])])]
+        ? [
+            ...new Set([
+              ...chain.flatMap((turn) => (turn.message_id ? [turn.message_id] : [])),
+              ...(task?.source_message_id ? [task.source_message_id] : []),
+            ]),
+          ]
         : [];
     const scheduledResume =
       current.source === 'resume' && String(current.source_id ?? '').startsWith('task-check:');
     return {
       taskId: current.task_id,
-      sessionId: current.session_id,
       source: origin.source,
       scheduledResume,
       messageIds: said,
-      chainMessageIds: [...new Set(chained)],
       channel: current.channel,
       scheduleInstruction: run?.authority ?? undefined,
       ...(run

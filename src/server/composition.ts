@@ -160,13 +160,6 @@ import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
 import { createChannels } from './channels.ts';
 import { createChatTitles } from './chat-titles.ts';
 import { chatModelArgs } from './chat-model.ts';
-import { createAgents } from './agents.ts';
-import { agentTopicName } from './agent-pictures.ts';
-import { createChiefOfStaff } from './chief-of-staff.ts';
-import { createRooms, roomMirrorSql } from './rooms.ts';
-import { createAgentMemory, sharedReflection } from './agent-memory.ts';
-import { createAgentTools } from './agent-tools.ts';
-import { createAgentSchedules } from './agent-schedules.ts';
 import { createChannelSettings, managedChannelEnvironment } from './channel-settings.ts';
 import { createChannelMedia } from './channel-media.ts';
 import { createChannelSessionStore } from './channel-session.ts';
@@ -1118,7 +1111,6 @@ async function initializeApplication(
     ownerId,
     memory,
     curator: adapters.recallCurator ? ledger.curator(adapters.recallCurator) : curator,
-    documents: (turnId) => agentMemory.readable(turnId),
   });
   const writingStyle = createWritingStyleLearning({ memory, curator });
   let channels: Awaited<ReturnType<typeof createChannels>> | undefined;
@@ -1144,7 +1136,6 @@ async function initializeApplication(
     memory,
     curator,
     analytics: captureAnalytics,
-    documents: { shared: sharedReflection, list: () => agentMemory.reflected() },
   });
   const learnedSkills = createLearnedSkills({
     memory,
@@ -1156,7 +1147,6 @@ async function initializeApplication(
   let retireScheduleConfirmations:
     | ((client: import('pg').PoolClient, id: string, waitForSend: boolean) => Promise<void>)
     | undefined;
-  const agentSchedules = createAgentSchedules({ pool, ownerId, refresh });
   const personal = createPersonalService({
     analytics: captureAnalytics,
     pool,
@@ -1170,8 +1160,6 @@ async function initializeApplication(
       return retireScheduleConfirmations(client, id, waitForSend);
     },
     memory,
-    agentMemory: (id) => agentMemory.service(id),
-    historyChat: (turnId) => agentMemory.historyChat(turnId),
     learnedSkills,
     models: adapters.models,
     localFilesAvailable: Boolean(adapters.trash),
@@ -1222,16 +1210,9 @@ async function initializeApplication(
     ...(adapters.models
       ? {
           validateModel: (choice: ModelSelection) => adapters.models!.validateChoice(choice),
-          workPricing: async (own: ModelSelection | null, id?: string) =>
-            adapters.models!.pricing(
-              'schedule',
-              own ?? (id ? await agentSchedules.agentModel(id) : null),
-            ),
-          modelPaused: async (model: ModelSelection | null, id?: string) =>
-            adapters.models!.paused({
-              kind: 'schedule',
-              schedule: model ?? (id ? await agentSchedules.agentModel(id) : null),
-            }),
+          workPricing: (own: ModelSelection | null) => adapters.models!.pricing('schedule', own),
+          modelPaused: (model: ModelSelection | null) =>
+            adapters.models!.paused({ kind: 'schedule', schedule: model }),
         }
       : {}),
     watchable: (connectionIds, client) => integrations.watchable(connectionIds, client),
@@ -1252,56 +1233,8 @@ async function initializeApplication(
       ? { validateModel: (choice: ModelSelection) => adapters.models!.validateChoice(choice) }
       : {}),
     renamed: renameTopic,
-    agents: {
-      send: (...args) => chiefOfStaff.send(...args),
-      read: (...args) => chiefOfStaff.read(...args),
-    },
-    sessions: (...args) => rooms.sessions(...args),
   });
   await tasks.initialize();
-  const agents = createAgents({
-    pool,
-    ownerId,
-    refresh,
-    renamed: renameTopic,
-    choices: () => agentTools.choices(),
-    removed: (id) => agentMemory.remove(id),
-    readArtifact: (id) => artifacts.readArtifact(id),
-  });
-  await agents.initialize();
-  const rooms = createRooms({
-    pool,
-    ownerId,
-    refresh,
-    limits: () => ledger.limits(),
-    clearBrowser: (id) => adapters.computer.clear(id),
-  });
-  await rooms.initialize();
-  const chiefOfStaff = createChiefOfStaff({
-    pool,
-    ownerId,
-    agents,
-    halt: tasks.halt,
-    checkIn: ledger.checkIn,
-    rooms,
-  });
-  await chiefOfStaff.initialize();
-  const agentMemory = createAgentMemory({
-    pool,
-    ownerId,
-    store: memoryStore,
-    shared: memory,
-    scope: agents.scope,
-    analytics: captureAnalytics,
-    refresh,
-  });
-  const agentTools = createAgentTools({
-    scope: agents.scope,
-    apps: () => integrations.connectedApps(),
-    catalog: skillLibrary.catalog,
-    learned: learnedSkills.index,
-  });
-  await agentSchedules.initialize();
   const chatTitles = createChatTitles({
     pool,
     ownerId,
@@ -1351,8 +1284,6 @@ async function initializeApplication(
     mail: {
       list: (...args) => integrations.jobMail.list(...args),
       read: (...args) => integrations.jobMail.read(...args),
-      allowed: (turn, connectionId) =>
-        agentTools.assertApp(turn.turnId, 'GMAIL_FETCH_EMAILS', { connectionId }),
     },
     mailCheck,
     notify: async (client, notice) => (channels ? channels.notice(client, notice) : false),
@@ -1461,7 +1392,6 @@ async function initializeApplication(
     sweep: async () => {
       await sweepArtifacts();
       await tasks.wakeDue().catch((error) => logFailure('task_wake', error));
-      await chiefOfStaff.watch().catch((error) => logFailure('agent_watch', error));
       await vault.forgetExpiredHolds().catch((error) => logFailure('vault_expiry', error));
     },
     due: () => proactivity.due(),
@@ -1789,38 +1719,6 @@ async function initializeApplication(
         'NOD_schedule_create',
         'NOD_schedule_update',
       ].includes(action);
-      if (action === 'NOD_agent_update' || action === 'NOD_agent_create') {
-        const result = await withTurnLock(turnLock, (client) => agents.apply(args, client, action));
-        await ledger.action(
-          provenance.turnId,
-          action,
-          provenance.basis ?? { kind: 'approved' },
-          actionTarget(action, args, provenance.details),
-        );
-        return result;
-      }
-      if (action === 'NOD_room_update') {
-        const result = await withTurnLock(turnLock, (client) =>
-          rooms.apply(args, client, provenance.turnId),
-        );
-        await ledger.action(
-          provenance.turnId,
-          action,
-          provenance.basis ?? { kind: 'approved' },
-          actionTarget(action, args, provenance.details),
-        );
-        return result;
-      }
-      if (action === 'NOD_agent_schedule') {
-        const result = await withTurnLock(turnLock, (client) => agentSchedules.apply(args, client));
-        await ledger.action(
-          provenance.turnId,
-          action,
-          provenance.basis ?? { kind: 'approved' },
-          actionTarget(action, args, provenance.details),
-        );
-        return result;
-      }
       const lockedWrite =
         action === 'NOD_limits_update' ||
         action === 'NOD_model_select' ||
@@ -1863,15 +1761,10 @@ async function initializeApplication(
                         );
                       return withTurnLock(
                         turnLock,
-                        async (locked) =>
-                          agentSchedules.adopted(
-                            provenance.turnId,
-                            action,
-                            locked,
-                            await personal.manage(action.slice('NOD_'.length), args, provenance, {
-                              client: locked,
-                            }),
-                          ),
+                        (locked) =>
+                          personal.manage(action.slice('NOD_'.length), args, provenance, {
+                            client: locked,
+                          }),
                         client,
                       );
                     },
@@ -1897,7 +1790,6 @@ async function initializeApplication(
                   : action.startsWith('NOD_')
                     ? personal.manage(action.slice('NOD_'.length), args, provenance)
                     : (async () => {
-                        await agentTools.assertApp(provenance.turnId, action, args);
                         integrations.serviceWait('action', action);
                         const savedBinding = provenance.details?.verifiedBinding;
                         const verifiedBinding =
@@ -2180,11 +2072,6 @@ async function initializeApplication(
       return result;
     },
     async (action, args, expectedRevision, client) => {
-      if (action === 'NOD_agent_update' || action === 'NOD_agent_create')
-        return agents.validate(args, client, action);
-      if (action === 'NOD_agent_schedule')
-        return void (await agentSchedules.validate(args, client));
-      if (action === 'NOD_room_update') return rooms.validate(args, client);
       if (
         ['NOD_browser', 'NOD_vault_allow', 'NOD_bug_report_send', 'NOD_workspace_command'].includes(
           action,
@@ -2210,20 +2097,7 @@ async function initializeApplication(
     (proposal, signal) =>
       proposal.action === applySiteAction
         ? jobs.apply.siteQuestion(proposal.args)
-        : proposal.action === 'NOD_agent_update' || proposal.action === 'NOD_agent_create'
-          ? agents.describe(proposal, signal, communication.describe, (channel, text, literal) =>
-              Boolean(channels?.canDeliverLiteral(channel, text, literal)),
-            )
-          : proposal.action === 'NOD_room_update'
-            ? rooms.describe(proposal, signal, communication.describe)
-            : agentSchedules.describe(
-                proposal,
-                signal,
-                (next, nextSignal) =>
-                  agentMemory.describe(next, nextSignal, communication.describe),
-                (channel, text, literal) =>
-                  Boolean(channels?.canDeliverLiteral(channel, text, literal)),
-              ),
+        : communication.describe(proposal, signal),
     captureAnalytics,
     createErrorRedactor(secrets),
     (input, signal) => ledger.forOwner(() => trust.classifyRepeatedAction(input, signal)),
@@ -2664,10 +2538,7 @@ async function initializeApplication(
   const submittedMessages = createUserMessageService({
     confirmAction: approvals.chat,
     taskReply: tasks.resolveReply,
-    startChat: async (client, chat) => {
-      await tasks.startChat(client, chat);
-      if (chat.agentId) await agents.attach(client, chat.agentId, chat.sessionId);
-    },
+    startChat: tasks.startChat,
     accepted: ownerMessageAccepted,
   });
   const userMessages = {
@@ -2699,19 +2570,7 @@ async function initializeApplication(
       ...(adapters.models
         ? {
             workModel: async (turnId: string) => {
-              const usable = (choice: ModelSelection) => {
-                try {
-                  adapters.models!.validateChoice(choice);
-                  return true;
-                } catch {
-                  return false;
-                }
-              };
-              const origin = await agentSchedules.modelOrigin(
-                turnId,
-                await rooms.modelOrigin(turnId, await workOrigin(turnId), usable),
-                usable,
-              );
+              const origin = await workOrigin(turnId);
               if (!origin) return undefined;
               const { selection } = adapters.models!.workModel(origin);
               const { provider, name } = adapters.models!.describe(selection);
@@ -2775,7 +2634,6 @@ async function initializeApplication(
           ? traces.captureTurn(turnId, () => traces.withTurn({ turnId, sessionId }, observe))
           : observe();
       },
-      routeTurn: rooms.turn,
       consumers,
       artifacts,
       writeArtifact: workspace.writeArtifact.bind(workspace),
@@ -2832,15 +2690,13 @@ async function initializeApplication(
       accountProfile,
       connectedApps: integrations.connectedApps,
       mcpServers: discovered.servers,
-      memoryContext: agentMemory.context,
+      memoryContext: memory.context,
       recall: personal.recall,
       learnedSkills: learnedSkills.index,
       taskContext: tasks.context,
       checkTyping: jobs.apply.isApplyChat,
       settleTask: tasks.settle,
       taskLedger: tasks.read,
-      agentContext: async (turnId) => rooms.context(turnId, await chiefOfStaff.context(turnId)),
-      fromMain: chiefOfStaff.fromMain,
       task: async (turn, raw, sourceMessageId, priorMessageId, priorHandoff, sourcePrompt) => {
         const request = raw as { action?: unknown; model?: unknown } | undefined;
         if (request?.action === 'start' && request.model) {
@@ -2891,11 +2747,7 @@ async function initializeApplication(
         await tasks.inherit(turn);
       },
       connections: async (...args) => {
-        const result = await agentTools.listed(
-          args[2]?.turnId,
-          args[0],
-          await integrations.manageConnections(...args),
-        );
+        const result = await integrations.manageConnections(...args);
         if (!('url' in result) || !('name' in result) || typeof result.name !== 'string')
           return result;
         const turn = args[2];
@@ -3043,50 +2895,6 @@ async function initializeApplication(
       audioReplies: async () => (await speechPreferences.get()).speechReply,
       manage: async (turn, action, args, { admit, signal, ...provenance }) => {
         if (action === 'pages') return pages.execute({ ...turn, signal }, args);
-        if (action === 'agent_update')
-          return agents.request(turn.turnId, args, {
-            check: (input) => trust.check(turn, 'NOD_agent_update', input, signal),
-            ask: (input, decision) =>
-              approvals.request(turn, 'NOD_agent_update', input, {
-                ...provenance,
-                signal,
-                admit,
-                ...decision,
-              }),
-          });
-        if (action === 'agent_create')
-          return agents.requestCreate(args, {
-            check: (input) => trust.check(turn, 'NOD_agent_create', input, signal),
-            ask: (input, decision) =>
-              approvals.request(turn, 'NOD_agent_create', input, {
-                ...provenance,
-                signal,
-                admit,
-                ...decision,
-              }),
-          });
-        if (action === 'room_update')
-          return rooms.request(turn.turnId, args, {
-            check: (input) => trust.check(turn, 'NOD_room_update', input, signal),
-            ask: (input, decision) =>
-              approvals.request(turn, 'NOD_room_update', input, {
-                ...provenance,
-                signal,
-                admit,
-                ...decision,
-              }),
-          });
-        if (action === 'agent_schedule')
-          return agentSchedules.request(turn.turnId, args, {
-            check: (input) => trust.check(turn, 'NOD_agent_schedule', input, signal),
-            ask: (input, decision) =>
-              approvals.request(turn, 'NOD_agent_schedule', input, {
-                ...provenance,
-                signal,
-                admit,
-                ...decision,
-              }),
-          });
         if (action === 'jobs')
           return jobs.execute(turn, args, {
             signal,
@@ -3248,7 +3056,6 @@ async function initializeApplication(
         }
         if (action === 'memory_forget' || action === 'memory_control') {
           const origin = await turnOrigin(turn.turnId);
-          args = await agentMemory.target(turn.turnId, action, args);
           const input = await personal.reviewMemory(action, args, {
             ...provenance,
             turnId: turn.turnId,
@@ -3264,8 +3071,6 @@ async function initializeApplication(
             details: verdict.confirm ? { reason: verdict.reason } : {},
           });
         }
-        if (action.startsWith('skill_'))
-          await agentTools.assertSkill(turn.turnId, String(args.name));
         if (action === 'skill_read') return learnedSkills.read(String(args.name));
         if (action === 'skill_save' || action === 'skill_patch') {
           const origin = await turnOrigin(turn.turnId);
@@ -3291,11 +3096,8 @@ async function initializeApplication(
             provenance.sourceMessageId,
             (write) => withTurnLock({ turnId: turn.turnId, signal }, write),
             signal,
-            await agentMemory.learner(turn.turnId),
           );
         }
-        if (action === 'memory_find' || action === 'memory_read')
-          return agentMemory.read(turn.turnId, action, args);
         if (action === 'channels_get')
           return untrustedBlock(
             'channels',
@@ -3490,9 +3292,8 @@ async function initializeApplication(
             undefined,
             readWork,
           );
-          return agentTools.search(turn.turnId, result);
+          return result;
         }
-        await agentTools.assertApp(turn.turnId, action, args);
         if (isLocalFilesAction(action) && localFiles.available && !(await localFiles.enabled())) {
           await localFiles.assertStartedByOwner(turn);
           const input = { localFilesEnabled: true };
@@ -3738,9 +3539,6 @@ async function initializeApplication(
     attributeAudioUsage: ledger.attributeMediaUsage,
     verification: chatVerification,
     taskLedger: tasks.read,
-    agents: agents.list,
-    rooms: rooms.list,
-    speakers: rooms.speakers,
     forgetLearned: devTools ? async () => void (await memory.control({ clear: true })) : undefined,
     activity: activity.current,
     planningTasks: onboardingSuggestions.planning,
@@ -3846,10 +3644,6 @@ async function initializeApplication(
   onboardingSuggestions.registerRoutes(app);
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);
-  agents.registerRoutes(app);
-  rooms.registerRoutes(app);
-  agentMemory.registerRoutes(app);
-  agentSchedules.registerRoutes(app);
   jobs.registerRoutes(app);
   pages.registerRoutes(app);
   triage.registerRoutes(app);
@@ -3990,7 +3784,6 @@ async function initializeApplication(
         onInserted,
         stopSignal,
         sessionId,
-        chatAgent,
       ) =>
         (
           await userMessages.submit(text, attachments, {
@@ -4003,14 +3796,8 @@ async function initializeApplication(
             onInserted,
             stopSignal,
             ...(sessionId ? { sessionId } : {}),
-            ...(chatAgent ? { chatAgent } : {}),
           })
         ).turnId,
-      topicAgent: agents.forTopic,
-      topicName: agentTopicName,
-      answerRefusal: agents.answerRefusal,
-      speaker: rooms.speaker,
-      mirrored: roomMirrorSql,
       stopSignal,
       messageAccepted: ownerMessageAccepted,
       answer: (text, channel, replyToMessageId, shownMessageId) =>

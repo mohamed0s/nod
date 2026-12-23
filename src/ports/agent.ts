@@ -185,20 +185,6 @@ export interface RuntimeContext {
     messageId?: string | null;
   };
   tasks?: import('../shared/contracts.ts').Task[];
-  agent?: {
-    name: string;
-    description: string;
-    instructions: string;
-    scheduled?: boolean;
-    apps?: string[];
-    skills?: string[];
-    room?: { name: string; members: Array<{ name: string; description: string }> };
-  };
-  agentMemory?: { index: string; readsShared: boolean };
-  agents?: Array<{ name: string; description: string; chatId: string | null }>;
-  fromMain?: string;
-  roomMessages?: Array<{ from: string; agent?: true; text: string; at: string }>;
-  rooms?: Array<{ id: string; name: string; members: string[] }>;
   workspacePath: string;
   signal: AbortSignal;
   attachments: Array<{
@@ -296,7 +282,6 @@ export interface RuntimeContext {
       audioCaption?: string;
       replyTo?: RuntimeContext['replyTo'];
       attachments: RuntimeContext['attachments'];
-      fromMain?: string;
     }>
   >;
   hasQueuedMessages?(): Promise<boolean>;
