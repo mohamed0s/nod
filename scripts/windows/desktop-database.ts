@@ -14,7 +14,7 @@ const indexSchema = z.object({
   tables: z.array(
     z.object({
       name: z.string(),
-      columns: z.string(),
+      columns: z.array(z.string()).min(1),
       rows: z.number().int().nonnegative(),
       file: z.string().regex(/^\d{4}\.copy\.gz$/),
     }),
@@ -24,6 +24,20 @@ const indexSchema = z.object({
 
 const ownTables = `n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')`;
+
+async function ownColumns(client: pg.Client) {
+  const { rows } = await client.query<{ name: string; columns: string[] }>(
+    `SELECT format('%I.%I',n.nspname,c.relname) AS name,
+       array_agg(a.attname::text ORDER BY a.attnum) AS columns
+     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+     JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated=''
+     WHERE c.relkind='r' AND ${ownTables} GROUP BY 1 ORDER BY 1`,
+  );
+  return rows;
+}
+
+const columnList = (columns: string[]) =>
+  columns.map((name) => pg.escapeIdentifier(name)).join(',');
 
 export async function hostDatabase(root: string) {
   const text = await readFile(join(root, 'database', 'state.json'), 'utf8').catch(() => undefined);
@@ -58,17 +72,11 @@ export async function saveDatabase(url: string, folder: string) {
   await mkdir(folder, { recursive: true });
   return connected(url, async (client) => {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const { rows } = await client.query<{ name: string; columns: string }>(
-      `SELECT format('%I.%I',n.nspname,c.relname) AS name,
-         string_agg(format('%I',a.attname),',' ORDER BY a.attnum) AS columns
-       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated=''
-       WHERE c.relkind='r' AND ${ownTables} GROUP BY 1 ORDER BY 1`,
-    );
+    const rows = await ownColumns(client);
     const tables: z.infer<typeof indexSchema>['tables'] = [];
     for (const [at, { name, columns }] of rows.entries()) {
       const file = `${String(at).padStart(4, '0')}.copy.gz`;
-      const copy = client.query(copyTo(`COPY ${name} (${columns}) TO STDOUT`));
+      const copy = client.query(copyTo(`COPY ${name} (${columnList(columns)}) TO STDOUT`));
       await pipeline(copy, createGzip(), createWriteStream(join(folder, file), { mode: 0o600 }));
       tables.push({ name, columns, rows: copy.rowCount ?? 0, file });
     }
@@ -101,13 +109,8 @@ export async function loadDatabase(url: string, folder: string) {
   return connected(url, async (client) => {
     await client.query('BEGIN');
     await client.query('SET LOCAL session_replication_role=replica');
-    const known = new Set(
-      (
-        await client.query<{ name: string }>(
-          `SELECT format('%I.%I',n.nspname,c.relname) AS name FROM pg_class c
-           JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND ${ownTables}`,
-        )
-      ).rows.map((row) => row.name),
+    const known = new Map(
+      (await ownColumns(client)).map(({ name, columns }) => [name, new Set(columns)]),
     );
     const missing = index.tables.filter((table) => !known.has(table.name) && table.rows > 0);
     if (missing.length)
@@ -115,10 +118,17 @@ export async function loadDatabase(url: string, folder: string) {
         `This Nod's database has no ${missing.map((table) => table.name).join(', ')}. Open the version of Nod that made the backup once, quit it, then load the backup.`,
       );
     const tables = index.tables.filter((table) => known.has(table.name));
+    for (const { name, columns } of tables) {
+      const unknown = columns.filter((column) => !known.get(name)!.has(column));
+      if (unknown.length)
+        throw new Error(
+          `This Nod's ${name} has no ${unknown.join(', ')}, so nothing was restored.`,
+        );
+    }
     if (tables.length)
       await client.query(`TRUNCATE ${tables.map((table) => table.name).join(',')} CASCADE`);
     for (const { name, columns, rows, file } of tables) {
-      const copy = client.query(copyFrom(`COPY ${name} (${columns}) FROM STDIN`));
+      const copy = client.query(copyFrom(`COPY ${name} (${columnList(columns)}) FROM STDIN`));
       await pipeline(createReadStream(join(folder, file)), createGunzip(), copy);
       if ((copy.rowCount ?? 0) !== rows)
         throw new Error(`${name} has ${copy.rowCount ?? 0} rows instead of ${rows}.`);

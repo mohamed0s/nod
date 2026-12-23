@@ -1,4 +1,12 @@
-import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import {
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import {
   Brain,
@@ -49,6 +57,7 @@ import {
   laneTarget,
   modelOf,
   sameModelSelection,
+  taskTarget,
   workUsagePath,
 } from './model-targets';
 import { routeModel } from '../../shared/models';
@@ -681,77 +690,116 @@ function ModelChoices() {
   );
 }
 
+const shownOverrides = 3;
+
 function ModelOverrides() {
   const models = useModels();
   const schedules = usePageData<Schedule[]>(schedulesPath);
   const tasks = usePageData<Task[]>('/api/tasks');
   const bots = useContext(ChatBots);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const data = models.data;
   if (!data) return null;
   const botModel = (id?: string | null) =>
     kept(data, id ? bots.find((bot) => bot.id === id)?.model : undefined) ?? undefined;
-  const rows = [
-    ...(schedules.data ?? [])
-      .filter(
-        (schedule) =>
-          kept(data, schedule.model) &&
-          !sameModelSelection(
-            schedule.model,
-            routeModel(data, 'schedule', { task: botModel(schedule.botId) })?.selection,
-          ),
-      )
-      .map((schedule) => ({
-        id: schedule.id,
-        title: schedule.title,
-        kind: 'schedule' as const,
-        botId: schedule.botId,
-        model: schedule.model,
-      })),
-    ...(tasks.data ?? [])
-      .filter(
-        (task) =>
-          Boolean(task.work && kept(data, task.model)) &&
-          !task.closedAt &&
-          !sameModelSelection(
-            task.model,
-            routeModel(data, task.work!, {
-              task: task.scheduleModel ? undefined : botModel(task.botId),
-              schedule: task.scheduleModel,
-            })?.selection,
-          ),
-      )
-      .map((task) => ({
-        id: task.id,
-        title: task.title,
-        kind: 'task' as const,
-        botId: task.botId,
-        model: task.model,
-      })),
-  ];
-  if (!rows.length) return null;
+  const ownSchedules = (schedules.data ?? []).filter(
+    (schedule) =>
+      kept(data, schedule.model) &&
+      !sameModelSelection(
+        schedule.model,
+        routeModel(data, 'schedule', { task: botModel(schedule.botId) })?.selection,
+      ),
+  );
+  const ownTasks = (tasks.data ?? []).filter(
+    (task) =>
+      Boolean(task.work && kept(data, task.model)) &&
+      !task.closedAt &&
+      !sameModelSelection(
+        task.model,
+        routeModel(data, task.work!, {
+          task: task.scheduleModel ? undefined : botModel(task.botId),
+          schedule: task.scheduleModel,
+        })?.selection,
+      ),
+  );
+  if (!ownSchedules.length && !ownTasks.length) return null;
+  const resetChats = async () => {
+    setSaving(true);
+    setError('');
+    for (const task of ownTasks) {
+      const saved = await taskTarget(data, { ...task, work: task.work! }, undefined).save(null);
+      if (saved !== true) {
+        setError(saved);
+        break;
+      }
+    }
+    setSaving(false);
+  };
+  const group = (
+    kind: 'schedule' | 'task',
+    items: Array<Pick<Schedule | Task, 'id' | 'title' | 'botId' | 'model'>>,
+    name: string,
+    action?: ReactNode,
+  ) =>
+    items.length > 0 && (
+      <details className="model-override-group" open={items.length <= shownOverrides}>
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          {items.length} {name}
+          {items.length === 1 ? '' : 's'}
+        </summary>
+        {items.map((item) => {
+          const model = modelOf(data, item.model)?.name ?? 'Model unavailable';
+          return (
+            <SettingRow
+              key={item.id}
+              compact
+              label={
+                <span dir="auto" title={item.title}>
+                  {item.title}
+                </span>
+              }
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Open ${item.title}: ${model}`}
+                onClick={() => openWork(kind, item.id, item.botId)}
+              >
+                {model}
+                <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </SettingRow>
+          );
+        })}
+        {action}
+      </details>
+    );
   return (
     <section className="model-overrides" aria-labelledby="model-overrides-heading">
       <div className="model-section-heading">
-        <h3 id="model-overrides-heading">Schedule and task overrides</h3>
+        <h3 id="model-overrides-heading">Schedules and chats with their own model</h3>
       </div>
-      {rows.map((row) => (
-        <SettingRow
-          key={row.id}
-          label={row.title}
-          description={row.kind === 'task' ? 'Task' : 'Schedule'}
-        >
+      {group('schedule', ownSchedules, 'schedule')}
+      {group(
+        'task',
+        ownTasks,
+        'chat',
+        ownTasks.length > 1 && (
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            aria-label={`Open ${row.title}: ${modelOf(data, row.model)?.name ?? 'Model unavailable'}`}
-            onClick={() => openWork(row.kind, row.id, row.botId)}
+            disabled={saving}
+            onClick={() => void resetChats()}
           >
-            {modelOf(data, row.model)?.name ?? 'Model unavailable'}
-            <ChevronRight size={14} aria-hidden="true" />
+            {saving ? 'Changing…' : 'Set all chats to Default'}
           </Button>
-        </SettingRow>
-      ))}
+        ),
+      )}
+      {error && <Notice>{error}</Notice>}
     </section>
   );
 }

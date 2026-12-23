@@ -9,7 +9,9 @@ sidebar:
 This page is about [mohamed0s/nod](https://github.com/mohamed0s/nod), a fork of Nod. The fork used to have its own agents. It now uses n8n's [bots](/use/bots/).
 :::
 
-The first time this version starts, each agent becomes a bot with the same name, picture, instructions, model and chats. Schedules that ran as the agent now belong to the bot. Nothing is deleted: the agent records stay in the database.
+The first time this version starts, each agent becomes a bot with the same name, picture, instructions, model and chats. Nothing is deleted: the agent records stay in the database.
+
+Schedules that ran as the agent stay with Nod, because a bot's own schedules report only in its chat in the app. They keep their model, follow the bot's instructions, and still send their results to Telegram or WhatsApp. If you remove the bot, they go on without its instructions.
 
 A few things look different:
 
@@ -19,7 +21,9 @@ A few things look different:
 - **An agent without its own model** gets the model Nod used when it moved.
 - **A GIF picture** is replaced by the agent's emoji.
 
-The fork's group rooms, memory of its own per agent, and app and skill limits per agent aren't part of bots.
+- **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary chat. To reach the bot from your phone, write `@` and its name to Nod.
+
+The fork's group rooms, memory of its own per agent, and app and skill limits per agent aren't part of bots. A group room becomes an ordinary chat.
 
 ## Related resources
 

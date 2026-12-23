@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { fileName } from '../shared/files.ts';
@@ -9,6 +10,7 @@ import type { Workspace } from '../ports/computer.ts';
 import { artifactView, type ArtifactService } from './artifacts.ts';
 import { lockKey } from './locks.ts';
 import { afterCommit, transaction } from './transaction.ts';
+import { markTurnChanged } from './turn-work.ts';
 
 type Query = Pick<PoolClient, 'query'>;
 type TurnRef = { threadId: string; turnId: string; signal?: AbortSignal };
@@ -186,7 +188,7 @@ export function createPages(options: {
         const name = existing?.title ?? input.title!;
         const saved = await options.artifacts.publishArtifact(
           turn.threadId,
-          path,
+          `/workspace/${turn.threadId}/pages/${existing?.id ?? randomUUID()}.html`,
           `${fileName(name.replace(/[/\\]/g, '-'))}.html`,
           async () => bytes,
           client,
@@ -201,12 +203,10 @@ export function createPages(options: {
           name,
         ]);
         const page = (await pages(client, { id: saved.version!.id }))[0]!;
+        const unchanged = existing?.artifact_id === saved.id;
+        if (!unchanged) await markTurnChanged(client, ownerId, turnId);
         afterCommit(client, changed);
-        return {
-          ...toolView(page),
-          created: !existing && page.revision === 1,
-          unchanged: existing?.artifact_id === saved.id,
-        };
+        return { ...toolView(page), created: !existing && page.revision === 1, unchanged };
       });
     } catch (error) {
       await cleanup?.().catch(() => {});

@@ -4,6 +4,40 @@
 .model-overrides {
   margin-bottom: 28px;
 }
+.model-override-group + .model-override-group {
+  border-top: 1px solid var(--color-border-secondary);
+}
+.model-override-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  list-style: none;
+  cursor: pointer;
+}
+.model-override-group > summary::-webkit-details-marker {
+  display: none;
+}
+.model-override-group[open] > summary > svg {
+  transform: rotate(90deg);
+}
+.model-override-group > .setting-row {
+  gap: 16px;
+  min-height: 44px;
+  padding: 4px 0 4px 22px;
+}
+.model-override-group .setting-row-label > span {
+  display: block;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-override-group > .button {
+  margin: 8px 0 14px 22px;
+}
 .model-choices {
   margin-bottom: 28px;
 }

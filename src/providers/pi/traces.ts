@@ -31,6 +31,7 @@ const privateCall = (name: string, args?: Record<string, unknown>) =>
 export interface ModelRequestFacts {
   requestPhase: 'prepare' | 'payload' | 'request' | 'response' | 'stream';
   requestKind: 'regular' | 'cache_warm';
+  retryAfterMs?: number;
   failure?: ModelFailure;
 }
 

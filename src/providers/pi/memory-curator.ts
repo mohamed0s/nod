@@ -14,6 +14,7 @@ import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { createPiModelRuntime } from './models.ts';
 import { cacheInput } from './prompt-cache.ts';
 import { failedBeforeAnswer } from './fallback.ts';
+import { backedUpPatience } from './request-wait.ts';
 import type { ModelAccess } from '../../ports/models.ts';
 import {
   lighterEffort,
@@ -200,7 +201,10 @@ export function createPiMemoryCurator(options: {
       );
     if (access)
       return {
-        ...(await createPiModelRuntime(access, { automatic })),
+        ...(await createPiModelRuntime(access, {
+          automatic,
+          ...(options.retry === false ? { patience: backedUpPatience } : {}),
+        })),
         effort: access.effort,
         hasTextCompanion: Boolean(access.textModel),
         subscription: access.method === 'subscription',

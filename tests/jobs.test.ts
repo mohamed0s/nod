@@ -1354,6 +1354,28 @@ test(
         Object.fromEntries(['new', 'known', 'merged', 'skipped'].map((key) => [key, result[key]]));
 
       await t.test(
+        'a turn that changed job records is marked, so a failure never runs it again',
+        async () => {
+          const changed = async ({ turnId }: { turnId: string }) =>
+            (await db.pool.query('SELECT outside_action_at FROM turns WHERE id=$1', [turnId]))
+              .rows[0].outside_action_at !== null;
+          const [label] = await mains(a.ownerId);
+          const event = await turn(a, 'event');
+          await assert.rejects(
+            a.jobs.execute(event, { action: 'cv_main', label }),
+            /owner message/,
+          );
+          assert.equal(await changed(event), false);
+          const started = await turn(a, 'user');
+          for (const action of ['setup_status', 'sources', 'sync'])
+            await a.jobs.execute(started, { action });
+          assert.equal(await changed(started), false);
+          await a.jobs.execute(started, { action: 'cv_main', label });
+          assert.equal(await changed(started), true);
+        },
+      );
+
+      await t.test(
         'imports drop the same job by link and by company, title and place',
         async () => {
           const run = await turn(a, 'user');

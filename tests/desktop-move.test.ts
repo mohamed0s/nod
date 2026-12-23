@@ -309,6 +309,15 @@ test('a saved desktop database loads back with its rows, links and counters', sk
       (await to.client.query("INSERT INTO parents(name) VALUES('next') RETURNING id")).rows[0].id,
       3,
     );
+    const indexFile = join(place.root, 'index.json');
+    const written = await readFile(indexFile, 'utf8');
+    const tampered = JSON.parse(written);
+    tampered.tables.find((table: { name: string }) => table.name === 'public.parents').columns = [
+      "id) FROM PROGRAM 'synthetic' --",
+    ];
+    await writeFile(indexFile, JSON.stringify(tampered));
+    await assert.rejects(loadDatabase(to.url, place.root), /public\.parents has no .*nothing/);
+    await writeFile(indexFile, written);
     await to.client.query('DROP TABLE children');
     await assert.rejects(loadDatabase(to.url, place.root), /has no public\.children/);
     assert.equal((await to.client.query('SELECT count(*)::int AS n FROM parents')).rows[0].n, 3);

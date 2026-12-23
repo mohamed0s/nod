@@ -1722,6 +1722,18 @@ export async function workOrigin(turnId: string, client: Pool | PoolClient = poo
   return row && { kind: row.kind, task: row.task, schedule: row.schedule };
 }
 
+async function scheduleBot(turnId: string) {
+  return (
+    await pool.query<{ name: string; job: string; instructions: string }>(
+      `SELECT b.name,b.job,b.instructions FROM turns cur ${workOriginSql('cur')}
+       JOIN bots b ON b.owner_id=cur.owner_id AND b.archived_at IS NULL
+         AND b.id::text=to_jsonb(work_schedule)->>'guide_bot_id'
+       WHERE cur.id=$1 AND cur.owner_id=$2 AND cur.bot_id IS NULL`,
+      [turnId, ownerId],
+    )
+  ).rows[0];
+}
+
 export async function resumeTurn(
   turnId: string,
   sourceId: string,
@@ -2573,6 +2585,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
   const preference = preferences.rows[0];
   const bot = team.rows.find((row) => row.id === turn.bot_id);
   if (turn.bot_id && !bot) throw turnStopped();
+  const guide = team.rows.length ? await scheduleBot(turn.id) : undefined;
   const related =
     !turn.background && sourceMessageId && dependencies.recall
       ? await dependencies
@@ -2644,6 +2657,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
         : {}),
       ...(mcpServers?.length ? { mcpServers } : {}),
       ...(bot ? { bot } : {}),
+      ...(guide ? { scheduleBot: guide } : {}),
       mentions: source.mentions.flatMap((pin) =>
         team.rows
           .filter((b) => b.id === pin.botId)

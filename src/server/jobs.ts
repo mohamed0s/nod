@@ -56,6 +56,7 @@ import { failure, parse, rootedIn as lineage, type Query, type TurnRef } from '.
 import { lockKey } from './locks.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { afterCommit, transaction } from './transaction.ts';
+import { markTurnChanged } from './turn-work.ts';
 
 export const jobTables = `
   CREATE TABLE IF NOT EXISTS job_cvs (
@@ -385,7 +386,7 @@ export function createJobs(options: {
       afterCommit(client, changed);
       return value;
     }, pool);
-  const turnWrite = <T>(
+  const turnWork = <T>(
     turn: TurnRef,
     operation: (client: PoolClient) => Promise<T>,
     signal?: AbortSignal,
@@ -400,6 +401,20 @@ export function createJobs(options: {
       signal,
     );
   };
+  const turnWrite = <T>(
+    turn: TurnRef,
+    operation: (client: PoolClient) => Promise<T>,
+    signal?: AbortSignal,
+  ) =>
+    turnWork(
+      turn,
+      async (client) => {
+        const value = await operation(client);
+        await markTurnChanged(client, ownerId, turn.turnId);
+        return value;
+      },
+      signal,
+    );
   const followUpDays = async (client: Query) => (await profileState(client)).profile.followUpDays;
   const pages = createCareersPages({ pool, ownerId });
   const postings = createJobPostings({
@@ -920,7 +935,7 @@ export function createJobs(options: {
   async function sync(turn: TurnRef, force: boolean, signal?: AbortSignal) {
     const workspace = options.workspace;
     if (!workspace) throw failure('The workspace is unavailable.', 503);
-    return turnWrite(turn, async (client) => {
+    return turnWork(turn, async (client) => {
       const state = await profileState(client);
       const { files, skipped } = careerOpsFiles({
         profile: state.profile,
