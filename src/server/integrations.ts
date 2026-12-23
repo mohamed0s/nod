@@ -391,6 +391,11 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     return configurationMatches(row) ? provider : undefined;
   }
   await initializeIntegrationSchema(pool);
+  await pool.query(
+    `UPDATE app_connections SET inbox_cursor=NULL,inbox_poll_at=NULL,inbox_failed=false,inbox_reconnect_required=false
+     WHERE owner_id=$1 AND inbox_reconnect_required`,
+    [configuredOwner],
+  );
   let draining = false;
   let closed = false;
   let refreshing: Promise<void> | undefined;
@@ -2547,8 +2552,9 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
                   ? 60_000
                   : null;
             await pool.query(
-              `WITH failed AS (UPDATE app_connections SET inbox_failed=true,inbox_reconnect_required=$7,
-               inbox_poll_at=CASE WHEN $11::integer IS NULL THEN inbox_poll_at ELSE now()+$11::integer * interval '1 millisecond' END
+              `WITH failed AS (UPDATE app_connections SET inbox_failed=NOT $7,
+               inbox_cursor=CASE WHEN $7 THEN NULL ELSE inbox_cursor END,
+               inbox_poll_at=CASE WHEN $7 THEN NULL WHEN $11::integer IS NULL THEN inbox_poll_at ELSE now()+$11::integer * interval '1 millisecond' END
                WHERE id=$1 AND owner_id=$2 AND provider_id=$3 AND account_id=$4 AND watch_revision=$5 AND inbox_claim_id=$6
                AND watch_requested AND account_active AND NOT revoked
                AND ($10::text IS NULL OR configuration_id=$10) RETURNING id)
@@ -2562,8 +2568,8 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
                 row.watch_revision,
                 row.inbox_claim_id,
                 error instanceof IntegrationInboxCursorExpired,
-                `${providerId}:inbox-expired:${row.id}:${row.watch_revision}`,
-                `Gmail inbox updates need reconnection because the saved history expired. Reconnect this account to resume future updates; the missing interval still needs a separate inbox review. Source connectionId: ${row.id}.`,
+                `${providerId}:inbox-expired:${row.id}:${row.watch_revision}:${new Date().toISOString().slice(0, 10)}`,
+                `Nod was away longer than Gmail keeps its inbox history, so it can't say what arrived in between. New email is watched again from now; the missing interval still needs a separate inbox review. Source connectionId: ${row.id}.`,
                 provider.configurationId ?? null,
                 retryAfterMs,
               ],
