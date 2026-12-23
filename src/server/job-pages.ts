@@ -20,7 +20,7 @@ function careersAddress(raw: string) {
     throw failure(
       `Enter the address of a public careers page, such as https://example.com/careers. ${checked.reason}`,
     );
-  if (/(?:^|\.)linkedin\.com$/.test(checked.host))
+  if (/(?:^|\.)(?:linkedin\.com|lnkd\.in)$/.test(checked.host))
     throw failure("Nod never opens LinkedIn. Add the company's own careers page instead.");
   return checked.url.href;
 }

@@ -22,6 +22,7 @@ export const jobAcceptTables = `
         AND (p.mail_run->>'retryFrom' IS NULL OR (p.mail_run->>'retryFrom')::timestamptz>s.at);
     END IF;
   END $$;
+  DELETE FROM job_unmatched_accepts WHERE accepted_at<=now()-interval '30 days';
   CREATE INDEX IF NOT EXISTS job_unmatched_accepts_owner ON job_unmatched_accepts(owner_id,accepted_at DESC);
 `;
 
@@ -30,7 +31,8 @@ type AcceptRow = { id: string; name: string; accepted_at: Date };
 async function waiting(client: Query, ownerId: string) {
   return (
     await client.query<AcceptRow>(
-      `SELECT id,name,accepted_at FROM job_unmatched_accepts WHERE owner_id=$1 ORDER BY accepted_at DESC,id`,
+      `SELECT id,name,accepted_at FROM job_unmatched_accepts
+       WHERE owner_id=$1 AND accepted_at>now()-interval '30 days' ORDER BY accepted_at DESC,id`,
       [ownerId],
     )
   ).rows;
@@ -40,6 +42,13 @@ export async function keepAccept(client: Query, ownerId: string, name: string, a
   await client.query(
     'INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,$3,$4)',
     [randomUUID(), ownerId, name, at],
+  );
+}
+
+export async function dropOldAccepts(client: Query, ownerId: string) {
+  await client.query(
+    `DELETE FROM job_unmatched_accepts WHERE owner_id=$1 AND accepted_at<=now()-interval '30 days'`,
+    [ownerId],
   );
 }
 

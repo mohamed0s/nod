@@ -6,6 +6,7 @@ import {
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
+  type JobCompanyName,
   type JobCompanyView,
   type JobNoLuckResult,
   type JobDraft,
@@ -38,7 +39,7 @@ type Message = { kind: 'info' | 'success' | 'error'; text: string } | null;
 type Limits = JobCompaniesView['limits'];
 
 const acceptsPath = '/api/jobs/accepts';
-const everyCompany = '/api/jobs/companies?limit=5000';
+const companyNames = '/api/jobs/companies/names';
 let listPath = '';
 let companyPath = '';
 
@@ -222,10 +223,10 @@ function AddPerson({
 }
 
 function CompanyNames({ id }: { id: string }) {
-  const known = usePageData<JobCompaniesView>(everyCompany);
+  const known = usePageData<JobCompanyName[]>(companyNames);
   return (
     <datalist id={id}>
-      {known.data?.companies.map((entry) => (
+      {known.data?.map((entry) => (
         <option key={entry.id} value={entry.name} />
       ))}
     </datalist>
@@ -987,10 +988,8 @@ function MergeForm({
   onClose(): void;
 }) {
   const [from, setFrom] = useState('');
-  const known = usePageData<JobCompaniesView>(everyCompany);
-  const others = (known.data?.companies ?? [])
-    .filter((entry) => entry.id !== company.id)
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const known = usePageData<JobCompanyName[]>(companyNames);
+  const others = (known.data ?? []).filter((entry) => entry.id !== company.id);
   const other = others.find((entry) => entry.id === from);
   return (
     <div className="jobs-merge">

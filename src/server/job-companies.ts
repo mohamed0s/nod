@@ -10,6 +10,7 @@ import {
   type JobCompaniesView,
   type JobCompany,
   type JobCompanyFilter,
+  type JobCompanyName,
   type JobCompanyView,
   type JobNoLuck,
   type JobNoLuckChoice,
@@ -1862,6 +1863,16 @@ export function createJobCompanies(options: {
         );
         return companies(pool, query);
       },
+    );
+    app.get(
+      '/api/jobs/companies/names',
+      async (): Promise<JobCompanyName[]> =>
+        (
+          await pool.query<JobCompanyName>(
+            'SELECT id,name FROM job_companies WHERE owner_id=$1 ORDER BY lower(name),id',
+            [ownerId],
+          )
+        ).rows,
     );
     app.get<{ Params: { id: string } }>('/api/jobs/companies/:id', (request) =>
       company(pool, request.params.id),

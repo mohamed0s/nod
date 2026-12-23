@@ -25,7 +25,7 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { keepAccept } from './job-accepts.ts';
+import { dropOldAccepts, keepAccept } from './job-accepts.ts';
 import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import { careersUrl, failure, namedAlias, parse, type Query, type TurnRef } from './jobs-shared.ts';
@@ -1310,6 +1310,7 @@ export function createJobMail(options: {
       turn,
       async (client) => {
         await mayApplyMail(client, turn);
+        await dropOldAccepts(client, ownerId);
         const current = await eligible(client);
         for (const id of unreadable)
           await claim(client, { id, date: new Date().toISOString() }, 'mail_ignored', 'unreadable');

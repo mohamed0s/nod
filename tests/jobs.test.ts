@@ -6547,6 +6547,7 @@ test(
             ['javascript:alert(1)', /public careers page/],
             ['', /careers page/],
             ['https://www.linkedin.com/company/pages-example/jobs', /never opens LinkedIn/],
+            ['lnkd.in/synthetic', /never opens LinkedIn/],
           ] as const)
             assert.match(await refusal('POST', pages, { url }, s), reason, url);
           const [first, second] = added.concat(
@@ -6730,6 +6731,20 @@ test(
           );
           await logged({ id: twin.id, status: 'asked' }, u);
           assert.equal((await names()).length, 1);
+          await db.pool.query(
+            `INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,'Old Example',$3)`,
+            [randomUUID(), u.ownerId, ago(31 * day)],
+          );
+          assert.deepEqual(await names(), ['Twin Example']);
+          await u.jobs.execute(await turn(u, 'user'), { action: 'match_mail' });
+          assert.deepEqual(
+            (
+              await db.pool.query('SELECT name FROM job_unmatched_accepts WHERE owner_id=$1', [
+                u.ownerId,
+              ])
+            ).rows,
+            [{ name: 'Twin Example' }],
+          );
           assert.deepEqual(
             (await db.pool.query('SELECT * FROM job_unmatched_accepts LIMIT 0')).fields
               .map((field) => field.name)
@@ -7043,6 +7058,19 @@ test(
             keep,
             other,
           ]);
+          const quiet = randomUUID();
+          await db.pool.query(
+            `INSERT INTO job_companies(id,owner_id,name,key) VALUES($1,$2,'Quiet Example','quiet example')`,
+            [quiet, q.ownerId],
+          );
+          await posting(q, quiet, { title: 'Analyst', status: 'skipped' });
+          const listedNames = async (side: Side) =>
+            (await body('GET', '/api/jobs/companies/names', undefined, side)).map(
+              (entry: { name: string }) => entry.name,
+            );
+          for (const name of ['Merge Example', 'Quiet Example', 'Second Example'])
+            assert.ok((await listedNames(q)).includes(name), name);
+          assert.ok(!(await listedNames(p)).includes('Quiet Example'));
           const path = `/api/jobs/companies/${keep}/merge`;
           assert.equal((await request(p, 'POST', path, { from: drop })).statusCode, 404);
           assert.equal((await request(q, 'POST', path, { from: keep })).statusCode, 400);
