@@ -23,7 +23,7 @@ export type JobMailRun = {
   reasons: string[];
 };
 
-export type JobMailFailure = { at: string; reason: string };
+export type JobMailFailure = { at: string; reason: string; since?: string; told?: boolean };
 
 export type JobAcceptsView = {
   accepts: Array<{ id: string; name: string; at: string }>;

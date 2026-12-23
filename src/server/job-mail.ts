@@ -146,6 +146,7 @@ const day = 86_400_000;
 const firstLookBack = 2 * day;
 const lookBack = 14 * day;
 const overlap = 60 * 60_000;
+const quietFailures = 3 * 60 * 60_000;
 const mostListed = 500;
 const mostEmails = 200;
 const mostLabels = 20;
@@ -694,7 +695,12 @@ export function createJobMail(options: {
   async function unread(what: string, error: unknown, turn?: TurnRef) {
     if ((error as { notRun?: unknown } | null)?.notRun) return error;
     const reason = redactSecretText(`${what}: ${message(error)}`);
-    const failed: JobMailFailure = { at: new Date().toISOString(), reason };
+    const at = new Date().toISOString();
+    const { failure: earlier } = await settings(pool);
+    const since = earlier?.since ?? earlier?.at ?? at;
+    const scheduled = turn ? (await root(pool, turn)).lineage === 'schedule' : false;
+    const tell = scheduled && !earlier?.told && Date.parse(at) - Date.parse(since) >= quietFailures;
+    const failed: JobMailFailure = { at, reason, since, told: tell || Boolean(earlier?.told) };
     const save = (client: Query) =>
       client.query(
         `INSERT INTO job_profile(owner_id,mail_failure) VALUES($1,$2)
@@ -705,7 +711,16 @@ export function createJobMail(options: {
       logFailure('job_mail_failure_unsaved', cause),
     );
     options.changed();
-    return failure(reason, 502);
+    return failure(
+      !scheduled
+        ? reason
+        : `${reason} Nothing is lost: the next run reads the same mail again. ${
+            tell
+              ? `Job mail has failed since ${since}, so tell the owner once, in one short message, with this reason.`
+              : "Don't message the owner about it: record the observation as unavailable and finish."
+          }`,
+      502,
+    );
   }
 
   async function mailboxes() {

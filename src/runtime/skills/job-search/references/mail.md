@@ -23,7 +23,7 @@ When the owner says yes, in the chat where they said it:
 1. Call `jobs match_mail {}`. Nod searches the linked account for new job mail since the last run and applies it. There is nothing to search or pass yourself.
 2. Follow its `next`. Nod already pinged the owner about every accept and reply it matched, so don't repeat them. When `toAsk` has entries, ask the owner in one short message who each one is, by the name and date given; save their answer with `person_update`. Each accept in `toAsk` also waits on the Companies tab of the Jobs page, where the owner can pick the person, add them or dismiss it; saving the person as accepted under the same name clears it. Mention `reasons` only when they need the owner. Otherwise send nothing.
 
-When `match_mail` says no account is chosen, say so once: the owner chooses it on the Sources tab. Never read job mail with `apps` to apply it yourself.
+When `match_mail` fails, do what its error says about telling the owner. A failed check loses nothing: the next run reads the same mail again, so never say that mail is lost. When `match_mail` says no account is chosen, say so once: the owner chooses it on the Sources tab. Never read job mail with `apps` to apply it yourself.
 
 ## What match_mail does
 

@@ -49,6 +49,7 @@ export function gmail(client: Client, accountId: string, signal: AbortSignal) {
       { signal },
     );
     signal.throwIfAborted();
+    if (response.status === 204) return {};
     if (response.status !== 200) {
       const reason = refusal.safeParse(response.data).data?.error.errors[0]!.reason;
       throw Object.assign(

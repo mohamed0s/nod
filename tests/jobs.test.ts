@@ -3246,12 +3246,14 @@ test(
       const { jobMailReader } = await import('../src/providers/composio/job-mail.ts');
       const inboxes = new Map<string, Array<Record<string, unknown>>>();
       const searches: string[] = [];
+      let gmailDown = 0;
       const gmailClient = {
         proxyExecute: async (call: {
           connectedAccountId: string;
           endpoint: string;
           parameters: Array<{ name: string; value: string | number }>;
         }) => {
+          if (gmailDown) return { status: gmailDown, data: undefined };
           const stored = inboxes.get(call.connectedAccountId) ?? [];
           const path = call.endpoint.replace('https://gmail.googleapis.com/gmail/v1/users/me/', '');
           const value = (name: string) =>
@@ -3267,6 +3269,7 @@ test(
               );
             const start = Number(value('pageToken') ?? 0);
             const end = start + Number(value('maxResults'));
+            if (start >= newest.length) return { status: 204, data: undefined };
             return {
               status: 200,
               data: {
@@ -4216,6 +4219,21 @@ test(
         },
       );
 
+      await t.test('a mailbox without job mail is an empty check, not a failed one', async () => {
+        const e = owner('synthetic-owner-empty', false, {
+          mailboxes: async () => [{ id: 'nothing', address: 'sam.jobs@example.test' }],
+          mail: mailAccess,
+          mailCheck,
+        });
+        await e.app.ready();
+        await request(e, 'PUT', '/api/jobs/mail', { account: 'nothing', revision: 0 });
+        const checked = await request(e, 'POST', '/api/jobs/mail/check');
+        assert.equal(checked.statusCode, 200, checked.body);
+        assert.equal(checked.json().lastRun.counts.emails, 0);
+        assert.equal(checked.json().lastFailure, null);
+        await e.app.close();
+      });
+
       await t.test(
         'match_mail runs only for the owner’s own work and their Job mail schedule',
         async () => {
@@ -4314,6 +4332,25 @@ test(
           await db.pool.query('UPDATE messages SET hidden_at=now() WHERE id=$1', [yes.id]);
           await assert.rejects(match(m, await run(jobMail)), /can't apply job mail/);
           await db.pool.query('UPDATE messages SET hidden_at=NULL WHERE id=$1', [yes.id]);
+          gmailDown = 503;
+          const refused = async (at: { threadId: string; turnId: string }) =>
+            match(m, at).then(
+              () => '',
+              (error: Error) => error.message,
+            );
+          assert.match(
+            await refused(await run(jobMail)),
+            /HTTP 503\. Nothing is lost.*Don't message the owner/,
+          );
+          await db.pool.query(
+            "UPDATE job_profile SET mail_failure=mail_failure||jsonb_build_object('since',now()-interval '4 hours') WHERE owner_id=$1",
+            [m.ownerId],
+          );
+          assert.match(await refused(await run(jobMail)), /tell the owner once/);
+          assert.match(await refused(await run(jobMail)), /Don't message the owner/);
+          assert.doesNotMatch(await refused(await mailOwner(m)), /the owner/);
+          gmailDown = 0;
+          assert.equal(typeof (await match(m, await run(jobMail))).counts.emails, 'number');
           const event = await turn(m, 'event');
           const observer = await turn(m, 'event');
           await db.pool.query('UPDATE turns SET proactive=true WHERE id=$1', [observer.turnId]);
