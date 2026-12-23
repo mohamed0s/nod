@@ -6492,6 +6492,9 @@ test(
                 }>)
               : null;
           };
+          const boards = () =>
+            JSON.parse(files.get(`${here.threadId}/shared/career-ops/portals.yml`)!.toString())
+              .job_boards.length;
           const pages = '/api/jobs/sources/pages';
           assert.equal(await scanned(), null);
           const { pages: added } = await body(
@@ -6519,6 +6522,19 @@ test(
               ['Third Example', 'https://example.org/careers'],
             ],
           );
+          assert.equal(boards(), 0);
+          await body(
+            'PUT',
+            '/api/jobs/sources/switches/scan:full',
+            { enabled: true, revision: 0 },
+            s,
+          );
+          const before = await body('GET', '/api/jobs/sources', undefined, s);
+          assert.deepEqual([before.boards, before.companies, before.sweepDue], [[], 3, false]);
+          await settle(s, { targetRoles: ['Analyst'] });
+          assert.equal((await scanned())?.length, 3);
+          assert.ok(boards() > 0);
+          assert.equal((await body('GET', '/api/jobs/sources', undefined, s)).sweepDue, true);
           assert.equal(
             (await request(s, 'POST', pages, { url: 'https://careers.pages-example.com/jobs/' }))
               .statusCode,

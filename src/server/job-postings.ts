@@ -396,7 +396,9 @@ export function createJobPostings(options: {
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
   pages: CareersPages;
-  scanSummary: (client: Query) => Promise<{ boards: string[]; companies: number }>;
+  scanSummary: (
+    client: Query,
+  ) => Promise<Pick<JobSourcesView, 'boards' | 'companies' | 'hasRoles'>>;
   turnWrite: <T>(
     turn: TurnRef,
     operation: (client: PoolClient) => Promise<T>,
@@ -879,15 +881,17 @@ export function createJobPostings(options: {
         : { key, enabled: jobSwitchDefaults[key], revision: 0, lastRunAt: null };
     });
     const sweep = switches.find((entry) => entry.key === 'scan:full');
+    const summary = await options.scanSummary(client);
     return {
       channels: rows.filter((row) => row.kind === 'telegram').map(channelView),
       pages: await options.pages.list(client),
       switches,
       sweepDue: Boolean(
         sweep?.enabled &&
+        summary.hasRoles &&
         (!sweep.lastRunAt || Date.parse(sweep.lastRunAt) <= Date.now() - 7 * 86_400_000),
       ),
-      ...(await options.scanSummary(client)),
+      ...summary,
     };
   }
 
