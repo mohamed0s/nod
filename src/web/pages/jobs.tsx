@@ -24,7 +24,7 @@ import { api, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
 import { pageDataCache } from '../lib/page-data-cache';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
-import { needsText, refreshAutomation } from './jobs-automation';
+import { Automation, needsText, refreshAutomation } from './jobs-automation';
 import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
@@ -904,6 +904,7 @@ export function Jobs({ onAsk }: { onAsk(text: string): void }) {
   return (
     <div className="content-page secondary-page jobs-page" data-analytics-private>
       {setup.data && <Checklist setup={setup.data} view={view} onAsk={ask} />}
+      <Automation onAsk={ask} />
       <Tabs
         id={tabsId}
         panelId={`${tabsId}-panel`}

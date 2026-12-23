@@ -51,6 +51,38 @@
   border-radius: 999px;
   background: var(--warning);
 }
+.jobs-automation {
+  margin-bottom: var(--secondary-section-gap);
+  padding: 12px 24px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--dialog-radius);
+  font-size: var(--text-control);
+}
+.jobs-automation summary {
+  cursor: pointer;
+}
+.jobs-automation strong {
+  margin-inline-end: 8px;
+  font-weight: 500;
+}
+.jobs-automation p,
+.jobs-automation ul {
+  margin-top: 8px;
+}
+.jobs-automation ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+.jobs-automation li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.jobs-automation li .button {
+  flex: none;
+}
 .jobs-panel {
   display: grid;
   gap: 16px;
