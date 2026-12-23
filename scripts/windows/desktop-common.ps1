@@ -58,6 +58,16 @@ function Invoke-NodLogged([scriptblock]$Write, [scriptblock]$Run) {
     & $Run 2>&1 | ForEach-Object { & $Write (ConvertTo-NodLine $_) }
 }
 
+function Install-NodPackages([string]$Folder, [scriptblock]$Write) {
+    for ($try = 1; ; $try++) {
+        Invoke-NodLogged $Write { pnpm --dir $Folder install --frozen-lockfile }
+        if ($LASTEXITCODE -eq 0) { return }
+        if ($try -eq 3) { throw "pnpm install in $Folder failed with exit code $LASTEXITCODE." }
+        & $Write "The install stopped with exit code $LASTEXITCODE. Another program, such as a virus scan, may have had a new file open, so it tries again in 10 seconds."
+        Start-Sleep -Seconds 10
+    }
+}
+
 function Initialize-NodDesktopCheckout([string]$Repo, [string]$UserData, [scriptblock]$Write) {
     $manifest = Join-Path $Repo 'windows-runtime\manifest.json'
     if (-not (Test-Path $manifest)) {
@@ -72,10 +82,8 @@ function Initialize-NodDesktopCheckout([string]$Repo, [string]$UserData, [script
     $current = (Test-Path $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)
     if (-not $current -or -not (Test-Path (Join-Path $Repo 'node_modules')) -or -not (Test-Path (Join-Path $Repo 'desktop\node_modules'))) {
         & $Write 'Installing packages, because this is the first start or a lockfile changed since the last install.'
-        Invoke-NodLogged $Write { pnpm --dir $Repo install --frozen-lockfile }
-        if ($LASTEXITCODE -ne 0) { throw "pnpm install failed with exit code $LASTEXITCODE." }
-        Invoke-NodLogged $Write { pnpm --dir (Join-Path $Repo 'desktop') install --frozen-lockfile }
-        if ($LASTEXITCODE -ne 0) { throw "pnpm --dir desktop install failed with exit code $LASTEXITCODE." }
+        Install-NodPackages $Repo $Write
+        Install-NodPackages (Join-Path $Repo 'desktop') $Write
         New-Item -ItemType Directory -Force $UserData | Out-Null
         Set-Content -LiteralPath $stampFile -Value $stamp -Encoding ASCII
     }

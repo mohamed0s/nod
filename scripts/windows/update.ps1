@@ -36,9 +36,26 @@ $behind = [int](Native { git rev-list --count mine..upstream/main })
 if ($behind -eq 0) { Write-Host 'Already up to date with n8n.' -ForegroundColor Green; exit 0 }
 Write-Host "    $behind new change(s) from n8n."
 
+$needsRestart = '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|desktop/)'
+$folder = if ($Desktop) { $null } else { Get-NodDesktopFolder }
+$quit = $false
 if ($desktopMode) {
     $before = Native { git rev-parse HEAD }
     $runtimeBefore = Get-RuntimeInputs
+    if ($folder) {
+        if (@(Native { git diff --name-only HEAD...upstream/main }) -match $needsRestart) {
+            Step 'Quitting Nod, because this update changes the desktop app itself'
+            $quit = Test-NodDesktopRunning $folder
+            & (Join-Path $PSScriptRoot 'stop.ps1') -Desktop $folder
+            if (Test-NodDesktopRunning $folder) { throw 'Nod is still open, so nothing was updated. Quit it from its tray icon, then run the update again.' }
+        }
+        Step 'Backing up Nod first'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'backup.ps1') -Desktop $folder
+        if ($LASTEXITCODE -ne 0) {
+            if ($quit) { Start-ScheduledTask -TaskPath '\Nod\' -TaskName 'start' }
+            throw 'The backup failed, so nothing was updated.'
+        }
+    }
 } else {
     Step 'Stopping Nod'
     & (Join-Path $PSScriptRoot 'stop.ps1')
@@ -49,7 +66,8 @@ Native { git merge --no-edit upstream/main } | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Native { git merge --abort }
     if ($desktopMode) {
-        throw "n8n's changes clash with this fork's changes, so nothing was updated and Nod keeps running as it was. Ask Claude Code: 'merge upstream/main into mine and resolve the conflicts'."
+        if ($quit) { Start-ScheduledTask -TaskPath '\Nod\' -TaskName 'start' }
+        throw "n8n's changes clash with this fork's changes, so nothing was updated and Nod runs as it was. Ask Claude Code: 'merge upstream/main into mine and resolve the conflicts'."
     }
     Start-ScheduledTask -TaskPath '\Nod\' -TaskName 'start'
     throw "n8n's changes clash with this fork's changes, so nothing was updated and Nod was restarted as it was. Ask Claude Code: 'merge upstream/main into mine and resolve the conflicts'."
@@ -62,7 +80,7 @@ if ($LASTEXITCODE -ne 0) { Write-Host '    Could not push to GitHub; the update 
 
 if ($desktopMode) {
     $changed = @(Native { git diff --name-only $before HEAD })
-    $restart = @($changed | Where-Object { $_ -match '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|desktop/)' })
+    $restart = @($changed | Where-Object { $_ -match $needsRestart })
     $runtimeAfter = Get-RuntimeInputs
     $inputs = @($runtimeBefore.inputs) + @($runtimeAfter.inputs)
     $images = @($changed | Where-Object { $inputs -contains $_ })
@@ -72,7 +90,10 @@ if ($desktopMode) {
     } else {
         Write-Host 'Updated. A running Nod follows server and web changes by itself, but not these:' -ForegroundColor Green
     }
-    if ($restart.Count) {
+    if ($restart.Count -and $folder) {
+        Start-ScheduledTask -TaskPath '\Nod\' -TaskName 'start'
+        Write-Host '    Starting Nod again. It installs new packages first, so give it a few minutes.' -ForegroundColor Yellow
+    } elseif ($restart.Count) {
         Write-Host "    $(Format-Names $restart) changed, which a running Nod can't pick up." -ForegroundColor Yellow
         Write-Host '    Quit Nod from its tray icon, then start it with the Nod shortcut. The start installs new packages first.' -ForegroundColor Yellow
     }
