@@ -7,6 +7,10 @@ export type Lineage = 'owner' | 'schedule' | 'other';
 
 export const mostListed = 100_000;
 
+export const careersUrl = `COALESCE(c.careers_url,(SELECT g.url FROM job_career_pages g WHERE g.owner_id=c.owner_id
+  AND (g.company_key=c.key OR g.company_key IN (SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id))
+  ORDER BY g.created_at,g.id LIMIT 1))`;
+
 export function failure(message: string, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
 }

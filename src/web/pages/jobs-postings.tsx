@@ -339,13 +339,65 @@ export function Postings() {
   );
 }
 
+function SourceRow({
+  name,
+  href,
+  detail,
+  enabled,
+  busy,
+  onEnabled,
+  onRemove,
+}: {
+  name: string;
+  href: string;
+  detail: string;
+  enabled: boolean;
+  busy: boolean;
+  onEnabled(enabled: boolean): void;
+  onRemove(): void;
+}) {
+  const [removing, setRemoving] = useState(false);
+  return (
+    <li>
+      <div className="jobs-source-name">
+        <a href={href} target="_blank" rel="noopener noreferrer" dir="auto">
+          {name}
+        </a>
+        <span className="jobs-meta">{detail}</span>
+      </div>
+      <div className="jobs-actions">
+        <Switch
+          checked={enabled}
+          aria-label={`Read ${name}`}
+          disabled={busy}
+          onCheckedChange={onEnabled}
+        />
+        {removing ? (
+          <>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={onRemove}>
+              Remove
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>
+              Keep
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>
+            Remove
+          </Button>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export function Sources({ onAsk }: { onAsk(text: string): void }) {
   const format = useDateFormat();
   const data = usePageData<JobSourcesView>(sourcesPath);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [removing, setRemoving] = useState('');
+  const [page, setPage] = useState({ url: '', company: '' });
   const act = async (key: string, run: () => Promise<unknown>) => {
     setBusy(key);
     setError('');
@@ -380,62 +432,33 @@ export function Sources({ onAsk }: { onAsk(text: string): void }) {
         {view.channels.length ? (
           <ul className="jobs-source-list" role="list">
             {view.channels.map((channel) => (
-              <li key={channel.name}>
-                <div className="jobs-source-name">
-                  <a
-                    href={`https://t.me/s/${channel.name}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    @{channel.name}
-                  </a>
-                  <span className="jobs-meta">
-                    {channel.lastError
-                      ? `Last read failed: ${channel.lastError}`
-                      : channel.lastReadAt
-                        ? `Read ${formatDateTime(channel.lastReadAt, format)}`
-                        : 'Not read yet'}
-                  </span>
-                </div>
-                <div className="jobs-actions">
-                  <Switch
-                    checked={channel.enabled}
-                    aria-label={`Read @${channel.name}`}
-                    disabled={Boolean(busy)}
-                    onCheckedChange={(enabled) =>
-                      void act(channel.name, () =>
-                        send(`/api/jobs/sources/telegram/${channel.name}`, 'PATCH', {
-                          enabled,
-                          revision: channel.revision,
-                        }),
-                      )
-                    }
-                  />
-                  {removing === channel.name ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        disabled={Boolean(busy)}
-                        onClick={() =>
-                          void act(channel.name, () =>
-                            send(`/api/jobs/sources/telegram/${channel.name}`, 'DELETE'),
-                          )
-                        }
-                      >
-                        Remove
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setRemoving('')}>
-                        Keep
-                      </Button>
-                    </>
-                  ) : (
-                    <Button size="sm" variant="ghost" onClick={() => setRemoving(channel.name)}>
-                      Remove
-                    </Button>
-                  )}
-                </div>
-              </li>
+              <SourceRow
+                key={channel.name}
+                name={`@${channel.name}`}
+                href={`https://t.me/s/${channel.name}`}
+                detail={
+                  channel.lastError
+                    ? `Last read failed: ${channel.lastError}`
+                    : channel.lastReadAt
+                      ? `Read ${formatDateTime(channel.lastReadAt, format)}`
+                      : 'Not read yet'
+                }
+                enabled={channel.enabled}
+                busy={Boolean(busy)}
+                onEnabled={(enabled) =>
+                  void act(channel.name, () =>
+                    send(`${sourcesPath}/telegram/${channel.name}`, 'PATCH', {
+                      enabled,
+                      revision: channel.revision,
+                    }),
+                  )
+                }
+                onRemove={() =>
+                  void act(channel.name, () =>
+                    send(`${sourcesPath}/telegram/${channel.name}`, 'DELETE'),
+                  )
+                }
+              />
             ))}
           </ul>
         ) : (
@@ -458,6 +481,70 @@ export function Sources({ onAsk }: { onAsk(text: string): void }) {
           </Field>
           <Button type="submit" size="sm" disabled={!name.trim() || Boolean(busy)}>
             {busy === 'add' ? 'Adding…' : 'Add'}
+          </Button>
+        </form>
+      </section>
+      <section className="saved-plan jobs-sources" aria-labelledby="jobs-pages-title">
+        <h2 id="jobs-pages-title">Careers pages</h2>
+        <p className="jobs-meta">
+          {view.switches.some((entry) => entry.key === 'scan' && entry.enabled)
+            ? 'Nod reads these company pages in each Job radar run, with the career sites and boards below. Add one by its link.'
+            : `Nod doesn't read these pages while "${switchLabels.scan.label}" is off below.`}
+        </p>
+        {view.pages.length ? (
+          <ul className="jobs-source-list" role="list">
+            {view.pages.map((entry) => (
+              <SourceRow
+                key={entry.id}
+                name={entry.company}
+                href={entry.url}
+                detail={entry.url.replace(/^https?:\/\/(?:www\.)?/, '')}
+                enabled={entry.enabled}
+                busy={Boolean(busy)}
+                onEnabled={(enabled) =>
+                  void act(entry.id, () =>
+                    send(`${sourcesPath}/pages/${entry.id}`, 'PATCH', {
+                      enabled,
+                      revision: entry.revision,
+                    }),
+                  )
+                }
+                onRemove={() =>
+                  void act(entry.id, () => send(`${sourcesPath}/pages/${entry.id}`, 'DELETE'))
+                }
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No careers pages yet.</p>
+        )}
+        <form
+          className="jobs-add-channel"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (await act('add-page', () => post(`${sourcesPath}/pages`, page)))
+              setPage({ url: '', company: '' });
+          }}
+        >
+          <Field label="Add a careers page">
+            <Input
+              value={page.url}
+              maxLength={2048}
+              placeholder="https://example.com/careers"
+              onChange={(event) => setPage({ ...page, url: event.target.value })}
+            />
+          </Field>
+          <Field label="Company">
+            <Input
+              dir="auto"
+              value={page.company}
+              maxLength={160}
+              placeholder="Nod takes it from the address"
+              onChange={(event) => setPage({ ...page, company: event.target.value })}
+            />
+          </Field>
+          <Button type="submit" size="sm" disabled={!page.url.trim() || Boolean(busy)}>
+            {busy === 'add-page' ? 'Adding…' : 'Add'}
           </Button>
         </form>
       </section>

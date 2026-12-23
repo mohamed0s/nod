@@ -24,6 +24,7 @@ import { companyReplies, followUpOf } from './job-mail.ts';
 import { companyKey, linkedInMessageUrl, linkedInProfileUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import {
+  careersUrl,
   chatWaiting,
   companyLabel,
   failure,
@@ -66,6 +67,13 @@ export const jobCompanyTables = `
     company_id uuid NOT NULL REFERENCES job_companies(id) ON DELETE CASCADE, PRIMARY KEY (owner_id,key)
   );
   CREATE INDEX IF NOT EXISTS job_company_aliases_company ON job_company_aliases(company_id);
+  CREATE TABLE IF NOT EXISTS job_career_pages (
+    id uuid PRIMARY KEY, owner_id text NOT NULL, url text NOT NULL, url_key text NOT NULL,
+    company text NOT NULL, company_key text NOT NULL, enabled boolean NOT NULL DEFAULT true,
+    revision integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS job_career_pages_url ON job_career_pages(owner_id,url_key);
   ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS company_id uuid REFERENCES job_companies(id);
   CREATE INDEX IF NOT EXISTS job_postings_company ON job_postings(owner_id,company_id);
 `;
@@ -361,6 +369,19 @@ async function addAlias(
      WHERE NOT EXISTS (SELECT 1 FROM job_companies WHERE owner_id=$1 AND key=$2) ON CONFLICT DO NOTHING`,
     [ownerId, alias.key, alias.name, companyId],
   );
+}
+
+export const usableCompany = keyOf;
+
+export async function knownCompanyName(client: Query, ownerId: string, name: string) {
+  const known = await companyNamed(client, ownerId, keyOf(name), shortName(name)?.key);
+  if (!known) return undefined;
+  return (
+    await client.query<{ name: string }>(
+      'SELECT name FROM job_companies WHERE owner_id=$1 AND id=$2',
+      [ownerId, known.id],
+    )
+  ).rows[0]?.name;
 }
 
 export async function ensureCompany(client: Query, ownerId: string, name: string) {
@@ -660,7 +681,7 @@ export function createJobCompanies(options: {
     const invites = await inviteCounts(client);
     const search = filter.search?.toLowerCase() ?? null;
     const { rows } = await client.query<CompanyRow>(
-      `SELECT c.id,c.name,c.linkedin_slug,c.careers_url,c.status,c.no_luck_at,c.no_luck_by,c.apply_session_id,
+      `SELECT c.id,c.name,c.linkedin_slug,${careersUrl} AS careers_url,c.status,c.no_luck_at,c.no_luck_by,c.apply_session_id,
          c.apply_by,c.revision,c.updated_at,
          ${applyState} AS apply_state,${applyProgress} AS apply_progress,
          p.open,p.best,COALESCE(f.people,'[]') AS people,f.active,

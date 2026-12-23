@@ -18,6 +18,7 @@ import {
 } from '../shared/job-postings.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { ensureCompany } from './job-companies.ts';
+import type { CareersPages, NewCareersPage } from './job-pages.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
   alertPostings,
@@ -167,6 +168,13 @@ const emailFile = z
   )
   .max(200);
 
+const newCareersPage = z
+  .object({
+    url: z.string().trim().min(1).max(2048),
+    company: z.string().max(1000).optional(),
+  })
+  .strict();
+
 const toolInput = z.discriminatedUnion('action', [
   z
     .object({
@@ -250,6 +258,13 @@ const toolInput = z.discriminatedUnion('action', [
         })
         .strict()
         .optional(),
+      pages: z
+        .object({
+          add: z.array(newCareersPage).max(30).optional(),
+          remove: z.array(z.string().trim().min(1).max(2048)).max(30).optional(),
+        })
+        .strict()
+        .optional(),
       switches: z
         .object(
           Object.fromEntries(jobSwitches.map((key) => [key, z.boolean().optional()])) as Record<
@@ -261,9 +276,11 @@ const toolInput = z.discriminatedUnion('action', [
         .optional(),
     })
     .strict()
-    .refine((value) => value.telegram !== undefined || value.switches !== undefined, {
-      message: 'source_update needs telegram, switches or both.',
-    }),
+    .refine(
+      (value) =>
+        value.telegram !== undefined || value.pages !== undefined || value.switches !== undefined,
+      { message: 'source_update needs telegram, pages, switches or more than one of them.' },
+    ),
   z.object({ action: z.literal('telegram'), channel: telegramChannel.optional() }).strict(),
 ]);
 
@@ -374,6 +391,7 @@ export function createJobPostings(options: {
   ownerId: string;
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
+  pages: CareersPages;
   scanSummary: (client: Query) => Promise<{ boards: string[]; companies: number }>;
   turnWrite: <T>(
     turn: TurnRef,
@@ -839,6 +857,7 @@ export function createJobPostings(options: {
     const sweep = switches.find((entry) => entry.key === 'scan:full');
     return {
       channels: rows.filter((row) => row.kind === 'telegram').map(channelView),
+      pages: await options.pages.list(client),
       switches,
       sweepDue: Boolean(
         sweep?.enabled &&
@@ -899,6 +918,7 @@ export function createJobPostings(options: {
     turn: TurnRef,
     request: {
       telegram?: { add?: string[]; remove?: string[] };
+      pages?: { add?: NewCareersPage[]; remove?: string[] };
       switches?: Partial<Record<JobSwitch, boolean>>;
     },
     signal?: AbortSignal,
@@ -916,6 +936,10 @@ export function createJobPostings(options: {
         const removed: string[] = [];
         for (const name of request.telegram?.remove ?? [])
           if (await removeChannel(client, name)) removed.push(name);
+        for (const page of request.pages?.add ?? [])
+          if (await options.pages.add(client, page)) added.push(page.url);
+        for (const address of request.pages?.remove ?? [])
+          if (await options.pages.removeAddress(client, address)) removed.push(address);
         for (const key of jobSwitches) {
           const enabled = request.switches?.[key];
           if (enabled !== undefined) await setSource(client, 'switch', key, enabled);
@@ -1144,6 +1168,33 @@ export function createJobPostings(options: {
           return sources(client);
         });
       },
+    );
+    app.post('/api/jobs/sources/pages', async (request) => {
+      const page = parse(newCareersPage, request.body, 'The careers page', (issue) =>
+        issue.path[0] === 'url' ? 'Enter the link to a careers page.' : undefined,
+      );
+      return options.owned(async (client) => {
+        if (!(await options.pages.add(client, page)))
+          throw failure('That page is already on your list.', 409);
+        return sources(client);
+      });
+    });
+    app.patch<{ Params: { id: string } }>('/api/jobs/sources/pages/:id', async (request) => {
+      const change = parse(
+        z.object({ enabled: z.boolean(), revision: z.int().min(0) }).strict(),
+        request.body,
+        'The page change',
+      );
+      return options.owned(async (client) => {
+        await options.pages.change(client, request.params.id, change.enabled, change.revision);
+        return sources(client);
+      });
+    });
+    app.delete<{ Params: { id: string } }>('/api/jobs/sources/pages/:id', async (request) =>
+      options.owned(async (client) => {
+        await options.pages.remove(client, request.params.id);
+        return sources(client);
+      }),
     );
     app.put<{ Params: { key: string } }>('/api/jobs/sources/switches/:key', async (request) => {
       const key = parse(z.enum(jobSwitches), request.params.key, 'The source');

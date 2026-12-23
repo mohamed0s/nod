@@ -68,6 +68,7 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 | Source                              | How Nod reads it                                                                                                                                                                                   |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Company career sites and job boards | career-ops scans the companies you follow and a few remote job boards through their public APIs, such as Greenhouse, Lever and Ashby. Your target roles and regions decide which postings it keeps |
+| Careers pages you add               | In the same scan: through the hiring system's public API when career-ops knows it, otherwise Nod reads the page itself, without signing in                                                         |
 | Weekly sweep (off at first)         | career-ops reads every company that Greenhouse, Lever and Ashby list publicly, once a week                                                                                                         |
 | Telegram channels                   | Nod reads the public web preview of each channel you add (`t.me/s/<channel>`), without signing in, and remembers the last post it read                                                             |
 | Job-alert emails                    | When your Gmail is connected, Nod reads recent job alerts and takes the title, company, place and link from each one, without reading the email out to the model                                   |
@@ -95,7 +96,7 @@ Select **Shortlist** or **Skip**, or **Back to new**. Select **I applied** when 
 
 ## Sources
 
-The **Sources** tab lists your Telegram channels, with when Nod last read each one and why a read failed, and which scanners are on. Add a channel by its name, `@name` or `t.me` link, turn one off, or remove it. Scanner switches take effect from Nod's next run: the Job radar and other scheduled work never import from a source that is off. The tab also has [Job mail](#job-mail): the Gmail account linked to your LinkedIn, the Job mail schedule and what its last run found.
+The **Sources** tab lists your Telegram channels, with when Nod last read each one and why a read failed, and which scanners are on. Add a channel by its name, `@name` or `t.me` link, turn one off, or remove it. Under **Careers pages**, paste the link to a company's own careers page to have every scan read it too; Nod takes the company's name from the address, or enter it yourself. Only public `http` and `https` addresses work, and never a LinkedIn page. The pages are read while **Company career sites and job boards** is on, and a page also shows as **Careers page** on its company. Scanner switches take effect from Nod's next run: the Job radar and other scheduled work never import from a source that is off. The tab also has [Job mail](#job-mail): the Gmail account linked to your LinkedIn, the Job mail schedule and what its last run found.
 
 ## Companies and people
 
@@ -307,7 +308,7 @@ Nod makes the page from your records, so its numbers are counted, not estimated.
 | Invite limits, no-luck days, waves and apply limits | Nod, only when your words ask for exactly that change; otherwise it asks you to approve it            |
 | Adding postings, their scores and their status      | Nod, in work you started or in a schedule. A schedule changes the status of new postings only         |
 | A posting applied, and its tailored CV              | You, with **I applied**. Nod, in work you started or in that company's own apply chat                 |
-| Telegram channels and scanner switches              | Nod, only in work that started from your message                                                      |
+| Telegram channels, careers pages, scanner switches  | Nod, only in work that started from your message                                                      |
 | People you invited and their status                 | Nod, only in work that started from your message. A browser helper you paired                         |
 | Referral messages                                   | Nod makes one when someone accepts. Nod in chat, only in work that started from your message          |
 | No luck, apply here                                 | You, on the Jobs page or through a browser helper you paired                                          |

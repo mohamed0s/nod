@@ -46,6 +46,7 @@ import {
 import { createJobDrafts, jobDraftTables, validZone, type DraftNotice } from './job-drafts.ts';
 import { createJobHelper, jobHelperTables } from './job-helper.ts';
 import { createJobMail, jobMailTables, type JobMailAccess, type JobMailCheck } from './job-mail.ts';
+import { createCareersPages } from './job-pages.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
 import { createApplyRule, jobRuleTables } from './job-rule.ts';
 import { careerOpsFiles, scanConfig, scanSummary } from './jobs-files.ts';
@@ -397,14 +398,16 @@ export function createJobs(options: {
     );
   };
   const followUpDays = async (client: Query) => (await profileState(client)).profile.followUpDays;
+  const pages = createCareersPages({ pool, ownerId });
   const postings = createJobPostings({
     pool,
     ownerId,
+    pages,
     ...(options.workspace ? { read: options.workspace.read } : {}),
     ...(options.telegram ? { telegram: options.telegram } : {}),
     scanSummary: async (client) => {
       const state = await profileState(client);
-      return scanSummary(scanConfig(state.profile, state.portals));
+      return scanSummary(scanConfig(state.profile, state.portals, await pages.list(client)));
     },
     turnWrite,
     owned,
@@ -906,6 +909,7 @@ export function createJobs(options: {
       const { files, skipped } = careerOpsFiles({
         profile: state.profile,
         portals: state.portals,
+        pages: await pages.list(client),
         main: (await cvs(client)).find((row) => row.is_main),
       });
       const previous = state.synced.thread === turn.threadId ? (state.synced.files ?? {}) : {};

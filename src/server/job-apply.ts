@@ -58,7 +58,7 @@ const tailoredPath = (postingId: string) => `${folder}/output/tailored-${posting
 const checkEvery = 10 * 60_000;
 const settle = 3_000;
 const toolInput = z.object({ action: z.literal('cv_tailored'), postingId: z.uuid() }).strict();
-const tenantHosts = [
+export const tenantHosts = [
   '.myworkdayjobs.com',
   '.icims.com',
   '.taleo.net',

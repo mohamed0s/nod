@@ -6410,6 +6410,111 @@ test(
           );
         });
 
+        await t.test('a careers page added by its link joins the scan', async () => {
+          const s = owner('synthetic-owner-s');
+          await s.app.ready();
+          const here = await turn(s, 'user');
+          const scanned = async () => {
+            await s.jobs.execute(here, { action: 'sync' });
+            const file = files.get(`${here.threadId}/shared/career-ops/portals.yml`);
+            return file
+              ? (JSON.parse(file.toString()).tracked_companies as Array<{
+                  name: string;
+                  careers_url: string;
+                }>)
+              : null;
+          };
+          const pages = '/api/jobs/sources/pages';
+          assert.equal(await scanned(), null);
+          const { pages: added } = await body(
+            'POST',
+            pages,
+            { url: 'careers.pages-example.com/jobs?utm_source=synthetic' },
+            s,
+          );
+          assert.deepEqual(
+            added.map((entry: { company: string; url: string }) => [entry.company, entry.url]),
+            [['Pages Example', 'https://careers.pages-example.com/jobs?utm_source=synthetic']],
+          );
+          await body('POST', pages, { url: 'https://jobs.lever.co/sample-labs' }, s);
+          await body(
+            'POST',
+            pages,
+            { url: 'https://example.org/careers', company: 'Third Example' },
+            s,
+          );
+          assert.deepEqual(
+            (await scanned())?.map((entry) => [entry.name, entry.careers_url]),
+            [
+              ['Pages Example', 'https://careers.pages-example.com/jobs?utm_source=synthetic'],
+              ['Sample Labs', 'https://jobs.lever.co/sample-labs'],
+              ['Third Example', 'https://example.org/careers'],
+            ],
+          );
+          assert.equal(
+            (await request(s, 'POST', pages, { url: 'https://careers.pages-example.com/jobs/' }))
+              .statusCode,
+            409,
+          );
+          for (const [url, reason] of [
+            ['http://127.0.0.1:4310/careers', /public careers page/],
+            ['localhost/careers', /public careers page/],
+            ['http://192.168.1.4/careers', /public careers page/],
+            ['javascript:alert(1)', /public careers page/],
+            ['', /careers page/],
+            ['https://www.linkedin.com/company/pages-example/jobs', /never opens LinkedIn/],
+          ] as const)
+            assert.match(await refusal('POST', pages, { url }, s), reason, url);
+          const [first, second] = added.concat(
+            (await body('GET', '/api/jobs/sources', undefined, s)).pages.filter(
+              (entry: { company: string }) => entry.company === 'Sample Labs',
+            ),
+          );
+          for (const [method, payload] of [
+            ['PATCH', { enabled: false, revision: first.revision }],
+            ['DELETE', undefined],
+          ] as const)
+            assert.equal(
+              (await request(p, method, `${pages}/${first.id}`, payload)).statusCode,
+              404,
+            );
+          await body('PATCH', `${pages}/${first.id}`, { enabled: false, revision: 1 }, s);
+          assert.equal(
+            (await request(s, 'PATCH', `${pages}/${first.id}`, { enabled: true, revision: 1 }))
+              .statusCode,
+            409,
+          );
+          await body('DELETE', `${pages}/${second.id}`, undefined, s);
+          assert.deepEqual(
+            (await scanned())?.map((entry) => entry.name),
+            ['Third Example'],
+          );
+          const { companyId } = await logged(person('third-one', 'Third Example', 'invited'), s);
+          assert.equal((await pageOf(companyId, s)).careersUrl, 'https://example.org/careers');
+          const listed = records(
+            await s.jobs.execute(here, {
+              action: 'source_update',
+              pages: {
+                add: [{ url: 'https://fourth.example.net/jobs', company: 'Fourth Example' }],
+                remove: ['https://example.org/careers'],
+              },
+            }),
+          );
+          assert.deepEqual(
+            listed.pages.map((entry: { company: string }) => entry.company),
+            ['Fourth Example', 'Pages Example'],
+          );
+          assert.equal((await pageOf(companyId, s)).careersUrl, null);
+          await assert.rejects(
+            s.jobs.execute(await turn(s, 'schedule'), {
+              action: 'source_update',
+              pages: { add: [{ url: 'https://fifth.example.net/jobs' }] },
+            }),
+            /owner message/,
+          );
+          await s.app.close();
+        });
+
         await t.test('a company under two names is one company', async () => {
           const at = async (slug: string, company: string) =>
             (await logged(person(slug, company, 'invited'))).companyId;
