@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { JobMailCount, JobMailView } from '../../shared/job-mail';
 import { Button, Field, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { navigate } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
@@ -17,6 +17,7 @@ export function refreshJobMail() {
 }
 
 const countLabels: Array<[JobMailCount, string, string]> = [
+  ['emails', 'email', 'emails'],
   ['accepted', 'accept', 'accepts'],
   ['personReplies', 'reply on LinkedIn', 'replies on LinkedIn'],
   ['employerReplies', 'employer reply', 'employer replies'],
@@ -125,9 +126,24 @@ export function MailSetup({ view, onAsk }: { view: JobMailView; onAsk: Ask }) {
 export function JobMail({ onAsk }: { onAsk: Ask }) {
   const format = useDateFormat();
   const data = usePageData<JobMailView>(mailPath);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
   if (data.error) return <Notice>Could not load the job mail settings. {data.error}</Notice>;
   if (!data.data) return <Loading label="Loading job mail…" />;
   const view = data.data;
+  const check = async () => {
+    setChecking(true);
+    setError('');
+    try {
+      const next = await post<JobMailView>(`${mailPath}/check`);
+      pageDataCache.update<JobMailView>(mailPath, () => next);
+    } catch (cause) {
+      setError(errorMessage(cause));
+      refreshJobMail();
+    } finally {
+      setChecking(false);
+    }
+  };
   const run = view.lastRun;
   const counts = run
     ? countLabels.flatMap(([key, one, many]) =>
@@ -143,13 +159,26 @@ export function JobMail({ onAsk }: { onAsk: Ask }) {
         it never replies or changes your calendar.
       </p>
       <MailSetup view={view} onAsk={onAsk} />
+      {view.account && (
+        <div className="jobs-actions">
+          <Button size="sm" variant="secondary" disabled={checking} onClick={() => void check()}>
+            {checking ? 'Checking…' : 'Check now'}
+          </Button>
+        </div>
+      )}
+      {error && !view.lastFailure && <Notice>{error}</Notice>}
+      {view.lastFailure && (
+        <Notice>
+          The last check, {formatDateTime(view.lastFailure.at, format)}, didn't work.{' '}
+          {view.lastFailure.reason} If it happens again, reconnect this Gmail account on the Apps
+          page.
+        </Notice>
+      )}
       {run ? (
         <>
           <p className="jobs-meta">
-            Last run {formatDateTime(run.at, format)}:{' '}
-            {run.counts.emails
-              ? `${run.counts.emails} ${run.counts.emails === 1 ? 'email' : 'emails'}${counts.length ? `, ${counts.join(', ')}` : ''}.`
-              : 'no new job mail.'}
+            {view.lastFailure ? 'Last good check' : 'Last run'} {formatDateTime(run.at, format)}:{' '}
+            {counts.length ? `${counts.join(', ')}.` : 'no new job mail.'}
           </p>
           {run.reasons.length > 0 && (
             <ul className="jobs-mail-run">

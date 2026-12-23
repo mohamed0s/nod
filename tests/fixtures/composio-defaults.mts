@@ -158,6 +158,10 @@ try {
   await foreignProxy.initialize();
   assert.notEqual(foreignProxy.userId, retainedOwner);
   const foreignProvider = createComposioProvider({ proxy: foreignProxy });
+  assert.deepEqual(
+    Object.keys(foreignProvider).filter((name) => !(name in provider)),
+    [],
+  );
   await assert.rejects(
     foreignProvider.inspectAccount('ca_retained', foreignProxy.ownerId, { verifyOwner: true }),
   );

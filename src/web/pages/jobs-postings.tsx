@@ -529,7 +529,7 @@ export function Sources({ onAsk }: { onAsk(text: string): void }) {
         <h2 id="jobs-pages-title">Careers pages</h2>
         <p className="jobs-meta">
           {view.switches.some((entry) => entry.key === 'scan' && entry.enabled)
-            ? 'Nod reads these company pages each time it looks for jobs, with the career sites and boards below. Add one by its link.'
+            ? "Nod reads these pages each time it looks for jobs, with the career sites and boards below. Add a company's careers page, or a job board's search results, by its link."
             : `Nod doesn't read these pages while "${switchLabels.scan.label}" is off below.`}
         </p>
         {view.pages.length ? (

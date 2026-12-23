@@ -6742,6 +6742,137 @@ test(
           await s.app.close();
         });
 
+        await t.test('a job mail check Gmail refuses is shown until one works', async () => {
+          let refused = true;
+          const inbox: string[] = [];
+          const y = owner('synthetic-owner-y', false, {
+            mailboxes: async () => [{ id: 'gmail-y', address: 'sam@example.test' }],
+            mail: {
+              list: async () => {
+                if (refused) throw new Error('Gmail answered with HTTP 401 (authError).');
+                return { ids: inbox, more: false };
+              },
+              read: async (_connection, ids) =>
+                ids.map((id) => ({
+                  id,
+                  receivedAt: Date.now(),
+                  sender: 'invitations@linkedin.com',
+                  recipients: ['sam@example.test'],
+                  senderName: 'LinkedIn',
+                  subject: 'Sam Example accepted your invitation',
+                  authenticatedDomain: 'linkedin.com',
+                  signedDomains: ['linkedin.com'],
+                  text: '',
+                  links: [],
+                })),
+            },
+          });
+          await y.app.ready();
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-y', revision: 0 }, y);
+          const check = async () => y.jobs.execute(await turn(y, 'user'), { action: 'match_mail' });
+          const view = async (side = y) => body('GET', '/api/jobs/mail', undefined, side);
+          const press = () => request(y, 'POST', '/api/jobs/mail/check');
+          await assert.rejects(check(), /HTTP 401 \(authError\)/);
+          assert.match((await press()).json().message, /HTTP 401 \(authError\)/);
+          assert.match((await view()).lastFailure.reason, /HTTP 401 \(authError\)/);
+          assert.equal((await view(p)).lastFailure, null);
+          refused = false;
+          await check();
+          assert.equal((await view()).lastFailure, null);
+          assert.ok((await view()).lastRun.at);
+          const sam = await logged(
+            { ...person('sam-y', 'Mail Example', 'invited'), name: 'Sam Example' },
+            y,
+          );
+          inbox.push('accept');
+          const pressed = await press();
+          assert.equal(pressed.json().lastRun?.counts.accepted, 1, pressed.body);
+          assert.equal(
+            (await pageOf(sam.companyId, y)).people.find(
+              (entry: { id: string }) => entry.id === sam.id,
+            ).status,
+            'accepted',
+          );
+          await y.app.close();
+        });
+
+        await t.test(
+          'an accept email with only a first name matches through its profile link',
+          async () => {
+            const inbox: Array<{ name: string; links: string[] }> = [];
+            const z = owner('synthetic-owner-z', false, {
+              mailboxes: async () => [{ id: 'gmail-z', address: 'sam@example.test' }],
+              mail: {
+                list: async () => ({ ids: inbox.map((entry) => entry.name), more: false }),
+                read: async (_connection, ids) =>
+                  inbox
+                    .filter((entry) => ids.includes(entry.name))
+                    .map((entry) => ({
+                      id: entry.name,
+                      receivedAt: Date.now(),
+                      sender: 'invitations@linkedin.com',
+                      recipients: ['sam@example.test'],
+                      senderName: 'LinkedIn',
+                      subject: `${entry.name} accepted your invitation`,
+                      authenticatedDomain: 'linkedin.com',
+                      signedDomains: ['linkedin.com'],
+                      text: '',
+                      links: entry.links,
+                    })),
+              },
+            });
+            await z.app.ready();
+            await body('PUT', '/api/jobs/mail', { account: 'gmail-z', revision: 0 }, z);
+            const invite = (slug: string, name: string) =>
+              logged({ ...person(slug, 'Mail Example', 'invited'), name }, z);
+            const [ada, kim] = [
+              await invite('ada-z', 'Ada Example'),
+              await invite('kim-z', 'Kim Example'),
+            ];
+            await invite('lee-z', 'Lee Example');
+            inbox.push(
+              { name: 'Ada', links: ['https://www.linkedin.com/comm/in/ada-z?trk=synthetic'] },
+              { name: 'Kim', links: [] },
+              { name: 'Lee', links: ['https://www.linkedin.com/comm/in/another-lee'] },
+            );
+            const result = (await body('POST', '/api/jobs/mail/check', undefined, z)) as {
+              lastRun: { counts: Record<string, number> };
+            };
+            assert.deepEqual([result.lastRun.counts.accepted, result.lastRun.counts.toAsk], [1, 2]);
+            const statuses = async () =>
+              Object.fromEntries(
+                (await pageOf(ada.companyId, z)).people.map(
+                  (entry: { name: string; status: string }) => [entry.name, entry.status],
+                ),
+              );
+            assert.deepEqual(await statuses(), {
+              'Ada Example': 'accepted',
+              'Kim Example': 'invited',
+              'Lee Example': 'invited',
+            });
+            const waiting = await body('GET', '/api/jobs/accepts', undefined, z);
+            const asked = waiting.accepts.find((entry: { name: string }) => entry.name === 'Kim');
+            await body('POST', `/api/jobs/accepts/${asked.id}`, { personId: kim.id }, z);
+            assert.equal((await statuses())['Kim Example'], 'accepted');
+            await invite('another-lee', 'Lee Second');
+            const later = (await body(
+              'POST',
+              '/api/jobs/mail/check',
+              undefined,
+              z,
+            )) as typeof result;
+            assert.equal(later.lastRun.counts.accepted, 1);
+            assert.deepEqual(await statuses(), {
+              'Ada Example': 'accepted',
+              'Kim Example': 'accepted',
+              'Lee Example': 'invited',
+              'Lee Second': 'accepted',
+            });
+            assert.deepEqual((await body('GET', '/api/jobs/accepts', undefined, z)).accepts, []);
+            await z.app.close();
+          },
+        );
+
         await t.test('an accept Nod couldn’t match waits for the owner', async () => {
           const inbox: Array<{ id: string; name: string; at: number }> = [];
           const u = owner('synthetic-owner-u', false, {

@@ -38,6 +38,19 @@ async function waiting(client: Query, ownerId: string) {
   ).rows;
 }
 
+export async function acceptMails(client: Query, ownerId: string) {
+  return (
+    await client.query<{ id: string; name: string; mail: string }>(
+      `SELECT a.id,a.name,e.source_ref AS mail FROM job_unmatched_accepts a
+       JOIN job_events e ON e.owner_id=a.owner_id AND e.source='gmail' AND e.detail='accept'
+         AND e.kind IN ('mail_unmatched','mail_ambiguous') AND e.created_at=a.accepted_at
+       WHERE a.owner_id=$1 AND a.accepted_at>now()-interval '30 days'
+       ORDER BY a.accepted_at DESC,a.id LIMIT 20`,
+      [ownerId],
+    )
+  ).rows;
+}
+
 export async function keepAccept(client: Query, ownerId: string, name: string, at: string) {
   await client.query(
     'INSERT INTO job_unmatched_accepts(id,owner_id,name,accepted_at) VALUES($1,$2,$3,$4)',
