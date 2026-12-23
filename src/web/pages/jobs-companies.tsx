@@ -619,7 +619,7 @@ function DraftBox({
         method: 'PUT',
         body: JSON.stringify({ text, draftRevision: person.draftRevision }),
       });
-      setEditing(null);
+      setEditing((now) => (now === text ? null : now));
     });
   const choices = [...new Set([...languages, ...(person.language ? [person.language] : [])])];
   return (
@@ -1152,18 +1152,12 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       </Button>
     </div>
   );
-  if (data.error)
-    return (
-      <div className="jobs-panel">
-        {back}
-        <Notice>Could not load this company. {data.error}</Notice>
-      </div>
-    );
+  const problem = data.error && <Notice>Could not load this company. {data.error}</Notice>;
   if (!data.data)
     return (
       <div className="jobs-panel">
         {back}
-        <Loading label="Loading company…" />
+        {problem || <Loading label="Loading company…" />}
       </div>
     );
   const company = data.data;
@@ -1172,6 +1166,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
   return (
     <div className="jobs-panel">
       {back}
+      {problem}
       <section className="saved-plan jobs-company-head" aria-labelledby={`${id}-title`}>
         <div className="saved-plan-title">
           <h2 id={`${id}-title`} dir="auto">
