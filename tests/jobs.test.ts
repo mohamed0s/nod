@@ -6854,6 +6854,21 @@ test(
             const asked = waiting.accepts.find((entry: { name: string }) => entry.name === 'Kim');
             await body('POST', `/api/jobs/accepts/${asked.id}`, { personId: kim.id }, z);
             assert.equal((await statuses())['Kim Example'], 'accepted');
+            await invite('another-lee', 'Lee Second');
+            const later = (await body(
+              'POST',
+              '/api/jobs/mail/check',
+              undefined,
+              z,
+            )) as typeof result;
+            assert.equal(later.lastRun.counts.accepted, 1);
+            assert.deepEqual(await statuses(), {
+              'Ada Example': 'accepted',
+              'Kim Example': 'accepted',
+              'Lee Example': 'invited',
+              'Lee Second': 'accepted',
+            });
+            assert.deepEqual((await body('GET', '/api/jobs/accepts', undefined, z)).accepts, []);
             await z.app.close();
           },
         );

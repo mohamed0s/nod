@@ -26,7 +26,7 @@ import { logFailure } from './failure-log.ts';
 import type { MailCheck } from './integration-result.ts';
 import type { JobCompaniesHelper } from './job-companies.ts';
 import type { DraftNotice } from './job-drafts.ts';
-import { dropOldAccepts, keepAccept } from './job-accepts.ts';
+import { acceptMails, dropOldAccepts, keepAccept } from './job-accepts.ts';
 import { fold as nameKey, jobUrlKey, linkedInMessageUrl } from './job-urls.ts';
 import { clean } from './jobs-parsers.ts';
 import { careersUrl, failure, namedAlias, parse, type Query, type TurnRef } from './jobs-shared.ts';
@@ -284,6 +284,8 @@ export function senderChecked(
   const own = siteOf(mail.address.split('@')[1] ?? '');
   return Boolean(own && mail.signedDomains.some((domain) => siteOf(domain) === own));
 }
+
+const sameStart = (name: string, key: string) => `${nameKey(name)} `.startsWith(`${key} `);
 
 function nameFrom(subject: string, patterns: RegExp[]) {
   for (const pattern of patterns) {
@@ -913,7 +915,7 @@ export function createJobMail(options: {
     const [sender, ...more] = [...slugs].filter((slug) => !own.includes(slug));
     const other = accept && sender && !more.length;
     const key = nameKey(name);
-    const agrees = (row: Person) => `${nameKey(row.name)} `.startsWith(`${key} `);
+    const agrees = (row: Person) => sameStart(row.name, key);
     const could = (row: Person) => agrees(row) && (!other || /^ACoAA/.test(row.profile_key));
     const linked =
       slugs.size || members.size
@@ -1061,9 +1063,15 @@ export function createJobMail(options: {
       .reverse();
     const fresh = [...freshNewest, ...freshOlder];
     const chosen = fresh.slice(0, mostEmails);
+    const waiting = await acceptMails(pool, ownerId);
+    const invited = waiting.length ? await people(pool, "p.status='invited'", []) : [];
+    const again = waiting.filter((accept) =>
+      invited.some((row) => sameStart(row.name, nameKey(accept.name))),
+    );
+    const wanted = [...new Set([...chosen, ...again.map((accept) => accept.mail)])];
     let read: JobMailMessage[];
     try {
-      read = chosen.length ? await options.mail.read(state.account, chosen, stop) : [];
+      read = wanted.length ? await options.mail.read(state.account, wanted, stop) : [];
     } catch (error) {
       if (signal?.aborted) throw error;
       throw await unread(`Nod couldn't read the job mail: ${message(error)}`);
@@ -1358,6 +1366,29 @@ export function createJobMail(options: {
           );
           later(mail.date);
         }
+      }
+      for (const accept of again) {
+        const mail = read.filter((entry) => entry.id === accept.mail).map(mailOf)[0];
+        if (!mail || !addressed(mail) || !linkedInChecked(mail)) continue;
+        const found = await personFor(client, mail, accept.name, ['invited'], true);
+        if (found.kind !== 'matched') continue;
+        const taken = await client.query(
+          'DELETE FROM job_unmatched_accepts WHERE owner_id=$1 AND id=$2',
+          [ownerId, accept.id],
+        );
+        if (!taken.rowCount) continue;
+        await client.query(
+          `UPDATE job_events SET kind='mail_accept',detail=$3,person_id=$4
+           WHERE owner_id=$1 AND source='gmail' AND source_ref=$2`,
+          [ownerId, mail.id, found.by, found.person.id],
+        );
+        await options.companies.setStatus(client, found.person.id, 'accepted', mail.date);
+        accepted.push({
+          personId: found.person.id,
+          name: found.person.name,
+          company: found.person.company,
+          by: found.by,
+        });
       }
       counts.accepted = accepted.length;
       counts.personReplies = personReplies.length;
