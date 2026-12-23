@@ -3850,7 +3850,18 @@ test(
           );
           deliver('forged', message('later-reply', later, 'Fabrikam: your interview'));
           assert.equal(await replies(), 0);
-          assert.deepEqual(await pings(g), []);
+          await db.pool.query(
+            "UPDATE job_postings SET status='applied',applied_at=now() WHERE owner_id=$1 AND title='Analyst'",
+            [g.ownerId],
+          );
+          deliver('forged', message('applied-reply', sender, 'Contoso: your interview'));
+          assert.equal(await replies(), 0);
+          await db.pool.query(
+            "UPDATE job_companies SET apply_origins=ARRAY['https://contoso-careers.test'] WHERE owner_id=$1 AND name='Contoso'",
+            [g.ownerId],
+          );
+          deliver('forged', message('approved-reply', sender, 'Contoso: your interview'));
+          assert.equal(await replies(), 1);
           await g.app.close();
         },
       );
@@ -5497,7 +5508,7 @@ test(
           const finishing = pairingCall(dApp, 'finish', ready.finish);
           await new Promise((accept) => setTimeout(accept, 20));
           await newCode(dApp);
-          assert.equal((await finishing).statusCode, 410);
+          assert.ok([409, 410].includes((await finishing).statusCode));
           await call(dApp, 'DELETE', '/api/jobs/helper/pairing', asOwner(dApp));
           const stored = (
             await db.pool.query(

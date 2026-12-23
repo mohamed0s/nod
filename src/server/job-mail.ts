@@ -793,6 +793,7 @@ export function createJobMail(options: {
       name: string;
       key: string;
       careers_url: string | null;
+      apply_origins: string[];
       aliases: string[];
       postings: Array<{
         id: string;
@@ -802,11 +803,11 @@ export function createJobMail(options: {
         keys: string[];
       }>;
     }>(
-      `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,
+      `SELECT c.id,c.name,c.key,${careersUrl} AS careers_url,c.apply_origins,
          ARRAY(SELECT a.key FROM job_company_aliases a WHERE a.company_id=c.id AND ${namedAlias}) AS aliases,
          COALESCE((SELECT json_agg(json_build_object('id',j.id,'title',j.title,'status',j.status,
            'urls',COALESCE((SELECT jsonb_agg(l.url) FROM job_posting_links l WHERE l.owner_id=j.owner_id
-             AND l.posting_id=j.id AND (l.source<>'email' OR j.status='applied' AND l.url_key=j.url_key)),'[]'::jsonb),
+             AND l.posting_id=j.id AND l.source<>'email'),'[]'::jsonb),
            'keys',(SELECT COALESCE(jsonb_agg(l.url_key),'[]'::jsonb) FROM job_posting_links l
              WHERE l.owner_id=j.owner_id AND l.posting_id=j.id) || jsonb_build_array(j.url_key)))
            FROM job_postings j WHERE j.owner_id=c.owner_id AND j.company_id=c.id),'[]') AS postings
@@ -818,7 +819,11 @@ export function createJobMail(options: {
       [ownerId],
     );
     return rows.map((row) => {
-      const urls = [row.careers_url ?? [], row.postings.flatMap((posting) => posting.urls)].flat();
+      const urls = [
+        row.careers_url ?? [],
+        row.apply_origins,
+        row.postings.flatMap((posting) => posting.urls),
+      ].flat();
       const keys = [row.key, ...row.aliases];
       return {
         id: row.id,
