@@ -11,6 +11,7 @@ import {
   type BotChoices,
   type BotLimits,
 } from '../shared/bot-limits.ts';
+import { skillTitle } from '../shared/memory.ts';
 import type { ApprovalPresentation } from './approvals.ts';
 import { isChromeAction } from './chrome-browser.ts';
 import { plainMarkdown } from './communication.ts';
@@ -20,7 +21,7 @@ import { workOriginSql } from './turn-chain.ts';
 
 type App = Pick<ConnectedApp, 'slug' | 'name' | 'connectionId' | 'accountName' | 'accountEmail'>;
 type Found = { slug?: string; connectionId?: string };
-type Skill = { name: string; description: string };
+type Skill = { name: string };
 type Connections = [
   action: 'list' | 'discover' | 'connect' | 'propose',
   service?: string,
@@ -107,11 +108,9 @@ export function createBotLimits(options: {
         });
       apps.set(app.slug, entry);
     }
-    const listed = (own: boolean) => (item: Skill) => ({
-      name: item.name,
-      description: item.description,
-      own,
-    });
+    const listed =
+      (own: boolean) =>
+      ({ name }: Skill) => ({ name, title: skillTitle(name), own });
     return {
       apps: [...apps.values()],
       skills: [

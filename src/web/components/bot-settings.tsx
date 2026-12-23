@@ -9,7 +9,6 @@ import { useModels } from '../hooks/use-models';
 import { modelOf } from './model-targets';
 import { Pencil, ChevronRight } from '../ui/icons';
 import { NodAvatar, BotAvatar } from './bot-avatar';
-import { BotLimitRows } from './bot-limits';
 import { ClayAvatarDialog } from './clay-avatar-dialog';
 import {
   Button,
@@ -29,6 +28,7 @@ import './emoji-picker.css';
 
 const EmojiCatalog = lazy(() => import('./emoji-catalog'));
 const BotModel = lazy(() => import('./model-choices').then((m) => ({ default: m.BotModel })));
+const BotLimitRows = lazy(() => import('./bot-limits').then((m) => ({ default: m.BotLimitRows })));
 function NodModelName() {
   const models = useModels();
   const data = models.data;
@@ -727,7 +727,13 @@ export function BotPanelContent({
               <div className="panel-row">
                 <InstructionsRow key={bot.id} bot={bot} />
               </div>
-              <BotLimitRows key={bot.id} bot={bot} onSave={(change) => changeBot(bot.id, change)} />
+              <Suspense fallback={null}>
+                <BotLimitRows
+                  key={bot.id}
+                  bot={bot}
+                  onSave={(change) => changeBot(bot.id, change)}
+                />
+              </Suspense>
             </div>
             <RemoveBotLink key={bot.id} bot={bot} />
           </>

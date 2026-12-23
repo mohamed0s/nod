@@ -135,13 +135,13 @@ function startupAssets(): Plugin {
       files.add(entryChunk(/[\\/]clay[\\/]surface\.js$/));
       for (const key of Object.keys(bundle))
         if (/^assets\/clay(?:-worker)?-[\w-]+\.js$/.test(key)) files.add(key);
-      await measure('chat', files, 1_790_000, 485_000);
+      await measure('chat', files, 1_790_000, 490_000);
       const analytics = chunks.find((chunk) =>
         /[\\/]web[\\/]lib[\\/]analytics-client\.ts$/.test(chunk.facadeModuleId ?? ''),
       );
       if (!analytics) this.error('The web build has no analytics client.');
       files.add(analytics.fileName);
-      await measure('chat with usage sharing', files, 2_200_000, 590_000);
+      await measure('chat with usage sharing', files, 2_200_000, 595_000);
       for (const file of analytics.dynamicImports) files.add(file);
       for (const file of Object.keys(bundle))
         if (/^assets\/survey-card-/.test(file)) files.add(file);

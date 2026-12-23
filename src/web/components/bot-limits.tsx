@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { BotChoices, BotLimits } from '../../shared/bot-limits';
-import { skillTitle } from '../../shared/memory';
 import { usePageData } from '../hooks/use-page-data';
 import { errorMessage } from '../lib/api';
 import type { Bot } from '../lib/bots';
@@ -63,7 +62,7 @@ function groupsOf(kind: Kind, choices: BotChoices, chosen: string[]): Group[] {
           title,
           choices: choices.skills
             .filter((skill) => skill.own === own)
-            .map(({ name }) => ({ id: name, label: skillTitle(name) })),
+            .map(({ name, title: label }) => ({ id: name, label })),
         }));
   const known = new Set(groups.flatMap((group) => group.choices.map(({ id }) => id)));
   const gone = chosen.filter((id) => !known.has(id));
@@ -72,7 +71,7 @@ function groupsOf(kind: Kind, choices: BotChoices, chosen: string[]): Group[] {
     {
       choices: gone.map((id) => ({
         id,
-        label: `${/^[\da-f-]{36}$/i.test(id) ? 'An account' : skillTitle(id)} (${words[kind].gone})`,
+        label: `${/^[\da-f-]{36}$/i.test(id) ? 'An account' : id} (${words[kind].gone})`,
       })),
     },
   ].filter((group) => group.choices.length);

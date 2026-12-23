@@ -15,5 +15,5 @@ export interface BotLimits {
 
 export interface BotChoices {
   apps: Array<{ slug: string; name: string; accounts: Array<{ id: string; label: string }> }>;
-  skills: Array<{ name: string; description: string; own: boolean }>;
+  skills: Array<{ name: string; title: string; own: boolean }>;
 }

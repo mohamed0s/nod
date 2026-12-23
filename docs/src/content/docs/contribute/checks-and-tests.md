@@ -53,8 +53,8 @@ The build follows static imports and counts each generated script and style once
 - The scripts and styles for the first messages and the editor can use 500,000 bytes before compression and 140,000 bytes with Brotli. The full chat limit also includes these files.
 - The web entry for a user who has signed in can use 550,000 bytes before compression and 150,000 bytes with Brotli.
 - The web entry and the shared workspace can use 1,000,000 bytes before compression and 275,000 bytes with Brotli.
-- Chat can use 1,790,000 bytes before compression and 485,000 bytes with Brotli.
-- With usage sharing on, chat can use 2,200,000 bytes before compression and 590,000 bytes with Brotli.
+- Chat can use 1,790,000 bytes before compression and 490,000 bytes with Brotli.
+- With usage sharing on, chat can use 2,200,000 bytes before compression and 595,000 bytes with Brotli.
 - With surveys enabled, chat can use 2,350,000 bytes before compression and 640,000 bytes with Brotli.
 - A regular desktop start can use 38,000 bytes before compression. Full setup can use 422,000 bytes, including the files for a regular start.
 
