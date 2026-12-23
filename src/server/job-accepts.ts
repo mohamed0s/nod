@@ -8,9 +8,20 @@ import { fold } from './job-urls.ts';
 import { failure, parse, type Query } from './jobs-shared.ts';
 
 export const jobAcceptTables = `
-  CREATE TABLE IF NOT EXISTS job_unmatched_accepts (
-    id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, accepted_at timestamptz NOT NULL
-  );
+  DO $$ BEGIN
+    IF to_regclass('job_unmatched_accepts') IS NULL THEN
+      CREATE TABLE job_unmatched_accepts (
+        id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, accepted_at timestamptz NOT NULL
+      );
+      WITH lost AS (
+        DELETE FROM job_events WHERE source='gmail' AND kind='mail_unmatched' AND detail='accept'
+          AND created_at>now()-interval '14 days' RETURNING owner_id,created_at
+      ), since AS (SELECT owner_id,min(created_at) AS at FROM lost GROUP BY owner_id)
+      UPDATE job_profile p SET mail_run=jsonb_set(p.mail_run,'{retryFrom}',to_jsonb(s.at)) FROM since s
+      WHERE p.owner_id=s.owner_id AND jsonb_typeof(p.mail_run)='object'
+        AND (p.mail_run->>'retryFrom' IS NULL OR (p.mail_run->>'retryFrom')::timestamptz>s.at);
+    END IF;
+  END $$;
   CREATE INDEX IF NOT EXISTS job_unmatched_accepts_owner ON job_unmatched_accepts(owner_id,accepted_at DESC);
 `;
 

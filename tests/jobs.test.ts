@@ -6673,6 +6673,95 @@ test(
           await u.app.close();
         });
 
+        await t.test('accepts read before the list existed are read once more', async () => {
+          const { jobTables } = await import('../src/server/jobs.ts');
+          const old = Date.now() - 5 * day;
+          const inbox = [
+            { id: 'lost', name: 'Lost Example', at: old },
+            { id: 'done', name: 'Done Example', at: old + 60_000 },
+            { id: 'known', name: 'Known Example', at: old + 120_000 },
+          ];
+          const searched: number[] = [];
+          const read: string[] = [];
+          const v = owner('synthetic-owner-v', false, {
+            mailboxes: async () => [{ id: 'gmail-v', address: 'sam@example.test' }],
+            mail: {
+              list: async (_connection, query) => {
+                searched.push(Number(/after:(\d+)/.exec(query)![1]) * 1000);
+                return { ids: inbox.map((entry) => entry.id), more: false };
+              },
+              read: async (_connection, ids) => {
+                read.push(...ids);
+                return inbox
+                  .filter((entry) => ids.includes(entry.id))
+                  .map((entry) => ({
+                    id: entry.id,
+                    receivedAt: entry.at,
+                    sender: 'invitations@linkedin.com',
+                    recipients: ['sam@example.test'],
+                    senderName: 'LinkedIn',
+                    subject: `${entry.name} accepted your invitation`,
+                    authenticatedDomain: 'linkedin.com',
+                    signedDomains: ['linkedin.com'],
+                    text: '',
+                    links: [],
+                  }));
+              },
+            },
+          });
+          await v.app.ready();
+          await body('PUT', '/api/jobs/mail', { account: 'gmail-v', revision: 0 }, v);
+          const add = async (slug: string, name: string, status: string) =>
+            logged({ ...person(slug, 'Lost Mail Example', status, ago(9 * day)), name }, v);
+          await add('done-v', 'Done Example', 'invited');
+          const match = async () =>
+            records(await v.jobs.execute(await turn(v, 'user'), { action: 'match_mail' }));
+          assert.deepEqual((await match()).counts.toAsk, 2);
+          const claims = async () =>
+            (
+              await db.pool.query<{ source_ref: string }>(
+                "SELECT source_ref FROM job_events WHERE owner_id=$1 AND source='gmail' ORDER BY source_ref",
+                [v.ownerId],
+              )
+            ).rows.map((row) => row.source_ref);
+          await db.pool.query(
+            `INSERT INTO job_events(id,owner_id,kind,source,source_ref,detail,created_at)
+             VALUES($1,$2,'mail_unmatched','gmail','ancient','accept',now()-interval '20 days'),
+               ($3,$2,'mail_ambiguous','gmail','ambiguous','accept',now())`,
+            [randomUUID(), v.ownerId, randomUUID()],
+          );
+          const lost = await add('lost-v', 'Lost Example', 'invited');
+          await add('known-v', 'Known Example', 'asked');
+          await db.pool.query('DROP TABLE job_unmatched_accepts');
+          await db.pool.query(jobTables);
+          assert.deepEqual(await claims(), ['ambiguous', 'ancient', 'done']);
+          read.length = 0;
+          const again = await match();
+          assert.ok(searched.at(-1)! <= old);
+          assert.deepEqual(read.sort(), ['known', 'lost']);
+          assert.deepEqual(
+            [again.accepted.map((entry: { personId: string }) => entry.personId), again.toAsk],
+            [[lost.id], []],
+          );
+          const people = (await pageOf(lost.companyId, v)).people;
+          assert.equal(
+            people.find((entry: { id: string }) => entry.id === lost.id).times.accepted,
+            new Date(old).toISOString(),
+          );
+          assert.deepEqual((await body('GET', '/api/jobs/accepts', undefined, v)).accepts, []);
+          await db.pool.query(
+            `INSERT INTO job_events(id,owner_id,kind,source,source_ref,detail)
+             VALUES($1,$2,'mail_unmatched','gmail','later','accept')`,
+            [randomUUID(), v.ownerId],
+          );
+          await db.pool.query(jobTables);
+          assert.ok((await claims()).includes('later'));
+          read.length = 0;
+          await match();
+          assert.deepEqual(read, []);
+          await v.app.close();
+        });
+
         await t.test('a link leads to a company’s people, and never to the model', async () => {
           const here = await turn(q, 'user');
           put(here.threadId, 'people.json', [

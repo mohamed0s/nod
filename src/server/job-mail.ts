@@ -914,6 +914,10 @@ export function createJobMail(options: {
     );
     if (named.length === 1) return pick(named[0]!, 'name');
     if (named.length > 1) return { kind: 'ambiguous', name, people: named };
+    const past = (await people(client, 'NOT (p.status=ANY($2::text[]))', [open])).find(
+      (row) => nameKey(row.name) === key,
+    );
+    if (past) return { kind: 'already', person: past };
     const nameless = linked.filter((row) => !row.name);
     if (nameless.length) return { kind: 'ambiguous', name, people: nameless };
     return { kind: 'unmatched', name };
