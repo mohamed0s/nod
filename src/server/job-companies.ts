@@ -1247,15 +1247,20 @@ export function createJobCompanies(options: {
     return { company: await company(pool, id), apply };
   }
 
+  async function startsToday(client: Query) {
+    const { rows } = await client.query<{ today: number }>(
+      "SELECT count(*)::int AS today FROM job_events WHERE owner_id=$1 AND kind='apply_started' AND created_at>=$2",
+      [ownerId, localDayStart(await options.timeZone(), new Date())],
+    );
+    return {
+      daily: (await options.settings(client)).applyLimits.daily,
+      today: rows[0]?.today ?? 0,
+    };
+  }
+
   async function startAutomatic(client: PoolClient, start: StartWork) {
-    const settings = await options.settings(client);
-    const today = (
-      await client.query<{ count: number }>(
-        "SELECT count(*)::int AS count FROM job_events WHERE owner_id=$1 AND kind='apply_started' AND created_at>=$2",
-        [ownerId, localDayStart(await options.timeZone(), new Date())],
-      )
-    ).rows[0]!.count;
-    let room = settings.applyLimits.daily - today;
+    const { daily, today } = await startsToday(client);
+    let room = daily - today;
     if (room <= 0) return [];
     const due = (await summaries(client)).list
       .map((entry) => entry.company)
@@ -1698,6 +1703,7 @@ export function createJobCompanies(options: {
     execute,
     registerRoutes,
     startAutomatic,
+    startsToday,
     helper: {
       find: onLinkedIn,
       company: pageCompany,

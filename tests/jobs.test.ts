@@ -5910,6 +5910,82 @@ test(
           await k.app.close();
         });
 
+        await t.test('the page’s automatic applying is the one Nod really does', async () => {
+          let paused = true;
+          let ready = true;
+          let quiet: Date | null = null;
+          let rules = '';
+          const asked: unknown[] = [];
+          const x = owner('synthetic-owner-x', false, {
+            curator: {
+              id: 'synthetic',
+              configured: true,
+              curate: async (asking) => {
+                asked.push(asking.input);
+                return { applies: /apply/.test(rules) };
+              },
+            },
+            automatic: {
+              start: async () => undefined,
+              lock: async () => undefined,
+              ready: () => ready,
+              paused: async () => paused,
+              quietUntil: async () => quiet,
+              rules: async () => rules,
+            },
+          });
+          await x.app.ready();
+          const read = () => body('GET', '/api/jobs/automation', undefined, x);
+          const keys = async () =>
+            (await read()).reasons.map((reason: { key: string }) => reason.key);
+          const company = await giveUp(x, 'Automation Example');
+          await settle(x, { waves: { size: 1, max: 1 }, applyLimits: { daily: 0, perCompany: 1 } });
+          assert.deepEqual(await keys(), ['paused', 'limit_off', 'cv', 'profile', 'rule']);
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          paused = false;
+          await settle(x, { applyLimits: { daily: 1, perCompany: 1 } });
+          assert.deepEqual(await keys(), ['cv', 'profile', 'rule']);
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          await settle(x, { name: 'Sam Example', targetRoles: ['Analyst'], regions: ['Zedland'] });
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          const cv = await add(x, 'Automation.pdf', 'application/pdf');
+          assert.deepEqual(await keys(), ['cv', 'rule']);
+          await body('PATCH', `/api/jobs/cvs/${cv.id}`, { markdown: '# Sam Example' }, x);
+          ready = false;
+          assert.deepEqual(await keys(), ['model', 'rule']);
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          ready = true;
+          assert.deepEqual(await read(), {
+            applies: false,
+            opensChats: true,
+            reasons: [{ key: 'rule', state: 'missing' }],
+          });
+          assert.deepEqual(asked, []);
+          rules = 'Never open example.com.';
+          const settled = async () => {
+            for (let tries = 0; tries < 100; tries++) {
+              const [rule] = (await read()).reasons.filter(
+                (reason: { key: string }) => reason.key === 'rule',
+              );
+              if (rule?.state !== 'checking') return rule?.state ?? 'applies';
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+          };
+          assert.equal(await settled(), 'missing');
+          rules = 'When a company is marked no luck, apply there.';
+          assert.equal(await settled(), 'applies');
+          assert.equal(await settled(), 'applies');
+          assert.equal(asked.length, 2);
+          quiet = new Date(Date.now() + 3_600_000);
+          assert.deepEqual((await read()).reasons, [{ key: 'quiet', until: quiet.toISOString() }]);
+          quiet = null;
+          assert.deepEqual(await read(), { applies: true, opensChats: true, reasons: [] });
+          assert.deepEqual(await x.jobs.apply.detect(), [company.id]);
+          assert.deepEqual((await read()).reasons, [{ key: 'limit_reached', daily: 1 }]);
+          assert.equal((await body('GET', '/api/jobs/automation')).opensChats, false);
+          await x.app.close();
+        });
+
         const saveProfile = async (change: Record<string, unknown>) => {
           const page = await body('GET', '/api/jobs/profile');
           return request(p, 'PUT', '/api/jobs/profile', {

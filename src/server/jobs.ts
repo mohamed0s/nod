@@ -84,6 +84,7 @@ export const jobTables = `
   ${jobMailTables}
   ${jobHelperTables}
   ${jobApplyTables}
+  ${jobRuleTables}
 `;
 
 export const exampleTemplates: JobTemplate[] = [
@@ -436,6 +437,18 @@ export function createJobs(options: {
     ...(options.automatic ? { automatic: options.automatic } : {}),
     lock,
     startAutomatic: companies.startAutomatic,
+    startsToday: companies.startsToday,
+    needs: async (client) => ({
+      cv: (await cvs(client)).some((row) => row.is_main && Boolean(row.markdown)),
+      missing: missingProfile((await profileState(client)).profile, []),
+    }),
+    rule: createApplyRule({
+      pool,
+      ownerId,
+      changed: notify,
+      ...(options.curator ? { curator: options.curator } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     posting: postings.one,
     profileName: async (client) => (await profileState(client)).profile.name,
     artifacts: options.artifacts,
@@ -1213,6 +1226,7 @@ export function createJobs(options: {
   function registerRoutes(app: FastifyInstance) {
     postings.registerRoutes(app);
     companies.registerRoutes(app);
+    apply.registerRoutes(app);
     helper.registerRoutes(app);
     mail.registerRoutes(app);
     const body = parse;

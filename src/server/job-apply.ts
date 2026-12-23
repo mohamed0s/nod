@@ -1,7 +1,10 @@
+import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { isEnterKey } from '../shared/browser-keys.ts';
+import type { JobAutomation, JobAutomationReason } from '../shared/job-automation.ts';
 import type { JobPosting } from '../shared/job-postings.ts';
+import type { JobProfileNeed } from '../shared/jobs.ts';
 import { fileBytes, fileName } from '../shared/files.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import type { ArtifactService } from './artifacts.ts';
@@ -40,6 +43,8 @@ export type Automatic = {
   lock: (client: PoolClient) => Promise<unknown>;
   ready?: () => boolean;
   paused?: () => Promise<boolean>;
+  quietUntil?: () => Promise<Date | null>;
+  rules?: () => Promise<string>;
 };
 
 type SiteStep = {
@@ -139,6 +144,9 @@ export function createJobApply(options: {
   automatic?: Automatic;
   lock: (client: Query) => Promise<void>;
   startAutomatic: (client: PoolClient, start: StartWork) => Promise<string[]>;
+  startsToday: (client: Query) => Promise<{ daily: number; today: number }>;
+  needs: (client: Query) => Promise<{ cv: boolean; missing: JobProfileNeed[] }>;
+  rule: (client: Query, rules: string) => Promise<'applies' | 'missing' | 'checking' | 'unknown'>;
   posting: (client: Query, id: string) => Promise<JobPosting>;
   profileName: (client: Query) => Promise<string>;
   artifacts: Pick<ArtifactService, 'retainArtifacts' | 'storeArtifact'>;
@@ -160,12 +168,43 @@ export function createJobApply(options: {
   let pending: ReturnType<typeof setTimeout> | undefined;
   let failing: string | undefined;
 
+  async function blockers(client: Query): Promise<JobAutomationReason[]> {
+    const { automatic } = options;
+    const { daily, today } = await options.startsToday(client);
+    const { cv, missing } = await options.needs(client);
+    return [
+      ...(automatic && (automatic.ready?.() ?? true) ? [] : [{ key: 'model' as const }]),
+      ...((await automatic?.paused?.()) ? [{ key: 'paused' as const }] : []),
+      ...(daily === 0
+        ? [{ key: 'limit_off' as const }]
+        : today >= daily
+          ? [{ key: 'limit_reached' as const, daily }]
+          : []),
+      ...(cv ? [] : [{ key: 'cv' as const }]),
+      ...(missing.length ? [{ key: 'profile' as const, missing }] : []),
+    ];
+  }
+
+  async function status(): Promise<JobAutomation> {
+    const { automatic } = options;
+    const blocking = await blockers(pool);
+    const quiet = await automatic?.quietUntil?.();
+    const rule = await options.rule(pool, (await automatic?.rules?.()) ?? '');
+    const reasons: JobAutomationReason[] = [
+      ...blocking,
+      ...(quiet ? [{ key: 'quiet' as const, until: quiet.toISOString() }] : []),
+      ...(rule === 'applies' ? [] : [{ key: 'rule' as const, state: rule }]),
+    ];
+    return { applies: !reasons.length, opensChats: !blocking.length, reasons };
+  }
+
   async function pass() {
     const automatic = options.automatic;
-    if (!automatic || !(automatic.ready?.() ?? true) || (await automatic.paused?.())) return [];
+    if (!automatic || (await blockers(pool)).length) return [];
     return transaction(async (client) => {
       await automatic.lock(client);
       await options.lock(client);
+      if ((await blockers(client)).length) return [];
       const started = await options.startAutomatic(client, automatic.start);
       if (started.length) afterCommit(client, options.changed);
       return started;
@@ -388,7 +427,12 @@ export function createJobApply(options: {
 
   const isApplyChat = async (turn: TurnRef) => Boolean(await applyChatOf(pool, ownerId, turn));
 
+  function registerRoutes(app: FastifyInstance) {
+    app.get('/api/jobs/automation', status);
+  }
+
   return {
+    registerRoutes,
     detect,
     soon,
     watch,

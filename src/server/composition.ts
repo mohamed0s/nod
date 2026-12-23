@@ -119,7 +119,7 @@ import {
   createOpenRouterTranscriptionProvider,
   createOpenRouterSpeechProvider,
 } from '../providers/openrouter/speech.ts';
-import { createPreferencesStore, isQuietTime } from './preferences.ts';
+import { createPreferencesStore, deliveryTime, isQuietTime } from './preferences.ts';
 import { registerSpeechSettings } from './speech-settings.ts';
 import { createImageAnalysis } from './images.ts';
 import type { ModelBackend } from '../ports/models.ts';
@@ -1586,6 +1586,11 @@ async function initializeApplication(
       lock: (client) => lockThread(client),
       ready: () => adapters.model.configured,
       paused: async () => (await getPreferences()).proactivePaused,
+      quietUntil: async () => {
+        const preferences = await getPreferences();
+        return isQuietTime(preferences) ? deliveryTime(preferences, Date.now()) : null;
+      },
+      rules: async () => (await getPreferences()).rules,
     },
     signal: closing.signal,
     changed: () => jobsChanged(ownerId),

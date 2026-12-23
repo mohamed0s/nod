@@ -10,7 +10,6 @@ import {
   type JobCv,
   type JobNumber,
   type JobProfile,
-  type JobProfileNeed,
   type JobProfileView,
   type JobRevision,
   type JobSetup,
@@ -25,6 +24,7 @@ import { api, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
 import { pageDataCache } from '../lib/page-data-cache';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { needsText, refreshAutomation } from './jobs-automation';
 import { Companies, refreshCompanies } from './jobs-companies';
 import { languageOptions, languageSelect, textDirection } from './jobs-language';
 import { Helper, helperPath } from './jobs-helper';
@@ -43,21 +43,9 @@ const setupViews: Partial<Record<SetupItem['key'], { view: JobView; label: strin
   profile: { view: 'profile', label: 'Profile' },
   templates: { view: 'templates', label: 'Templates' },
 };
-const needLabels: Record<JobProfileNeed, string> = {
-  name: 'your name',
-  intro: 'your introduction',
-  targetRoles: 'a target role',
-  regions: 'a region',
-  programmes: 'a programme with a track',
-  tracks: 'a track for one of your programmes',
-};
-const listed = new Intl.ListFormat('en', { type: 'conjunction' });
-
 function setupText(item: SetupItem) {
   if (item.key === 'profile')
-    return item.done
-      ? 'Profile ready'
-      : `Finish your profile: add ${listed.format(item.missing.map((need) => needLabels[need]))}.`;
+    return item.done ? 'Profile ready' : `Finish your profile: add ${needsText(item.missing)}.`;
   if (item.key === 'cv')
     return item.done ? 'CV added' : 'Add your CV. Nod converts it and drafts your profile.';
   if (item.key === 'mail')
@@ -81,6 +69,7 @@ const refreshAll = () => {
   for (const path of jobPaths) void pageDataCache.refresh(path, true);
   refreshPostings();
   refreshCompanies();
+  refreshAutomation();
 };
 
 const placeholderLabels: Record<(typeof jobPlaceholders)[number], string> = {

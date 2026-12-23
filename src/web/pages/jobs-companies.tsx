@@ -13,6 +13,7 @@ import {
   type JobPersonStatus,
   type JobWaves,
 } from '../../shared/job-companies';
+import type { JobAutomation } from '../../shared/job-automation';
 import type { JobTemplatesView } from '../../shared/jobs';
 import { ArrowLeft } from '../ui/icons';
 import { Tabs } from '../ui/tabs';
@@ -26,6 +27,7 @@ import { replaceNavigation } from '../lib/navigation';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
 import { jobsPath, openJobs } from './jobs-address';
+import { automaticText, automationPath } from './jobs-automation';
 import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { PostingCard } from './jobs-postings';
 
@@ -630,17 +632,28 @@ function PersonCard({
   );
 }
 
-function noLuckText(company: JobCompany, limits: Limits, format: ReturnType<typeof useDateFormat>) {
+function noLuckText(
+  company: JobCompany,
+  limits: Limits,
+  automation: JobAutomation | null,
+  format: ReturnType<typeof useDateFormat>,
+) {
   const since = company.noLuck.since ? formatDateTime(company.noLuck.since, format) : '';
   const rule = `you invited ${plural(limits.waves.max, 'person', 'people')} there and none of them helped: nobody accepted within ${plural(limits.noAcceptDays, 'day')}, or replied within ${plural(limits.noReplyDays, 'day')} of being asked`;
-  const applies = `opens one chat to apply on the company's own careers site, for at most ${plural(limits.apply.daily, 'company', 'companies')} a day, and asks you before each final Submit while your rule says so`;
+  const applies = company.applyChat
+    ? ''
+    : automaticText(
+        automation,
+        plural(limits.apply.daily, 'company', 'companies'),
+        company.openPostings > 0,
+      );
   if (company.noLuck.choice === 'no_luck')
     return `You marked it no luck${since ? ` on ${since}` : ''}. Nod opens one chat to apply on the company's own careers site.`;
   if (company.noLuck.choice === 'keep_trying')
     return "You're keeping this company open, so Nod doesn't count it as no luck or apply there.";
   if (company.noLuck.value)
-    return `Nod counts it as no luck${since ? ` since ${since}` : ''}: ${rule}. Nod ${applies}.`;
-  return `Nod counts a company as no luck when ${rule}, unless someone referred you. Then Nod ${applies}.`;
+    return `Nod counts it as no luck${since ? ` since ${since}` : ''}: ${rule}. ${applies}`;
+  return `Nod counts a company as no luck when ${rule}, unless someone referred you. ${applies}`;
 }
 
 const progressLabels = { working: 'working', needs_you: 'needs you', done: 'done' } as const;
@@ -664,6 +677,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
   }, [path]);
   const data = usePageData<JobCompanyView>(path);
   const templates = usePageData<JobTemplatesView>('/api/jobs/templates');
+  const automation = usePageData<JobAutomation>(automationPath);
   const languages = templates.data?.examples
     ? []
     : (templates.data?.templates.map((entry) => entry.language) ?? []);
@@ -790,7 +804,7 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
           />
           <span>No luck, apply here</span>
         </label>
-        <p className="jobs-meta">{noLuckText(company, company.limits, format)}</p>
+        <p className="jobs-meta">{noLuckText(company, company.limits, automation.data, format)}</p>
         {chat && <p className="jobs-meta">{applyChatText(chat)}</p>}
         <div className="jobs-actions">
           {chat?.state === 'open' && (
