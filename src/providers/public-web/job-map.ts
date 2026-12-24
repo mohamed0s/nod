@@ -7,6 +7,7 @@ const mostPages = 4;
 const mostRequests = 24;
 const requestGap = 1_100;
 const requestTimeout = 10_000;
+const mostBytes = 2 * 1024 * 1024;
 
 type Card = {
   listed?: unknown;
@@ -18,6 +19,34 @@ type Card = {
 };
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+async function boundedText(response: Response) {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of response.body ?? []) {
+    size += part.byteLength;
+    if (size > mostBytes)
+      throw new Error(
+        `The career-ops Map sent more than ${mostBytes / 1024 / 1024} MB for one page of jobs.`,
+      );
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+function answer(body: string) {
+  try {
+    return JSON.parse(body) as {
+      result?: {
+        isError?: boolean;
+        structuredContent?: { results?: unknown; next_cursor?: unknown; paused?: unknown };
+      } | null;
+      error?: unknown;
+    } | null;
+  } catch {
+    throw new Error("The career-ops Map's answer isn't valid JSON.");
+  }
+}
 
 function mapped(card: Card | null): MappedJob[] {
   if (!card || typeof card !== 'object' || card.listed === false) return [];
@@ -59,27 +88,16 @@ export function createJobMap(options: { fetch?: typeof fetch; gap?: number } = {
       signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]),
     });
     if (!response.ok) throw new Error(`The career-ops Map answered HTTP ${response.status}.`);
-    const { result, error } = (await response.json()) as {
-      result?: {
-        isError?: boolean;
-        structuredContent?: {
-          results?: unknown;
-          next_cursor?: unknown;
-          paused?: unknown;
-          error?: unknown;
-        };
-      };
-      error?: { message?: unknown };
-    };
-    const found = result?.structuredContent;
+    const read = answer(await boundedText(response));
+    const found = read?.result?.structuredContent;
     if (found?.paused === true) throw new Error('The career-ops Map is paused for now.');
-    if (error || result?.isError || !Array.isArray(found?.results))
-      throw new Error(
-        `The career-ops Map refused the search: ${(text(error?.message) || text(found?.error) || 'its answer has no results').slice(0, 200)}.`,
-      );
+    if (read?.error || read?.result?.isError)
+      throw new Error('The career-ops Map refused the search.');
+    if (!Array.isArray(found?.results))
+      throw new Error("The career-ops Map's answer has no list of jobs.");
     return {
-      jobs: (found.results as Array<Card | null>).flatMap(mapped),
-      cursor: text(found.next_cursor),
+      jobs: (found.results as Array<Card | null>).slice(0, pageSize).flatMap(mapped),
+      cursor: text(found.next_cursor).slice(0, 4096),
     };
   };
   return {
