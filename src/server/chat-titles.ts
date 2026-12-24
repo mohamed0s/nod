@@ -25,7 +25,6 @@ export function createChatTitles(options: {
   ownerId: string;
   curator?: MemoryCurator;
   refresh?: () => void;
-  renamed?: (taskId: string, title: string) => void;
 }) {
   async function name(turnId: string) {
     if (!options.curator?.configured) return;
@@ -75,7 +74,6 @@ export function createChatTitles(options: {
       );
       if (!rowCount) return;
       options.refresh?.();
-      options.renamed?.(chat.id, title);
     } catch (error) {
       logFailure('chat_title_failed', error);
     }

@@ -1372,7 +1372,8 @@ async function initializeApplication(
     scheduler: boss,
     enqueueTurn,
     refresh,
-    ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    ownerChannel: (client, botId) =>
+      channels?.ownerChannel(client, botId) ?? Promise.resolve('web'),
     channelPaired: () => channels?.paired() ?? false,
     firstBrief: {
       connected: async () =>
@@ -1438,10 +1439,6 @@ async function initializeApplication(
     watchState: async (connectionIds) => integrations.watchState(connectionIds),
   });
   await personal.initialize({ workers: false });
-  const renameTopic = (id: string, title: string) =>
-    void channels
-      ?.renameTopic(id, title)
-      .catch((error) => logFailure('channel_topic_rename_failed', error));
   const tasks = createTasks({
     pool,
     ownerId,
@@ -1521,7 +1518,6 @@ async function initializeApplication(
     ...(adapters.models
       ? { validateModel: (choice: ModelSelection) => adapters.models!.validateChoice(choice) }
       : {}),
-    renamed: renameTopic,
   });
   await tasks.initialize();
   const chatTitles = createChatTitles({
@@ -1529,7 +1525,6 @@ async function initializeApplication(
     ownerId,
     curator,
     refresh,
-    renamed: renameTopic,
   });
   const jobs = createJobs({
     pool,
@@ -3948,10 +3943,10 @@ async function initializeApplication(
       activeThread: (client) => lockThread(client),
       activity: activity.read,
       taskCommand: tasks.chatCommand,
-      commandReply: async (command) => {
+      commandReply: async (command, botId) => {
         const now = new Date();
         if (command === 'usage') {
-          const report = await ledger.report(null);
+          const report = await ledger.report(botId ?? null);
           const pdf = usagePdf(report, now);
           const name = usageFileName(now);
           return async (client, threadId) => {
@@ -3974,7 +3969,7 @@ async function initializeApplication(
             };
           };
         }
-        const view = await personal.memoryView(null);
+        const view = await personal.memoryView(botId ?? null);
         const markdown = Buffer.from(memoryMarkdown(view, now));
         const name = memoryFileName(now);
         return async (client, threadId) => {
@@ -4009,11 +4004,11 @@ async function initializeApplication(
         attachments,
         onInserted,
         stopSignal,
-        sessionId,
+        botId,
       ) =>
         (
           await userMessages.submit(text, attachments, {
-            botId: await relayBot(channel, replyToMessageId, client),
+            botId: botId ?? (await relayBot(channel, replyToMessageId, client)),
             sourceId,
             channel,
             client,
@@ -4022,17 +4017,16 @@ async function initializeApplication(
             answer,
             onInserted,
             stopSignal,
-            ...(sessionId ? { sessionId } : {}),
           })
         ).turnId,
       stopSignal,
       messageAccepted: ownerMessageAccepted,
-      answer: async (text, channel, replyToMessageId, shownMessageId) =>
+      answer: async (text, channel, replyToMessageId, shownMessageId, botId) =>
         userMessages.answer(text, {
           channel,
           replyToMessageId,
           shownMessageId,
-          botId: await relayBot(channel, replyToMessageId),
+          botId: botId ?? (await relayBot(channel, replyToMessageId)),
         }),
       acceptApproval: async (client, input) => {
         const { threadId, messageId, approvalId, approved, channel, label, stopSignal } = input;

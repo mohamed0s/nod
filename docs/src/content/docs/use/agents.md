@@ -11,7 +11,7 @@ This page is about [mohamed0s/nod](https://github.com/mohamed0s/nod), a fork of 
 
 The first time this version starts, each agent becomes a bot with the same name, picture, instructions, model and chats. Nothing is deleted: the agent records stay in the database.
 
-Schedules that ran as the agent stay with Nod, because a bot's own schedules report only in its chat in the app. They keep their model, follow the bot's instructions, and still send their results to Telegram or WhatsApp. If you remove the bot, they go on without its instructions.
+Schedules that ran as the agent stay with Nod. They keep their model, follow the bot's instructions, and still send their results to Telegram or WhatsApp. If you remove the bot, they go on without its instructions.
 
 A few things look different:
 
@@ -22,7 +22,7 @@ A few things look different:
 - **A GIF picture** is replaced by the agent's emoji.
 - **App and skill limits** move with the agent. You find them in the bot's settings, under [**Apps** and **Skills**](/use/bots/#limit-what-a-bot-can-use).
 - **Memory of its own** doesn't move. The bot starts with shared memory, and you can [make it private](/use/bots/#keep-a-bots-memory-private).
-- **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary task. To reach the bot from your phone, write `@` and its name to Nod.
+- **On Telegram,** each bot has [its own topic](/use/channels/#telegram-topics) when topics are on. What you write in the agent's old topic goes to Nod.
 
 A group room's messages are in Nod's chat. You can make a new [room](/use/rooms/) with your bots.
 

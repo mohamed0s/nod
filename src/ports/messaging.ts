@@ -173,6 +173,7 @@ export interface MessagingTransport {
     accountId: string;
     threadId: string;
     messageId: string;
+    topicId?: string;
     status?: string;
     signal?: AbortSignal;
   }): Promise<void>;

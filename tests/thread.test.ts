@@ -3147,7 +3147,6 @@ test(
         async () => {
           const { createChatTitles } = await import('../src/server/chat-titles.ts');
           const asked: unknown[] = [];
-          const topics: Array<[string, string]> = [];
           let during: (() => Promise<void>) | undefined;
           let busy = false;
           const titles = createChatTitles({
@@ -3164,7 +3163,6 @@ test(
                 return { title: '"Synthetic deal checks."' };
               },
             },
-            renamed: (id, title) => topics.push([id, title]),
           });
           const start = async (text: string) => {
             const sessionId = randomUUID();
@@ -3185,7 +3183,6 @@ test(
           await titles.name(named.turnId);
           assert.equal(await title(named.sessionId), 'Synthetic deal checks');
           assert.deepEqual(asked, [{ request: text, reply: `done: ${text}` }]);
-          assert.deepEqual(topics, [[named.sessionId, 'Synthetic deal checks']]);
           await titles.name(named.turnId);
           const later = await userMessages.submit('Synthetic deal follow-up', [], {
             replyToMessageId: (
@@ -3213,7 +3210,6 @@ test(
           during = undefined;
           assert.equal(await title(raced.sessionId), 'Owner ferry chat');
           assert.equal(asked.length, 2);
-          assert.equal(topics.length, 1);
 
           const failing = 'Synthetic request that fails at the provider';
           modelErrors.set(failing, 'Synthetic provider failure');
@@ -3268,21 +3264,7 @@ test(
           assert.equal(asked.length, before);
           assert.equal(await title(topic.sessionId), 'Synthetic chat from an owner topic');
 
-          const patched: Array<[string, string]> = [];
-          const routes = Fastify();
-          createTasks({
-            pool: db.pool,
-            ownerId,
-            renamed: (id, value) => patched.push([id, value]),
-          }).registerRoutes(routes);
-          const response = await routes.inject({
-            method: 'PATCH',
-            url: `/api/tasks/${named.sessionId}`,
-            payload: { title: 'Owner deal chat' },
-          });
-          await routes.close();
-          assert.equal(response.statusCode, 200);
-          assert.deepEqual(patched, [[named.sessionId, 'Owner deal chat']]);
+          assert.equal((await rename(named.sessionId, 'Owner deal chat')).statusCode, 200);
           assert.equal(await title(named.sessionId), 'Owner deal chat');
         },
       );
@@ -12723,6 +12705,26 @@ test(
             [ownerId],
           );
           assert.equal(await paired(), 'Shall I archive the synthetic receipts?');
+          await db.pool.query("UPDATE turns SET channel='web' WHERE id=$1", [topicTurn]);
+          const shownLater = async (text: string, botId: string | null = null) => {
+            const id = await say(topicTurn, 'assistant', text);
+            await db.pool.query(
+              `UPDATE messages m SET bot_id=$2,created_at=y.created_at-interval '1 millisecond'
+               FROM messages y WHERE m.id=$1 AND y.id=$3`,
+              [id, botId, yes],
+            );
+            await db.pool.query(
+              "INSERT INTO channel_outbox(message_id,source_id,state) VALUES($1,$2,'sent')",
+              [id, source],
+            );
+            return id;
+          };
+          const fromApp = await shownLater('Shall I delete the synthetic drafts?');
+          assert.equal(await paired(), 'Shall I delete the synthetic drafts?');
+          await db.pool.query('DELETE FROM channel_outbox WHERE message_id=$1', [fromApp]);
+          assert.equal(await paired(), 'Shall I archive the synthetic receipts?');
+          await shownLater('Shall I book the synthetic table?', randomUUID());
+          assert.equal(await paired(), undefined);
         },
       );
 

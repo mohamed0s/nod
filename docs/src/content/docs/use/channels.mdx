@@ -195,9 +195,9 @@ When Nod needs you to sign in to a website or enter a code, because no saved log
 
 ## Ask a bot for help
 
-Type the bot's full name, for example “Ask @Penny to check the February bills.” Nod reads the request first. For a task you start here, the bot's questions and answers include its name. Work you start in the bot's own chat stays there.
+Type the bot's full name, for example “Ask @Penny to check the February bills.” Nod reads the request first. For a task you start here, the bot's questions and answers include its name. Work you start in the bot's own chat stays there. With [Telegram topics](#telegram-topics) on, that chat is also a topic, and you can write to the bot there.
 
-Use the app's **Reply** on the exact question. If the latest message here is a bot's unanswered question, a plain answer can go to that bot. A plain “yes” cannot approve a bot's action. To approve it, reply directly to the confirmation or use its approval button. Sign in and complete payments in Nod.
+Use the app's **Reply** on the exact question. If the latest message here is a bot's unanswered question, a plain answer can go to that bot. Here, a plain “yes” cannot approve a bot's action. To approve it, reply directly to the confirmation or use its approval button. Sign in and complete payments in Nod.
 
 ## While Nod works
 
@@ -237,31 +237,29 @@ Both channels have task controls. `/tasks` lists open tasks, with one message pe
 
 ## Telegram topics
 
-Telegram can split your private chat with the bot into topics. Nod uses one for each of its own [tasks](/use/tasks/), so you can follow and continue a piece of work on its own. The web and desktop apps show the same tasks in Nod's chat. Work a [bot](/use/bots/) does gets no topic: what you ask a bot for from Telegram reports where the main chat lives. The Bot API added topics in private chats in version 9.3 and let bots create them in version 9.4.
+Telegram can split your private chat with the bot into topics. With topics on, Telegram looks like the app's sidebar: one topic for Nod and one for each of your [bots](/use/bots/). The Bot API added topics in private chats in version 9.3 and let bots create them in version 9.4.
 
 To turn them on, open [BotFather](https://t.me/BotFather), select **Open** to start its mini app, choose your bot, then turn on **Threaded Mode** in its settings. Nod notices the change within five minutes, or when it restarts.
 
-The same settings decide where you talk to the main chat:
+The same settings decide where you talk to Nod:
 
-- **Users can't create topics.** You write to the main chat in **General**. Its replies, scheduled results and notifications arrive there.
-- **Users can create topics.** Telegram puts anything you type in General into a new topic, so General can't reach the main chat. Nod opens a topic named **Main** for it instead. Write there to talk to the main chat. Its replies, scheduled results and notifications arrive there too. Each new conversation you start in General gets its own topic, and Nod treats each one as a new task.
+- **Users can't create topics.** You write to Nod in **General**. Its replies, tasks, scheduled results and notifications arrive there. This is the simplest setup.
+- **Users can create topics.** Telegram puts anything you type in General into a new topic, so Nod opens a topic named **Nod** for its chat instead.
 
 With topics on:
 
-- A message in the **Main** topic works like one in General: it goes to the main chat, and Nod answers where you asked. If you later stop users from creating topics, the Main topic keeps working, and a message you send in General gets its answer in General.
-- A task started inside a scheduled run stays with that run, in General or the Main topic.
-- Each of Nod's own tasks gets a topic named after it when its first message arrives. Its progress, questions, approvals, files and result go there. If Telegram refuses to create the topic, that message arrives where the main chat lives, and Nod tries again with the task's next message.
-- A task you start in the Nod app gets a topic too, so you can follow and continue it from Telegram. Nod's own messages from that task go there. Your messages stay in the app, and the topic's name tells you what the task is about. Nod sends only messages from the last 10 minutes, so an older task gets its topic when Nod next writes in it. What Nod writes in the app outside a task isn't copied, and neither is work Nod starts on its own, such as background checks. If Telegram refuses to create the topic, or topics are off when Nod sends, that message stays in the app. A question or approval waiting for you is the exception: when you last wrote from Telegram, it comes to you there wherever the work started. A task's question goes only to that task's topic, never to General or the topic you last wrote in, and a question from the main chat goes where the main chat lives. If Telegram can't be reached, Nod tries again for up to 30 minutes, waiting up to five minutes between tries.
-- Messages from work you started in the app arrive silently, except questions, approval requests and the last message of each reply. A voice note or file that follows the reply's text arrives silently too. Nod holds a message that might be its last for up to 15 seconds, to know whether to notify you.
-- When you [rename a task](/use/tasks/#rename-a-task) in the app, or a new one gets its short title after Nod's first reply, its topic is renamed to match. If Telegram refuses, the task keeps its new name in the app, and Nod tries again before its next message in that topic. A task you start in a topic you made keeps your topic's name: it gets no short title, and its topic changes only when you rename the task in the app.
-- Anything you write in a task's topic goes to that task, as a reply to the latest message Nod sent you in that topic, wherever you started the task. A "yes" there answers that task's approval only if Nod sent it in that topic, never one that hasn't arrived yet. `/status` or `/stop` there applies to that task only. Approval buttons under a question in a task's topic answer only that question. `/clear` works only in General or the Main topic, where it clears the main chat. A task's topic refuses it.
-- To give one task another model, say so in its topic, for example "Use Opus for this task". Nod changes only that task's model, not your default, and asks you first when your words don't cover the change. To change your default from there, say so, for example "Make Opus my main model".
-- A message in a topic that Nod didn't create starts a new task. Later messages in that topic stay in that task. `/stop` there stops nothing, and `/tasks` and `/status` there cover all tasks.
-- In General or the Main topic, a "yes" without a reply answers only the latest message Nod sent in that place, never an approval waiting in a task's topic. To answer that one, write in its topic.
-- If you delete a task's topic, Nod opens a new one for the task's next message, including voice notes, contacts, locations and files. If you delete the Main topic, Nod opens a new one the next time it writes to the main chat. When users can create topics, that message waits for it rather than going to General, for up to 30 minutes.
-- A finished task's topic stays in Telegram, because Telegram lets bots close topics only in groups. Write in it to continue the task.
+- **Each bot has its own topic, with its name.** Nod makes it when you add the bot, and renames it when you rename the bot. Write there to talk to the bot directly, without `@`. What you write shows in the bot's chat in the app too. The bot's replies, questions, approvals, tasks and scheduled results arrive there.
+- **Tasks report where their owner is.** Nod's tasks report in Nod's chat, and a bot's tasks in the bot's topic. To continue one task, use Telegram's **Reply** on one of its messages. Work you give a bot through Nod reports in Nod's chat, with the bot's name in front.
+- **A "yes" without a reply** answers only the latest message sent in the topic you write it in. It never answers a question waiting in another topic. After a status message there, reply to the question itself or use its buttons.
+- **`/stop`, `/status` and `/tasks`** in a bot's topic cover that bot only. In Nod's chat, `/stop` stops all work, bots included. `/memory` in a bot's topic shows what that bot can read. `/clear` works only in Nod's chat.
+- **A message in any other topic** goes to Nod, and Nod answers in that topic.
+- **Work you start in the app** also reports on Telegram when it's a task you asked for, so you can follow it from your phone. It arrives silently, except questions, approval requests and the last message of each reply. A voice note or file that follows the reply's text arrives silently too. Nod sends only messages from the last 10 minutes, and holds one that might be the last for up to 15 seconds. Other replies in the app aren't copied, and neither is work Nod starts on its own, such as background checks. When you last wrote to that chat from Telegram, a waiting question or approval always comes to you there.
+- **[Rooms](/use/rooms/)** stay in the app.
+- **If you delete a topic,** Nod opens a new one the next time it writes there. If Telegram can't be reached, Nod tries again for up to 30 minutes. A bot's message that can't reach its topic stays in the app, and never shows up in Nod's chat. If you remove a bot, its topic stays as history, and Nod does nothing with what you write there.
 
-Without topics, Nod works as before: task messages reply to the task's first message in one chat.
+Earlier versions of this fork made a topic for each task. Those topics stay as history. When you write in one, the task continues and Nod answers there, but later updates arrive in Nod's chat. You can delete them in Telegram.
+
+Without topics, everything is in one chat: task messages reply to the task's first message, and you reach a bot with `@` and its name.
 
 ## Related resources
 

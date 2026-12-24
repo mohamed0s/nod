@@ -145,7 +145,7 @@ export interface ScheduleDependencies {
   >;
   stopConsumer?: (id: string) => Promise<void>;
   enqueueTurn: typeof enqueueTurn;
-  ownerChannel?(client: PoolClient): Promise<string>;
+  ownerChannel?(client: PoolClient, botId?: string): Promise<string>;
   channelPaired?(): boolean;
   refresh(): void;
   clearBrowser?(id: string): Promise<void>;
@@ -533,7 +533,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     note = '',
     missed: Date[] = [],
   ) {
-    const channel = row.botId ? 'web' : ((await dependencies.ownerChannel?.(client)) ?? 'web');
+    const channel = (await dependencies.ownerChannel?.(client, row.botId ?? undefined)) ?? 'web';
     const paired =
       channel === 'web' && !row.botId ? (dependencies.channelPaired?.() ?? false) : false;
     const noticed = channel === 'web' && !paired;

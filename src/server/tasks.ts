@@ -204,7 +204,6 @@ export function createTasks(options: {
   refresh?: () => void;
   clearBrowser?: (id: string) => Promise<void>;
   validateModel?: (choice: ModelSelection) => ModelSelection;
-  renamed?: (taskId: string, title: string) => void;
   evaluateWakeCheck?: (
     threadId: string,
     taskId: string,
@@ -432,6 +431,11 @@ export function createTasks(options: {
         [id, ownerId, turnId, fromMain],
       )
     ).rows[0];
+    await client.query(
+      `UPDATE tasks SET own_since=CASE WHEN report_main OR coordinator_id IS NOT NULL THEN NULL ELSE COALESCE(own_since,now()) END
+       WHERE id=$1 AND owner_id=$2 AND main_message_id IS NOT NULL`,
+      [id, ownerId],
+    );
     await client.query('UPDATE turns SET task_id=$1,task_revision=$2 WHERE id=$3 AND owner_id=$4', [
       id,
       task.revision,
@@ -1277,6 +1281,7 @@ export function createTasks(options: {
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS main_message_id uuid REFERENCES messages(id);
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS main_result_id uuid REFERENCES messages(id);
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS report_main boolean NOT NULL DEFAULT false;
+      ALTER TABLE tasks ADD COLUMN IF NOT EXISTS own_since timestamptz;
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coordinator_id uuid REFERENCES tasks(id);
       CREATE INDEX IF NOT EXISTS tasks_coordinator ON tasks(owner_id,coordinator_id) WHERE coordinator_id IS NOT NULL;
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS source_message_id uuid REFERENCES messages(id);
@@ -1359,7 +1364,6 @@ export function createTasks(options: {
       );
       if (!rowCount) throw failure('Task not found.', 404);
       refresh();
-      options.renamed?.(id, title);
       return { ok: true };
     });
     app.put<{ Params: { id: string } }>('/api/tasks/:id/model', async (request) => {
@@ -1458,6 +1462,7 @@ export function createTasks(options: {
     replyToMessageId?: string,
     hasReply = Boolean(replyToMessageId),
     channel = 'web',
+    botId?: string,
   ): Promise<{
     threadId: string;
     replies: Array<{ text: string; replyToMessageId?: string; presentation?: ChannelPresentation }>;
@@ -1496,18 +1501,26 @@ export function createTasks(options: {
           : await cancelTurns(
               client,
               thread.id,
-              { all: true, reason: 'owner_stopped_all' },
+              botId
+                ? { botId, reason: 'owner_stopped_all' }
+                : { all: true, reason: 'owner_stopped_all' },
               capture,
             )
         : undefined;
     const tasks = (await read(client, target ? { id: target.task_id, closed: true } : {})).filter(
-      (task) => !task.botId || task.delegation,
+      (task) => (botId ? task.botId === botId : !task.botId || task.delegation),
     );
     return {
       threadId: thread.id,
       replies:
         command === 'stop' && !target
-          ? [reply({ stopped: 'all_active_work_and_open_tasks' })]
+          ? [
+              reply({
+                stopped: botId
+                  ? 'this_bots_active_work_and_open_tasks'
+                  : 'all_active_work_and_open_tasks',
+              }),
+            ]
           : tasks.length
             ? tasks.map((task, index) =>
                 reply(

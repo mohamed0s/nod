@@ -304,9 +304,14 @@ class Telegram extends TelegramAdapter {
   }
 
   typing(threadId: string, signal?: AbortSignal) {
+    const { chatId, messageThreadId } = this.decodeThreadId(threadId);
     return this.telegramFetch(
       'sendChatAction',
-      { chat_id: this.decodeThreadId(threadId).chatId, action: 'typing' },
+      {
+        chat_id: chatId,
+        action: 'typing',
+        ...(messageThreadId ? { message_thread_id: messageThreadId } : {}),
+      },
       { signal },
     );
   }
@@ -817,6 +822,18 @@ export function createChatSdkTransport(
       }
     }
   }
+  const topicThread = (input: { channelId: string; threadId: string; topicId?: string }) =>
+    input.channelId === 'telegram' && input.topicId
+      ? telegram!.encodeThreadId({
+          chatId: telegram!.decodeThreadId(input.threadId).chatId,
+          messageThreadId: Number(
+            z
+              .string()
+              .regex(/^\d{1,15}$/)
+              .parse(input.topicId),
+          ),
+        })
+      : input.threadId;
   const transport: MessagingTransport = {
     channels,
     canDeliverLiteral({ channelId, text, literal }) {
@@ -1165,7 +1182,7 @@ export function createChatSdkTransport(
         throw new Error('Channel is not configured.');
       await bot.initialize();
       if (input.channelId === 'telegram' && telegram) {
-        await telegram.typing(input.threadId, input.signal);
+        await telegram.typing(topicThread(input), input.signal);
       }
       if (input.channelId === 'whatsapp' && whatsapp) await whatsapp.typing(input.messageId);
     },
@@ -1219,18 +1236,7 @@ export function createChatSdkTransport(
         throw new Error('Channel is not configured.');
       const attachments = input.attachments ?? [];
       await bot.initialize();
-      const threadId =
-        input.channelId === 'telegram' && input.topicId
-          ? telegram!.encodeThreadId({
-              chatId: telegram!.decodeThreadId(input.threadId).chatId,
-              messageThreadId: Number(
-                z
-                  .string()
-                  .regex(/^\d{1,15}$/)
-                  .parse(input.topicId),
-              ),
-            })
-          : input.threadId;
+      const threadId = topicThread(input);
       let id = '';
       const ids: string[] = [];
       const gone = (reason: string, cause?: unknown) =>

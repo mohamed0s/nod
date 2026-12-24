@@ -190,7 +190,7 @@ export async function recentOwnerWords(
   const room = await roomOwnerWords(pool, ownerId, threadId, requestIds, excerpt, turnId);
   if (room) return room;
   const topics = Boolean(
-    (await pool.query("SELECT to_regclass('channel_main_topics') AS name")).rows[0]?.name,
+    (await pool.query("SELECT to_regclass('channel_bot_topics') AS name")).rows[0]?.name,
   );
   const ownChat =
     taskId !== null &&
@@ -210,6 +210,13 @@ export async function recentOwnerWords(
     ? `EXISTS(SELECT 1 FROM tasks d WHERE d.owner_id=$1 AND d.id=$4 AND d.main_message_id IS NOT NULL AND d.bot_id=${currentChat})`
     : 'false';
   const chat = `CASE WHEN ${delegated} THEN NULL::uuid ELSE ${currentChat} END`;
+  const sameChat = `(CASE WHEN a.turn_id IS NULL THEN COALESCE(a.delivered_channel,'web')=u.channel
+      ELSE t.channel IS NOT DISTINCT FROM u.channel END
+    AND a.bot_id IS NOT DISTINCT FROM m.bot_id
+    AND (${turnChatSql('u')} IS NULL OR ${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')}))`;
+  const sentHere = `EXISTS (SELECT 1 FROM channel_outbox o JOIN channel_inbox oi ON oi.source_id=o.source_id AND oi.owner_id=a.owner_id
+    WHERE o.message_id=a.id AND o.state='sent' AND oi.channel=u.channel
+      AND (NOT topic.scoped OR o.topic_id IS NOT DISTINCT FROM topic.topic_id))`;
   const { rows } = await pool.query<{
     id: string;
     text: string;
@@ -277,19 +284,19 @@ export async function recentOwnerWords(
      LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id${
        topics
          ? `
-     LEFT JOIN LATERAL (SELECT true AS shown,i.topic_id FROM channel_inbox i
-         WHERE i.message_id=m.id AND i.owner_id=$1
-           AND (i.topic_id IS NOT NULL OR EXISTS (SELECT 1 FROM channel_topics c WHERE c.owner_id=i.owner_id
-             AND c.provider=i.provider AND c.account_id=i.account_id AND c.sender_id=i.sender_id)
-             OR EXISTS (SELECT 1 FROM channel_main_topics c WHERE c.owner_id=i.owner_id
-             AND c.provider=i.provider AND c.account_id=i.account_id AND c.sender_id=i.sender_id))
+     LEFT JOIN LATERAL (SELECT true AS shown,i.topic_id,(i.topic_id IS NOT NULL OR EXISTS (SELECT 1 FROM (
+             SELECT owner_id,provider,account_id,sender_id FROM channel_topics
+             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_main_topics
+             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_bot_topics) c WHERE c.owner_id=i.owner_id
+             AND c.provider=i.provider AND c.account_id=i.account_id AND c.sender_id=i.sender_id)) AS scoped
+         FROM channel_inbox i WHERE i.message_id=m.id AND i.owner_id=$1
          LIMIT 1) topic ON TRUE`
          : ''
      }
      LEFT JOIN LATERAL (SELECT a.id,a.text,a.presentation,${withdrawnSql('a')} AS withdrawn FROM messages a
          WHERE a.id=m.reply_to_message_id AND a.owner_id=$1 AND a.thread_id=$2 AND a.role='assistant'
            AND a.hidden_at IS NULL AND (a.text<>'' OR a.presentation IS NOT NULL)) explicit ON TRUE
-     LEFT JOIN LATERAL (SELECT * FROM (SELECT a.id,a.turn_id,a.text,a.presentation,${withdrawnSql('a')} AS withdrawn FROM messages a
+     LEFT JOIN LATERAL (SELECT * FROM (SELECT a.id,a.turn_id,a.text,a.presentation,a.bot_id,${turnChatSql('t')} AS chat,${withdrawnSql('a')} AS withdrawn FROM messages a
          LEFT JOIN turns t ON t.id=a.turn_id AND t.owner_id=a.owner_id
          WHERE m.reply_to_message_id IS NULL AND a.owner_id=$1 AND a.thread_id=$2 AND a.role='assistant'
            AND a.hidden_at IS NULL AND (a.text<>'' OR a.presentation IS NOT NULL)
@@ -297,17 +304,10 @@ export async function recentOwnerWords(
            AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.id=(to_jsonb(m)->>'seen_message_id')::uuid AND s.owner_id=$1
              AND date_trunc('milliseconds',s.created_at)<date_trunc('milliseconds',a.created_at))
            AND a.created_at>=CASE WHEN m.created_at>=cleared.at THEN cleared.at ELSE '-infinity'::timestamptz END
-           AND CASE WHEN a.turn_id IS NULL THEN COALESCE(a.delivered_channel,'web')=u.channel
-             ELSE t.channel IS NOT DISTINCT FROM u.channel END
-           AND a.bot_id IS NOT DISTINCT FROM m.bot_id
-           AND (${turnChatSql('u')} IS NULL OR ${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')})${
-             topics
-               ? `
-           AND (topic.shown IS NULL OR EXISTS (SELECT 1 FROM channel_outbox o WHERE o.message_id=a.id AND o.state='sent'
-             AND o.topic_id IS NOT DISTINCT FROM topic.topic_id))`
-               : ''
-           }
-         ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL) implicit ON TRUE
+           AND ${topics ? `CASE WHEN topic.shown THEN ${sentHere} ELSE ${sameChat} END` : sameChat}
+         ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL
+           AND latest.bot_id IS NOT DISTINCT FROM m.bot_id
+           AND (${turnChatSql('u')} IS NULL OR latest.chat IS NOT DISTINCT FROM ${turnChatSql('u')})) implicit ON TRUE
      CROSS JOIN LATERAL (SELECT COALESCE(explicit.id,implicit.id) AS id,COALESCE(explicit.text,implicit.text) AS text,
          CASE WHEN explicit.id IS NOT NULL THEN explicit.presentation ELSE implicit.presentation END AS presentation,
          COALESCE(explicit.withdrawn,implicit.withdrawn) AS withdrawn) r

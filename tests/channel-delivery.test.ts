@@ -651,9 +651,9 @@ test(
 
 async function createFixtureTables(pool: pg.Pool, owner: string) {
   await pool.query(`CREATE TABLE threads(id uuid PRIMARY KEY,owner_id text NOT NULL,status text NOT NULL DEFAULT 'idle',created_at timestamptz NOT NULL DEFAULT now(),archived_at timestamptz);
-    CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text NOT NULL,name text,model jsonb);
-    CREATE TABLE tasks(id uuid,owner_id text,session_id uuid,title text,now_text text,message_id uuid,created_at timestamptz,bot_id uuid,main_message_id uuid,report_main boolean,coordinator_id uuid,state text DEFAULT 'open');
-    CREATE TABLE turns(id uuid PRIMARY KEY,task_id uuid,owner_id text NOT NULL,thread_id uuid NOT NULL REFERENCES threads(id),session_id uuid GENERATED ALWAYS AS (thread_id) STORED,message_id uuid,source text NOT NULL DEFAULT 'user',source_id text UNIQUE,channel text NOT NULL DEFAULT 'web',channel_source_id text,status text NOT NULL DEFAULT 'queued',waiting_reason text,handoff_browser_id text,created_at timestamptz NOT NULL DEFAULT now(),started_at timestamptz);
+    CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text NOT NULL,name text,model jsonb,created_at timestamptz NOT NULL DEFAULT now(),archived_at timestamptz);
+    CREATE TABLE tasks(id uuid,owner_id text,session_id uuid,title text,now_text text,message_id uuid,created_at timestamptz,bot_id uuid,main_message_id uuid,report_main boolean,coordinator_id uuid,own_since timestamptz,state text DEFAULT 'open');
+    CREATE TABLE turns(id uuid PRIMARY KEY,task_id uuid,bot_id uuid,owner_id text NOT NULL,thread_id uuid NOT NULL REFERENCES threads(id),session_id uuid GENERATED ALWAYS AS (thread_id) STORED,message_id uuid,source text NOT NULL DEFAULT 'user',source_id text UNIQUE,channel text NOT NULL DEFAULT 'web',channel_source_id text,status text NOT NULL DEFAULT 'queued',waiting_reason text,handoff_browser_id text,created_at timestamptz NOT NULL DEFAULT now(),started_at timestamptz);
     CREATE TABLE messages(id uuid PRIMARY KEY,speaker_bot_id uuid,quiet boolean DEFAULT false,owner_id text NOT NULL,role text NOT NULL,text text NOT NULL,thread_id uuid REFERENCES threads(id),turn_id uuid REFERENCES turns(id),attachments jsonb NOT NULL DEFAULT '[]',presentation jsonb,answer_choices jsonb,reply_to_message_id uuid,delivered_channel text,hidden_at timestamptz,bot_id uuid,created_at timestamptz NOT NULL DEFAULT now())`);
   const threadId = randomUUID();
   await pool.query('INSERT INTO threads(id,owner_id) VALUES($1,$2)', [threadId, owner]);
@@ -5121,6 +5121,29 @@ test(
       ]);
       await channels.drain();
       assert.equal((await notices()).length, 1);
+      assert.deepEqual(posts, []);
+      const botId = randomUUID();
+      await pool.query(
+        "INSERT INTO bots(id,owner_id,name) SELECT $1,owner_id,'Scout' FROM turns WHERE id=$2",
+        [botId, turnId],
+      );
+      await pool.query(
+        `INSERT INTO channel_bot_topics(owner_id,provider,account_id,sender_id,bot_id,topic_id,name)
+         SELECT owner_id,provider,account_id,sender_id,$1,'701','Scout' FROM channel_inbox LIMIT 1`,
+        [botId],
+      );
+      const bot = await run(schedules, 'Synthetic bot brief', 'Synthetic bot result');
+      await pool.query('UPDATE turns SET bot_id=$2 WHERE id=$1', [bot.turnId, botId]);
+      await pool.query('UPDATE messages SET bot_id=$2 WHERE turn_id=$1', [bot.turnId, botId]);
+      await channels.drain();
+      assert.deepEqual(
+        (
+          await pool.query(
+            "SELECT bot_id FROM messages WHERE turn_id IS NULL AND text LIKE '“Synthetic % brief” ran%' ORDER BY created_at",
+          )
+        ).rows,
+        [{ bot_id: null }, { bot_id: botId }],
+      );
       assert.deepEqual(posts, []);
       const logged = JSON.stringify([failures, output]);
       assert.match(logged, /schedule_result_not_delivered/);

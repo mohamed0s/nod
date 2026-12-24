@@ -3779,7 +3779,10 @@ test(
           assert.equal(made.saved, true);
           const after = await sent();
           assert.equal(after.length, 2);
-          assert.equal(after[1]!.literal, made.text);
+          assert.equal(
+            after[1]!.literal,
+            made.text.replace(/^Good (?:morning|afternoon|evening) /, 'Hello '),
+          );
           await prepare(g, { personId: uma.id, role: 'Other Role' });
           assert.equal((await sent()).length, 2);
         },

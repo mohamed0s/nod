@@ -221,7 +221,7 @@ Send `/clear` as a text message without attachments or a recording to start fres
 
 Nod stops work in the main chat. Independent tasks keep running, and saved task and schedule instructions stay valid. Files, apps, Vault, memory, schedules and settings stay. Previous messages remain available in chat search. The next message starts with fresh model context; automatic related-chat recall also starts at this point.
 
-Nod has one main chat. `/clear` does not create a second conversation or delete previous messages. With [Telegram topics](/use/channels/#telegram-topics) on, send it in General or the Main topic: a task's topic refuses it.
+Nod has one main chat. `/clear` does not create a second conversation or delete previous messages. With [Telegram topics](/use/channels/#telegram-topics) on, send it in Nod's chat: a bot's topic refuses it.
 
 ## Stop Nod
 

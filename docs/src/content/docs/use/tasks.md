@@ -61,7 +61,7 @@ The progress indicator shows the task title above its current step. Both wrap so
 
 ## Reply or stop one task
 
-Reply to a task message to continue that task. You can reply to its first message, a question or a result, even after the task finishes or stops. Telegram and WhatsApp use their reply controls. With [Telegram topics](/use/channels/#telegram-topics) on, write in the task's topic instead.
+Reply to a task message to continue that task. You can reply to its first message, a question or a result, even after the task finishes or stops. Telegram and WhatsApp use their reply controls.
 
 A message without a reply target goes to the main chat. Nod can send that message to one or more open tasks when your intent is clear.
 
@@ -79,7 +79,7 @@ A task checks in when its spending since your last message to it passes the chec
 
 ## Rename a task
 
-On **Scheduled**, open its preview and select its title in the details. Change the display name, then select **Save**. The task goal and original request stay the same. With [Telegram topics](/use/channels/#telegram-topics) on, the task's topic gets the new name too. **Cancel** or Escape discards the edit.
+On **Scheduled**, open its preview and select its title in the details. Change the display name, then select **Save**. The task goal and original request stay the same. **Cancel** or Escape discards the edit.
 
 ## Inspect task activity
 
@@ -128,7 +128,7 @@ The task list sends one message per task. You can reply to that message, the tas
 
 A status message that shows a pending question keeps a link to that exact question. Your approval applies only to the saved action it shows. An old status message cannot approve a later action.
 
-With [Telegram topics](/use/channels/#telegram-topics) on, each of Nod's own tasks has its own topic. Its messages, questions, approvals, files and result arrive there. The main chat stays in General, or in a topic named **Main** when BotFather lets you create topics. Anything you write in a task's topic goes to that task, without the Reply control, and `/status` or `/stop` there applies to that task only. A topic you start yourself becomes a task of its own. A task started inside a scheduled run stays with that run.
+With [Telegram topics](/use/channels/#telegram-topics) on, Nod and each [bot](/use/bots/) have their own topic, like their chats in the app. Nod's tasks report in Nod's chat, and a bot's tasks in the bot's topic.
 
 Telegram, WhatsApp and web use the same task record and saved session. Task commands do not grant permission for an outside action. Signing in to a website and approving a payment still happen in the Nod app.
 
@@ -162,7 +162,7 @@ stateDiagram-v2
 
 A question stays **Needs you** until you reply to it or continue its session. An unrelated chat message does not answer it. Select a failed task's title to open its details and controls. A task whose run finishes without sending anything shows **Done** with **Finished without a result**. A task that is interrupted without a plan or a result shows **Needs you** with a note to reply to continue. A task that fails, including one Nod started on its own, says so in chat with the task's name and what stopped it. When a task reaches its spending check-in, it shows **Needs you** with the check-in question. A stopped task shows **Stopped**. Reply to the task to continue the same saved session. While a task works on your reply, the chat shows that Nod is working. In the web and desktop apps, the bottom of the chat shows the task's title and current step while it works.
 
-If you ask a question in main chat after a task's yes/no approval without replying directly, Nod closes that approval without running its action. The task remains open with a message that says its current work stopped. Reply to that message to continue what is unfinished. With Telegram topics on, a message in General or the Main topic answers only the latest message Nod sent there, so answer a task's approval in its topic.
+If you ask a question in main chat after a task's yes/no approval without replying directly, Nod closes that approval without running its action. The task remains open with a message that says its current work stopped. Reply to that message to continue what is unfinished. With Telegram topics on, a message without a reply answers only the latest message sent in that topic.
 
 If you pause or delete a schedule directly while a task is waiting for approval to change that schedule, the old confirmation expires. The task stays open and shows a new message you can reply to if it has more work to do.
 

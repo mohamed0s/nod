@@ -5234,7 +5234,7 @@ async function createFixtureTables(pool: pg.Pool, owner: string) {
     CREATE TABLE messages(id uuid PRIMARY KEY,owner_id text NOT NULL,role text NOT NULL,text text NOT NULL,thread_id uuid REFERENCES threads(id),turn_id uuid REFERENCES turns(id),attachments jsonb NOT NULL DEFAULT '[]',presentation jsonb,answer_choices jsonb,reply_to_message_id uuid,delivered_channel text,approval_answer boolean,assistant_reaction text,assistant_reacted_at timestamptz,hidden_at timestamptz,bot_id uuid,created_at timestamptz NOT NULL DEFAULT now())`);
   await pool.query(`ALTER TABLE messages ADD COLUMN speaker_bot_id uuid, ADD COLUMN quiet boolean DEFAULT false;
     ALTER TABLE turns ADD COLUMN task_id uuid;
-    CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text,bot_id uuid,main_message_id uuid,report_main boolean,coordinator_id uuid,state text DEFAULT 'open')`);
+    CREATE TABLE tasks(id uuid PRIMARY KEY,owner_id text,bot_id uuid,main_message_id uuid,report_main boolean,coordinator_id uuid,own_since timestamptz,state text DEFAULT 'open')`);
   const threadId = randomUUID();
   await pool.query('INSERT INTO threads(id,owner_id) VALUES($1,$2)', [threadId, owner]);
   return threadId;
@@ -7032,7 +7032,7 @@ test(
 );
 
 test(
-  'Telegram topics give each task its own topic, keep the main chat in General and fall back without them',
+  'Telegram topics give each bot its own topic, keep Nod in General and fall back without them',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
   async (t) => {
     const schema = `test_channel_topics_${randomUUID().replaceAll('-', '')}`;
@@ -7142,11 +7142,13 @@ test(
         throw new Error('Unexpected fixture provider call.');
       },
     );
-    const submitted: Array<{ replyToMessageId?: string; sessionId?: string }> = [];
-    const answers: Array<{ replyToMessageId?: string; shownMessageId?: string }> = [];
-    const commands: Array<{ replyToMessageId?: string; hasReply?: boolean }> = [];
-    const codes: Array<string | undefined> = [];
+    const submitted: Array<{ replyToMessageId?: string; botId?: string }> = [];
+    const answers: Array<{ replyToMessageId?: string; shownMessageId?: string; botId?: string }> =
+      [];
+    const commands: Array<{ replyToMessageId?: string; hasReply?: boolean; botId?: string }> = [];
+    const codes: Array<{ sessionId?: string; botId?: string }> = [];
     const files = new Map<string, ReturnType<typeof attachment>>();
+    const viewed: Array<string | undefined> = [];
     channels = await createChannels(pool, {
       ownerId,
       transport: createChatSdkTransport(pool, fixtureEnv),
@@ -7154,12 +7156,12 @@ test(
       resolveAttachments: async (_thread, ids) => ids.map((id) => files.get(id)!),
       subscribe: () => () => {},
       intervalMs: 600_000,
-      answer: async (_text, _channel, replyToMessageId, shownMessageId) => {
-        answers.push({ replyToMessageId, shownMessageId });
+      answer: async (_text, _channel, replyToMessageId, shownMessageId, botId) => {
+        answers.push({ replyToMessageId, shownMessageId, botId });
         return undefined;
       },
       acceptVerification: async (_text, input) => {
-        codes.push(input.sessionId);
+        codes.push({ sessionId: input.sessionId, botId: input.botId });
         const client = await pool.connect();
         try {
           await client.query('BEGIN');
@@ -7170,39 +7172,36 @@ test(
         }
         return undefined;
       },
-      taskCommand: async (_client, _command, replyToMessageId, hasReply) => {
-        commands.push({ replyToMessageId, hasReply });
+      commandReply: async (_command, botId) => {
+        viewed.push(botId);
+        return async () => ({ text: 'Synthetic memory view', attachments: [] });
+      },
+      taskCommand: async (_client, _command, replyToMessageId, hasReply, _channel, botId) => {
+        commands.push({ replyToMessageId, hasReply, botId });
         return { threadId, replies: [{ text: 'Synthetic task status' }] };
       },
       submit: async (text, sourceId, client, channel, ...rest) => {
-        const [, , replyToMessageId, , , , sessionId] = rest;
+        const [, , replyToMessageId, , , , botId] = rest;
         if (text === failText) throw new Error('Synthetic turn queue failure.');
         if (text === botText)
           throw Object.assign(new Error('That message belongs to another chat.'), {
             statusCode: 409,
             code: 'chat_mismatch',
           });
-        submitted.push({ replyToMessageId, sessionId });
-        const task =
-          sessionId ??
-          (replyToMessageId
-            ? (
-                await client.query(
-                  `SELECT COALESCE(u.task_id,t.id) AS id FROM messages m LEFT JOIN turns u ON u.id=m.turn_id
+        submitted.push({ replyToMessageId, botId });
+        const task = replyToMessageId
+          ? (
+              await client.query(
+                `SELECT COALESCE(u.task_id,t.id) AS id FROM messages m LEFT JOIN turns u ON u.id=m.turn_id
                    LEFT JOIN tasks t ON t.message_id=m.id WHERE m.id=$1`,
-                  [replyToMessageId],
-                )
-              ).rows[0]?.id
-            : null);
+                [replyToMessageId],
+              )
+            ).rows[0]?.id
+          : null;
         const turnId = randomUUID();
-        if (sessionId)
-          await client.query(
-            "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,title_by) VALUES($1,$2,$3,$1,$4,'line')",
-            [sessionId, ownerId, turnId, text],
-          );
         await client.query(
-          "INSERT INTO turns(id,owner_id,thread_id,source_id,channel,status,task_id) VALUES($1,$2,$3,$4,$5,'succeeded',$6)",
-          [turnId, ownerId, threadId, sourceId, channel, task],
+          "INSERT INTO turns(id,owner_id,thread_id,source_id,channel,status,task_id,bot_id) VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)",
+          [turnId, ownerId, threadId, sourceId, channel, task, botId ?? null],
         );
         return turnId;
       },
@@ -7260,12 +7259,14 @@ test(
       text: string,
       replyTo: string | null = null,
       file?: ReturnType<typeof attachment>,
+      botId: string | null = null,
+      speaker: string | null = null,
     ) => {
       const id = randomUUID();
       const fileId = randomUUID();
       if (file) files.set(fileId, file);
       await pool.query(
-        "INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,reply_to_message_id,attachments) VALUES($1,$2,'assistant',$3,$4,$5,$6,$7)",
+        "INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,reply_to_message_id,attachments,bot_id,speaker_bot_id) VALUES($1,$2,'assistant',$3,$4,$5,$6,$7,$8,$9)",
         [
           id,
           ownerId,
@@ -7274,6 +7275,8 @@ test(
           turnId,
           replyTo,
           JSON.stringify(file ? [{ id: fileId }] : []),
+          botId,
+          speaker,
         ],
       );
       return id;
@@ -7286,10 +7289,21 @@ test(
     const delivery = (text: string) => sent[delivered(text)]!;
     const restart = () => service.replaceTransport(createChatSdkTransport(pool, fixtureEnv));
 
+    const addBot = async (name: string) => {
+      const id = randomUUID();
+      await pool.query('INSERT INTO bots(id,owner_id,name) VALUES($1,$2,$3)', [id, ownerId, name]);
+      return id;
+    };
+    const fromBot = (turnId: string, text: string, botId: string) =>
+      say(turnId, text, null, undefined, botId);
+    const outbox = async (id: string) =>
+      (await pool.query('SELECT state,topic_id FROM channel_outbox WHERE message_id=$1', [id]))
+        .rows[0];
+
+    const scout = await addBot('Scout');
     const main = await receive('Start a synthetic report');
     await receive('483920');
-    assert.deepEqual(codes, [undefined]);
-    assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: undefined });
+    assert.deepEqual(codes, [{ sessionId: undefined, botId: undefined }]);
     const taskId = randomUUID();
     const ack = await say(main.turn_id, 'Started the synthetic report');
     const taskTurn = await turn(main.channel, taskId);
@@ -7297,164 +7311,169 @@ test(
       'INSERT INTO tasks(id,owner_id,turn_id,session_id,message_id,title) VALUES($1,$2,$3,$1,$4,$5)',
       [taskId, ownerId, taskTurn, ack, 'Synthetic report'],
     );
-    await say(taskTurn, 'Fallback task update', ack);
+    await say(taskTurn, 'Task update without topics', ack);
     await service.drain();
     assert.equal(created.length, 0);
-    assert.equal(delivery('Started the synthetic report').message_thread_id, undefined);
-    assert.equal(delivery('Fallback task update').message_thread_id, undefined);
-    assert.deepEqual(delivery('Fallback task update').reply_parameters, {
-      message_id: delivery('Started the synthetic report').message_id,
-      allow_sending_without_reply: true,
-    });
+    assert.equal(delivery('Task update without topics').message_thread_id, undefined);
+    assert.equal(await service.ownerChannel(pool, scout), 'web');
 
     topics = true;
     await restart();
-    await say(taskTurn, 'First topic update', ack);
-    const latest = await say(taskTurn, 'Second topic update');
+    const update2 = await say(taskTurn, 'Task update beside topics', ack);
     await service.drain();
-    assert.deepEqual(created, [{ chat_id: '123456', name: 'Synthetic report' }]);
-    assert.equal(delivery('First topic update').message_thread_id, 701);
-    assert.equal(delivery('First topic update').reply_parameters, undefined);
-    assert.equal(delivery('Second topic update').message_thread_id, 701);
-    const retitle = (title: string) =>
-      pool.query('UPDATE tasks SET title=$2 WHERE id=$1', [taskId, title]);
-    await retitle('Synthetic quarterly report');
-    await service.renameTopic(taskId, 'Synthetic quarterly report');
-    assert.deepEqual(renamed, [
-      { chat_id: '123456', message_thread_id: 701, name: 'Synthetic quarterly report' },
-    ]);
-    await service.renameTopic(taskId, 'Synthetic quarterly report');
-    refuseRename = true;
-    await retitle('Synthetic yearly report');
-    await service.renameTopic(taskId, 'Synthetic yearly report');
-    refuseRename = false;
-    await service.renameTopic(randomUUID(), 'Synthetic missing chat');
-    assert.equal(renamed.length, 1);
-
-    const inTopic = await receive('Add a synthetic chart', 701);
-    assert.deepEqual([inTopic.topic_id, inTopic.provider_reply_id], ['701', null]);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: latest, sessionId: undefined });
-    assert.deepEqual(answers.at(-1), { replyToMessageId: latest, shownMessageId: undefined });
-    assert.equal(
-      (await pool.query('SELECT task_id FROM turns WHERE id=$1', [inTopic.turn_id])).rows[0]
-        .task_id,
-      taskId,
-    );
-    await receive('/status', 701);
-    assert.deepEqual(commands.at(-1), { replyToMessageId: latest, hasReply: true });
-    assert.equal(delivery('Synthetic task status').message_thread_id, 701);
-    await say(taskTurn, 'Update after a refused rename');
-    await service.drain();
-    assert.deepEqual(renamed.at(-1), {
-      chat_id: '123456',
-      message_thread_id: 701,
-      name: 'Synthetic yearly report',
+    assert.deepEqual(created, [{ chat_id: '123456', name: 'Scout' }]);
+    assert.equal(delivery('Task update beside topics').message_thread_id, undefined);
+    assert.deepEqual(delivery('Task update beside topics').reply_parameters, {
+      message_id: delivery('Started the synthetic report').message_id,
+      allow_sending_without_reply: true,
     });
-    assert.equal(delivery('Update after a refused rename').message_thread_id, 701);
-    await retitle('Synthetic report of the decade');
-    await say(taskTurn, 'Update after a missed rename');
-    await service.drain();
-    assert.equal(renamed.at(-1)?.name, 'Synthetic report of the decade');
-    await say(taskTurn, 'Update with the topic name in sync');
-    await service.drain();
-    assert.equal(renamed.length, 3);
-    notModified = true;
-    await retitle('Synthetic report again');
-    await service.renameTopic(taskId, 'Synthetic report again');
-    notModified = false;
-    await say(taskTurn, 'Update after an unchanged topic name');
-    await service.drain();
-    assert.equal(renamed.length, 3);
-    const mainReply = await say(await turn(main.channel), 'Main chat reply');
-    await service.drain();
-    assert.equal(delivery('Main chat reply').message_thread_id, undefined);
+    assert.equal(await service.ownerChannel(pool, scout), main.channel);
+    assert.equal(await service.ownerChannel(pool, randomUUID()), 'web');
 
-    await receive('483921', 701);
-    await receive('483922');
-    await receive('483923', 950);
-    assert.deepEqual(codes.slice(1, 3), [taskId, threadId]);
-    assert.ok(![undefined, taskId, threadId].includes(codes[3]));
-    await receive('/stop', 960);
-    assert.deepEqual(commands.at(-1), { replyToMessageId: undefined, hasReply: true });
-    await receive('/tasks', 960);
-    assert.deepEqual(commands.at(-1), { replyToMessageId: undefined, hasReply: false });
-    const answered = answers.length;
-    const fresh = await receive('Plan a synthetic trip', 900);
-    const chat = submitted.at(-1)!;
-    assert.equal(chat.replyToMessageId, undefined);
-    assert.ok(chat.sessionId);
-    assert.equal(
-      (await pool.query('SELECT title_by FROM tasks WHERE id=$1', [chat.sessionId])).rows[0]
-        .title_by,
-      'topic',
-    );
-    assert.equal(answers.length, answered);
-    await say(fresh.turn_id, 'Trip chat reply');
+    const toScout = await receive('Check the synthetic fares', 701);
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: scout });
+    const answeredBefore = answers.length;
+    const fares = await fromBot(toScout.turn_id, 'Shall I book the synthetic fare?', scout);
     await service.drain();
-    assert.equal(delivery('Trip chat reply').message_thread_id, 900);
-    assert.ok(renamed.every(({ message_thread_id }) => message_thread_id !== 900));
-    assert.equal(created.length, 1);
-    await receive('Make it a week', 900);
-    assert.equal(submitted.at(-1)?.sessionId, undefined);
-    assert.ok(submitted.at(-1)?.replyToMessageId);
-
-    await restart();
-    await receive('yes');
-    assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: mainReply });
-    refuse = true;
-    const invoiceId = randomUUID();
-    const invoiceTurn = await turn(main.channel, invoiceId);
-    await pool.query(
-      'INSERT INTO tasks(id,owner_id,turn_id,session_id,title) VALUES($1,$2,$3,$1,$4)',
-      [invoiceId, ownerId, invoiceTurn, 'Synthetic invoice'],
-    );
-    const invoiceQuestion = await say(invoiceTurn, 'Approve the synthetic invoice?');
-    await service.drain();
-    refuse = false;
-    assert.equal(delivery('Approve the synthetic invoice?').message_thread_id, undefined);
+    assert.equal(delivery('Shall I book the synthetic fare?').message_thread_id, 701);
+    await receive('yes', 701);
+    assert.equal(answers.length, answeredBefore + 1);
+    assert.deepEqual(answers.at(-1), {
+      replyToMessageId: undefined,
+      shownMessageId: fares,
+      botId: scout,
+    });
     await receive('yes');
     assert.deepEqual(answers.at(-1), {
       replyToMessageId: undefined,
-      shownMessageId: invoiceQuestion,
+      shownMessageId: update2,
+      botId: undefined,
     });
-    const answeredInGeneral = answers.length;
-    await receive('/tasks');
-    await receive('yes');
-    assert.equal(answers.length, answeredInGeneral);
-    const scheduledId = randomUUID();
-    const scheduledTurn = await turn(main.channel, scheduledId);
-    await pool.query(
-      'INSERT INTO tasks(id,owner_id,turn_id,session_id,title) VALUES($1,$2,$3,$4,$5)',
-      [scheduledId, ownerId, scheduledTurn, randomUUID(), 'Synthetic scheduled task'],
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: undefined });
+
+    await receive('/status', 701);
+    assert.deepEqual(commands, [{ replyToMessageId: undefined, hasReply: false, botId: scout }]);
+    assert.equal(delivery('Synthetic task status').message_thread_id, 701);
+    assert.deepEqual(
+      (await pool.query("SELECT bot_id FROM messages WHERE text='Synthetic task status'")).rows,
+      [{ bot_id: scout }],
     );
-    await say(scheduledTurn, 'Scheduled run result');
+    const answeredOnce = answers.length;
+    await receive('yes', 701);
+    assert.equal(answers.length, answeredOnce);
+    await receive('/memory', 701);
+    assert.equal(delivery('Synthetic memory view').message_thread_id, 701);
+    await receive('/memory');
+    assert.equal(delivery('Synthetic memory view').message_thread_id, undefined);
+    assert.deepEqual(viewed, [scout, undefined]);
+    await receive('/clear', 701);
+    assert.equal(commands.length, 1);
+    assert.match(String(sent.at(-1)?.text), /only in your chat with Nod/);
+    assert.equal(sent.at(-1)?.message_thread_id, 701);
+    await receive('483921', 701);
+    await receive('483922');
+    await receive('483923', 950);
+    assert.deepEqual(codes.slice(1), [
+      { sessionId: undefined, botId: scout },
+      { sessionId: threadId, botId: undefined },
+      { sessionId: threadId, botId: undefined },
+    ]);
+
+    const botTask = randomUUID();
+    const botTaskTurn = await turn('web', botTask);
+    await pool.query("UPDATE turns SET bot_id=$2,status='succeeded' WHERE id=$1", [
+      botTaskTurn,
+      scout,
+    ]);
+    await pool.query(
+      'INSERT INTO tasks(id,owner_id,turn_id,session_id,title,bot_id) VALUES($1,$2,$3,$1,$4,$5)',
+      [botTask, ownerId, botTaskTurn, 'Synthetic bot task', scout],
+    );
+    const scheduled = await turn(main.channel);
+    await pool.query("UPDATE turns SET bot_id=$2,source='schedule' WHERE id=$1", [
+      scheduled,
+      scout,
+    ]);
+    await fromBot(scheduled, 'Synthetic bot schedule result', scout);
+    const assigned = randomUUID();
+    const assignedTurn = await turn(main.channel, assigned);
+    await pool.query(
+      'INSERT INTO tasks(id,owner_id,turn_id,session_id,title,bot_id,main_message_id,report_main) VALUES($1,$2,$3,$1,$4,$5,$6,true)',
+      [assigned, ownerId, assignedTurn, 'Synthetic assignment', scout, ack],
+    );
+    const ownReport = await fromBot(assignedTurn, 'Synthetic report in its own chat', scout);
+    await say(assignedTurn, 'Synthetic report for Nod', null, undefined, null, scout);
+    const roomNote = await fromBot(await turn(main.channel), 'Synthetic room note', randomUUID());
     await service.drain();
-    assert.equal(delivery('Scheduled run result').message_thread_id, undefined);
+    assert.equal(delivery('Synthetic bot schedule result').message_thread_id, 701);
+    assert.equal(delivery('Scout: Synthetic report for Nod').message_thread_id, undefined);
+    assert.equal(await outbox(ownReport), undefined);
+    assert.equal(await outbox(roomNote), undefined);
+    await pool.query('UPDATE tasks SET report_main=false,own_since=clock_timestamp() WHERE id=$1', [
+      assigned,
+    ]);
+    await fromBot(
+      await turn(main.channel, assigned),
+      'Synthetic report continued in its own chat',
+      scout,
+    );
+    await service.drain();
+    assert.equal(await outbox(ownReport), undefined);
+    assert.equal(delivery('Synthetic report continued in its own chat').message_thread_id, 701);
+
+    refuseRename = true;
+    await pool.query("UPDATE bots SET name='Scout Prime' WHERE id=$1", [scout]);
+    await service.drain();
+    assert.equal(renamed.length, 0);
+    refuseRename = false;
+    await restart();
+    assert.equal(await service.ownerChannel(pool, scout), main.channel);
+    await service.drain();
+    await service.drain();
+    assert.deepEqual(renamed, [{ chat_id: '123456', message_thread_id: 701, name: 'Scout Prime' }]);
+    notModified = true;
+    await pool.query("UPDATE bots SET name='Scout' WHERE id=$1", [scout]);
+    await service.drain();
+    notModified = false;
+    await service.drain();
+    assert.equal(renamed.length, 1);
+
+    const answeredElsewhere = answers.length;
+    const fresh = await receive('Plan a synthetic trip', 900);
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: undefined });
+    assert.equal(answers.length, answeredElsewhere);
+    const trip = await say(fresh.turn_id, 'Trip reply where it was asked');
+    await service.drain();
+    assert.equal(delivery('Trip reply where it was asked').message_thread_id, 900);
+    await receive('yes', 900);
+    assert.deepEqual(answers.at(-1), {
+      replyToMessageId: undefined,
+      shownMessageId: trip,
+      botId: undefined,
+    });
+    await receive('/stop', 900);
+    assert.deepEqual(commands.at(-1), {
+      replyToMessageId: undefined,
+      hasReply: false,
+      botId: undefined,
+    });
+
+    await pool.query(
+      "INSERT INTO channel_topics(owner_id,provider,account_id,sender_id,topic_id,task_id,name) VALUES($1,'telegram','987','123456','960',$2,'Synthetic report')",
+      [ownerId, taskId],
+    );
+    const inOld = await receive('Add a synthetic chart', 960);
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: ack, botId: undefined });
+    await say(inOld.turn_id, 'Chart added where it was asked');
+    await say(taskTurn, 'Later update of the old task');
+    await service.drain();
+    assert.equal(delivery('Chart added where it was asked').message_thread_id, 960);
+    assert.equal(delivery('Later update of the old task').message_thread_id, undefined);
     assert.equal(created.length, 1);
 
-    failText = 'Still writing in the old topic';
-    await receive(failText, 701);
-    gone.add(701);
-    const lost = await say(taskTurn, 'Update after the topic was deleted');
+    const penny = await addBot('Penny');
     await service.drain();
-    assert.equal(
-      (await pool.query('SELECT state FROM channel_outbox WHERE message_id=$1', [lost])).rows[0]
-        .state,
-      'pending',
-    );
-    assert.deepEqual(
-      (await pool.query("SELECT state FROM channel_inbox WHERE topic_id='701'")).rows,
-      [{ state: 'pending' }],
-    );
-    failText = undefined;
-    await service.drain();
-    assert.equal(created.length, 2);
-    assert.equal(delivery('Update after the topic was deleted').message_thread_id, 702);
-    assert.deepEqual(
-      (await pool.query('SELECT state,topic_id FROM channel_outbox WHERE message_id=$1', [lost]))
-        .rows[0],
-      { state: 'sent', topic_id: '702' },
-    );
+    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Penny' });
     for (const [topic, file, method] of [
       [
         702,
@@ -7464,39 +7483,57 @@ test(
       [703, attachment('notes.txt', 'text/plain', 'Synthetic notes'), 'sendDocument'],
     ] as const) {
       gone.add(topic);
-      const media = await say(taskTurn, '', null, file);
+      const pennyTurn = await turn(main.channel);
+      await pool.query('UPDATE turns SET bot_id=$2 WHERE id=$1', [pennyTurn, penny]);
+      const media = await say(pennyTurn, '', null, file, penny);
       await service.drain();
-      assert.equal(
-        (await pool.query('SELECT state FROM channel_outbox WHERE message_id=$1', [media])).rows[0]
-          .state,
-        'pending',
-      );
+      assert.equal((await outbox(media)).state, 'pending');
       await service.drain();
+      assert.deepEqual(await outbox(media), { state: 'sent', topic_id: String(topic + 1) });
       assert.deepEqual(
         [sent.at(-1)?.method, sent.at(-1)?.message_thread_id, created.length],
         [method, topic + 1, topic - 699],
       );
     }
 
-    botText = 'Answer to a bot from the phone';
+    const count = submitted.length;
+    await pool.query('UPDATE bots SET archived_at=now() WHERE id=$1', [penny]);
+    await receive('Are you still there?', 704);
+    assert.equal(submitted.length, count);
+    assert.match(String(sent.at(-1)?.text), /You removed this bot/);
+    assert.equal(await service.ownerChannel(pool, penny), 'web');
+
+    botText = 'Answer to another chat from the phone';
     assert.equal((await receive(botText)).turn_id, null);
-    assert.ok(sent.some((body) => /belongs to one of your bots/.test(String(body.text))));
+    assert.ok(sent.some((body) => /from another chat/.test(String(body.text))));
     botText = undefined;
+    failText = 'Synthetic queue failure';
+    await receive(failText, 701);
+    failText = undefined;
+    await service.drain();
     assert.ok((await receive('The next message still gets in')).turn_id);
-    assert.deepEqual(
+    assert.equal(
       (await pool.query("SELECT 1 FROM channel_inbox WHERE state='pending'")).rowCount,
       0,
     );
 
-    await pool.query('UPDATE tasks SET bot_id=$2 WHERE id=$1', [taskId, randomUUID()]);
-    await receive('Written in the topic of a chat that is a bot now', 704);
-    assert.ok(submitted.at(-1)?.sessionId);
-    assert.equal(submitted.at(-1)?.replyToMessageId, undefined);
+    topics = false;
+    await restart();
+    const without = await turn(main.channel);
+    await pool.query('UPDATE turns SET bot_id=$2 WHERE id=$1', [without, scout]);
+    const held = await fromBot(without, 'Synthetic bot reply after topics went off', scout);
+    await service.drain();
+    assert.deepEqual(
+      (await pool.query('SELECT state,reason FROM channel_outbox WHERE message_id=$1', [held]))
+        .rows,
+      [{ state: 'blocked', reason: 'topics_off' }],
+    );
+    assert.ok(sent.every((body) => !String(body.text).includes('after topics went off')));
   },
 );
 
 test(
-  'Telegram keeps a Main topic when you may make topics and copies web chats to their own topics',
+  'Telegram keeps a Nod topic when you may make topics and copies tasks from the app to it',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
   async (t) => {
     const schema = `test_channel_main_topic_${randomUUID().replaceAll('-', '')}`;
@@ -7562,7 +7599,10 @@ test(
             result: { url: 'https://example.test/hook', allowed_updates: [] },
           });
         if (method === 'answerCallbackQuery') return Response.json({ ok: true, result: true });
-        if (method === 'editForumTopic') return Response.json({ ok: true, result: true });
+        if (method === 'editForumTopic') {
+          renamed.push(body);
+          return Response.json({ ok: true, result: true });
+        }
         if (method === 'createForumTopic') {
           if (creating === 'refused')
             return Response.json(
@@ -7607,8 +7647,10 @@ test(
         throw new Error('Unexpected fixture provider call.');
       },
     );
-    const submitted: Array<{ replyToMessageId?: string; sessionId?: string }> = [];
-    const answers: Array<{ replyToMessageId?: string; shownMessageId?: string }> = [];
+    const submitted: Array<{ replyToMessageId?: string; botId?: string }> = [];
+    const answers: Array<{ replyToMessageId?: string; shownMessageId?: string; botId?: string }> =
+      [];
+    const renamed: Record<string, unknown>[] = [];
     const commands: Array<{ command: string; replyToMessageId?: string; hasReply?: boolean }> = [];
     const codes: Array<string | undefined> = [];
     const tapped: Array<{ messageId: string; approvalId: string }> = [];
@@ -7618,8 +7660,8 @@ test(
       present: async (_thread, input) => (input.kind === 'delivery' ? input.text : 'Synthetic'),
       subscribe: () => () => {},
       intervalMs: 600_000,
-      answer: async (_text, _channel, replyToMessageId, shownMessageId) => {
-        answers.push({ replyToMessageId, shownMessageId });
+      answer: async (_text, _channel, replyToMessageId, shownMessageId, botId) => {
+        answers.push({ replyToMessageId, shownMessageId, botId });
         return undefined;
       },
       acceptApproval: async (_client, input) => {
@@ -7642,24 +7684,17 @@ test(
         return { threadId, replies: [{ text: `Synthetic ${command} reply` }] };
       },
       submit: async (text, sourceId, client, channel, ...rest) => {
-        const [, , replyToMessageId, , , , sessionId] = rest;
-        submitted.push({ replyToMessageId, sessionId });
-        const task =
-          sessionId ??
-          (replyToMessageId
-            ? (
-                await client.query(
-                  'SELECT u.task_id FROM messages m JOIN turns u ON u.id=m.turn_id WHERE m.id=$1',
-                  [replyToMessageId],
-                )
-              ).rows[0]?.task_id
-            : null);
+        const [, , replyToMessageId, , , , botId] = rest;
+        submitted.push({ replyToMessageId, botId });
+        const task = replyToMessageId
+          ? (
+              await client.query(
+                'SELECT u.task_id FROM messages m JOIN turns u ON u.id=m.turn_id WHERE m.id=$1',
+                [replyToMessageId],
+              )
+            ).rows[0]?.task_id
+          : null;
         const turnId = randomUUID();
-        if (sessionId)
-          await client.query(
-            "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,title_by) VALUES($1,$2,$3,$1,$4,'line')",
-            [sessionId, ownerId, turnId, text],
-          );
         await client.query(
           "INSERT INTO turns(id,owner_id,thread_id,source_id,channel,status,task_id,session_id) VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)",
           [turnId, ownerId, threadId, sourceId, channel, task, task ?? threadId],
@@ -7783,17 +7818,22 @@ test(
       (await pool.query('SELECT state FROM channel_outbox WHERE message_id=$1', [messageId]))
         .rows[0]?.state;
     const newest = () => 700 + created.length;
+    const here = (shownMessageId: string) => ({
+      replyToMessageId: undefined,
+      shownMessageId,
+      botId: undefined,
+    });
 
     const general = await receive('Start in General');
-    assert.deepEqual(created, [{ chat_id: '123456', name: 'Main' }]);
+    assert.deepEqual(created, [{ chat_id: '123456', name: 'Nod' }]);
     const mainReply = await say(general.turn_id, 'Synthetic main reply');
     await service.drain();
     assert.equal(delivery('Synthetic main reply').message_thread_id, 701);
     assert.equal(delivery('Synthetic main reply').disable_notification, undefined);
 
     const inMain = await receive('yes', 701);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, sessionId: undefined });
-    assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: mainReply });
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: undefined });
+    assert.deepEqual(answers.at(-1), here(mainReply));
     await say(inMain.turn_id, 'Synthetic answer in Main');
     await service.drain();
     assert.equal(delivery('Synthetic answer in Main').message_thread_id, 701);
@@ -7808,9 +7848,34 @@ test(
     await receive('483920', 701);
     assert.equal(codes.at(-1), threadId);
     const trip = await receive('Plan a synthetic trip', 900);
-    assert.ok(submitted.at(-1)?.sessionId);
-    await receive('Make it four days', 900);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: trip.message_id, sessionId: undefined });
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: undefined });
+    const plan = await say(trip.turn_id, 'Synthetic trip plan');
+    await service.drain();
+    assert.equal(delivery('Synthetic trip plan').message_thread_id, 900);
+    const tapped900 = async (text: string) => {
+      const id = await turn(general.channel);
+      await pool.query(
+        "INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,reply_to_message_id) VALUES($1,$2,'user','Approve',$3,$4,$5)",
+        [randomUUID(), ownerId, threadId, id, plan],
+      );
+      await say(id, text);
+      await service.drain();
+      await service.drain();
+      return delivery(text).message_thread_id;
+    };
+    assert.equal(await tapped900('Synthetic trip booked by a tap'), 900);
+    const busyTurn = await turn(general.channel, null, 'running');
+    const absorbed = await receive('Add a synthetic museum', 900);
+    await pool.query('UPDATE turns SET parent_turn_id=$2 WHERE id=$1', [
+      absorbed.turn_id,
+      busyTurn,
+    ]);
+    await say(busyTurn, 'Synthetic museum added');
+    await service.drain();
+    assert.equal(delivery('Synthetic museum added').message_thread_id, 900);
+    await pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [busyTurn]);
+    gone.add(900);
+    assert.equal(await tapped900('Synthetic trip update after the topic was deleted'), 701);
     assert.equal(created.length, 1);
     const auditStart = await say(await turn(general.channel), 'Starting the synthetic audit');
     await service.drain();
@@ -7824,7 +7889,7 @@ test(
       [ownerId, audit],
     );
     await receive('Any synthetic news?', 950);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: auditStart, sessionId: undefined });
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: auditStart, botId: undefined });
     const seenInMain = await say(await turn(general.channel), 'Synthetic main note');
     await service.drain();
     const beforeInvoice = ++telegramId;
@@ -7844,7 +7909,7 @@ test(
       [invoice],
     );
     await receive('yes', 701, beforeInvoice);
-    assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: seenInMain });
+    assert.deepEqual(answers.at(-1), here(seenInMain));
 
     const web = await chat('Synthetic price check', 'running');
     const progress = await say(web.turn, 'Checking synthetic prices');
@@ -7853,13 +7918,13 @@ test(
     assert.equal(created.length, 1);
     const found = await say(web.turn, 'Found three synthetic options');
     await service.drain();
-    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Synthetic price check' });
-    assert.equal(delivery('Checking synthetic prices').message_thread_id, 702);
+    assert.equal(created.length, 1);
+    assert.equal(delivery('Checking synthetic prices').message_thread_id, 701);
     assert.equal(delivery('Checking synthetic prices').disable_notification, true);
     assert.equal(await outbox(found), 'pending');
     await pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [web.turn]);
     await service.drain();
-    assert.equal(delivery('Found three synthetic options').message_thread_id, 702);
+    assert.equal(delivery('Found three synthetic options').message_thread_id, 701);
     assert.equal(delivery('Found three synthetic options').disable_notification, undefined);
     const slow = await turn('web', web.id, 'running');
     const comparing = await say(slow, 'Still comparing synthetic fares', '20 seconds');
@@ -7872,53 +7937,45 @@ test(
     const flightApproval = await approve(asking, flight);
     const beforeFlight = ++telegramId;
     await service.drain();
-    assert.equal(delivery('Book the synthetic flight?').message_thread_id, 702);
+    assert.equal(delivery('Book the synthetic flight?').message_thread_id, 701);
     assert.equal(delivery('Book the synthetic flight?').disable_notification, undefined);
     await tap('Book the synthetic flight?');
     assert.deepEqual(tapped.at(-1), { messageId: flight, approvalId: flightApproval });
-    await receive('yes', 702, beforeFlight);
-    assert.deepEqual(answers.at(-1), { replyToMessageId: comparing, shownMessageId: undefined });
+    await receive('yes', 701, beforeFlight);
+    assert.deepEqual(answers.at(-1), here(comparing));
     const later = await turn('web', web.id, 'running');
     const deposit = await say(later, 'Pay the synthetic deposit?');
     await approve(later, deposit);
     await service.drain();
     assert.equal(await outbox(deposit), 'pending');
-    await receive('yes', 702);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: flight, sessionId: undefined });
-    assert.deepEqual(answers.at(-1), { replyToMessageId: flight, shownMessageId: undefined });
+    await receive('yes', 701);
+    assert.deepEqual(answers.at(-1), here(flight));
     await pool.query("UPDATE turns SET status='waiting' WHERE id=$1", [later]);
     await service.drain();
-    assert.equal(delivery('Pay the synthetic deposit?').message_thread_id, 702);
+    assert.equal(delivery('Pay the synthetic deposit?').message_thread_id, 701);
 
     const other = await chat('Synthetic hotel check', 'waiting');
     const hotel = await say(other.turn, 'Book the synthetic hotel?');
     await approve(other.turn, hotel);
     await service.drain();
-    assert.equal(delivery('Book the synthetic hotel?').message_thread_id, 703);
+    assert.equal(delivery('Book the synthetic hotel?').message_thread_id, 701);
     assert.equal(delivery('Book the synthetic hotel?').disable_notification, undefined);
-    const answered = await receive('yes', 703);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: hotel, sessionId: undefined });
-    assert.deepEqual(answers.at(-1), { replyToMessageId: hotel, shownMessageId: undefined });
-    assert.equal(
-      (await pool.query('SELECT task_id FROM turns WHERE id=$1', [answered.turn_id])).rows[0]
-        .task_id,
-      other.id,
-    );
-    const booked = await say(answered.turn_id, 'Booked the synthetic hotel');
+    const answered = await receive('yes', 701);
+    assert.deepEqual(answers.at(-1), here(hotel));
+    await say(answered.turn_id, 'Booked the synthetic hotel');
     await service.drain();
-    assert.equal(delivery('Booked the synthetic hotel').message_thread_id, 703);
+    assert.equal(delivery('Booked the synthetic hotel').message_thread_id, 701);
     assert.equal(delivery('Booked the synthetic hotel').disable_notification, undefined);
     const answeredBeforeStatus = answers.length;
-    await receive('/status', 703);
-    assert.equal(delivery('Synthetic status reply').message_thread_id, 703);
-    await receive('yes', 703);
+    await receive('/status', 701);
+    assert.equal(delivery('Synthetic status reply').message_thread_id, 701);
+    await receive('yes', 701);
     assert.equal(answers.length, answeredBeforeStatus);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: booked, sessionId: undefined });
     const nextMain = await say(await turn(general.channel), 'Synthetic main update');
     await service.drain();
     assert.equal(delivery('Synthetic main update').message_thread_id, 701);
     await receive('yes', 701);
-    assert.deepEqual(answers.at(-1), { replyToMessageId: undefined, shownMessageId: nextMain });
+    assert.deepEqual(answers.at(-1), here(nextMain));
 
     const background = await chat('Synthetic inbox digest', 'succeeded', 'event');
     const skipped = [
@@ -7928,12 +7985,12 @@ test(
     ];
     await service.drain();
     for (const id of skipped) assert.equal(await outbox(id), undefined);
-    assert.equal(created.length, 3);
+    assert.equal(created.length, 1);
     const webMain = await turn('web', null, 'waiting');
     await approve(webMain, await say(webMain, 'Approve the synthetic web refund?'));
     await service.drain();
     assert.equal(delivery('Approve the synthetic web refund?').message_thread_id, 701);
-    assert.equal(created.length, 3);
+    assert.equal(created.length, 1);
     const applying = await chat('Synthetic apply task', 'succeeded', 'event');
     await pool.query('UPDATE turns SET source_id=$2 WHERE id=$1', [
       applying.turn,
@@ -7941,32 +7998,39 @@ test(
     ]);
     await say(applying.turn, 'Synthetic form summary before the final Submit');
     await service.drain();
-    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Synthetic apply task' });
-    assert.equal(
-      delivery('Synthetic form summary before the final Submit').message_thread_id,
-      newest(),
-    );
+    assert.equal(delivery('Synthetic form summary before the final Submit').message_thread_id, 701);
 
-    creating = 'refused';
-    const refused = await chat('Synthetic refused chat', 'waiting');
-    const refusedNote = await say(refused.turn, 'Synthetic note for a refused topic');
-    await service.drain();
-    assert.equal(await outbox(refusedNote), 'blocked');
-    never('Synthetic note for a refused topic');
     creating = 'busy';
-    const busy = await chat('Synthetic busy chat', 'waiting');
-    const busyNote = await say(busy.turn, 'Synthetic note for a busy topic');
+    const rover = randomUUID();
+    await pool.query("INSERT INTO bots(id,owner_id,name) VALUES($1,$2,'Rover')", [rover, ownerId]);
+    const walk = await chat('Synthetic bot walk', 'waiting');
+    await pool.query('UPDATE tasks SET bot_id=$2 WHERE id=$1', [walk.id, rover]);
+    await pool.query('UPDATE turns SET bot_id=$2 WHERE id=$1', [walk.turn, rover]);
+    const asked = await say(walk.turn, 'Book the synthetic walk?');
+    await pool.query('UPDATE messages SET bot_id=$2 WHERE id=$1', [asked, rover]);
+    await approve(walk.turn, asked);
     await service.drain();
     await service.drain();
-    assert.equal(await outbox(busyNote), 'pending');
-    never('Synthetic note for a busy topic');
+    assert.equal(await outbox(asked), 'pending');
+    never('Book the synthetic walk?');
+    never('Rover: Book the synthetic walk?');
     creating = 'ok';
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    t.mock.timers.tick(16_000);
+    t.mock.timers.tick(301_000);
     await service.drain();
     t.mock.timers.reset();
-    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Synthetic busy chat' });
-    assert.equal(delivery('Synthetic note for a busy topic').message_thread_id, newest());
+    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Rover' });
+    const roverTopic = newest();
+    assert.equal(delivery('Book the synthetic walk?').message_thread_id, roverTopic);
+    assert.equal(delivery('Book the synthetic walk?').disable_notification, undefined);
+    await tap('Book the synthetic walk?');
+    assert.equal(tapped.at(-1)?.messageId, asked);
+    await receive('yes', 701);
+    assert.notEqual(answers.at(-1)?.shownMessageId, asked);
+    assert.equal(answers.at(-1)?.botId, undefined);
+    await receive('yes', roverTopic);
+    assert.deepEqual(answers.at(-1), { ...here(asked), botId: rover });
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: rover });
 
     const quiet = await chat('Synthetic chat before topics go off', 'running');
     const quietNote = await say(quiet.turn, 'Synthetic note before topics go off');
@@ -8003,18 +8067,22 @@ test(
     await service.drain();
     t.mock.timers.reset();
     assert.equal(created.length, createdBefore + 1);
-    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Main' });
+    assert.deepEqual(created.at(-1), { chat_id: '123456', name: 'Nod' });
     const main = newest();
     assert.equal(delivery('Synthetic main after delete').message_thread_id, main);
 
+    await pool.query('UPDATE channel_main_topics SET name=NULL');
+    await service.drain();
+    await service.drain();
+    assert.deepEqual(renamed, [{ chat_id: '123456', message_thread_id: main, name: 'Nod' }]);
     ownerTopics = false;
     await service.replaceTransport(createChatSdkTransport(pool, fixtureEnv));
     const back = await receive('Back in General');
     await say(back.turn_id, 'Synthetic reply in General');
     await service.drain();
     const kept = await receive('Still the main chat', main);
-    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, sessionId: undefined });
-    await say(kept.turn_id, 'Synthetic reply in the Main topic');
+    assert.deepEqual(submitted.at(-1), { replyToMessageId: undefined, botId: undefined });
+    await say(kept.turn_id, 'Synthetic reply in the Nod topic');
     await service.drain();
     const scheduled = randomUUID();
     await pool.query(
@@ -8024,7 +8092,7 @@ test(
     const scheduledResult = await say(scheduled, 'Synthetic scheduled result');
     await service.drain();
     assert.equal(delivery('Synthetic reply in General').message_thread_id, undefined);
-    assert.equal(delivery('Synthetic reply in the Main topic').message_thread_id, main);
+    assert.equal(delivery('Synthetic reply in the Nod topic').message_thread_id, main);
     assert.equal(delivery('Synthetic scheduled result').message_thread_id, undefined);
     assert.equal(created.length, createdBefore + 1);
 
@@ -8032,10 +8100,7 @@ test(
     await service.replaceTransport(createChatSdkTransport(pool, fixtureEnv));
     await service.drain();
     await receive('yes');
-    assert.deepEqual(answers.at(-1), {
-      replyToMessageId: undefined,
-      shownMessageId: scheduledResult,
-    });
+    assert.deepEqual(answers.at(-1), here(scheduledResult));
     await receive('483924');
     assert.equal(codes.at(-1), threadId);
   },
