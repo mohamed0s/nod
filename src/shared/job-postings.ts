@@ -6,11 +6,12 @@ export type JobPostingStatus = (typeof jobPostingStatuses)[number];
 export const jobSourceKinds = ['career-ops', 'telegram', 'email', 'web'] as const;
 export type JobSourceKind = (typeof jobSourceKinds)[number];
 
-export const jobSwitches = ['scan', 'scan:full', 'email'] as const;
+export const jobSwitches = ['scan', 'scan:full', 'map', 'email'] as const;
 export type JobSwitch = (typeof jobSwitches)[number];
 export const jobSwitchDefaults: Record<JobSwitch, boolean> = {
   scan: true,
   'scan:full': false,
+  map: false,
   email: true,
 };
 

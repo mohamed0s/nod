@@ -69,7 +69,7 @@ export const jobsToolParameters = Type.Union([
     {
       action: Type.Literal('import'),
       workspaceFile: Type.Optional(text),
-      source: literals(['career-ops', 'email', 'web']),
+      source: literals(['career-ops', 'map', 'email', 'web']),
       sweep: Type.Optional(Type.Literal(true)),
     },
     closed,
@@ -149,6 +149,7 @@ export const jobsToolParameters = Type.Union([
           {
             scan: Type.Optional(Type.Boolean()),
             'scan:full': Type.Optional(Type.Boolean()),
+            map: Type.Optional(Type.Boolean()),
             email: Type.Optional(Type.Boolean()),
           },
           closed,

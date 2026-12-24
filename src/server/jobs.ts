@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { appConfirmation } from '../ports/agent.ts';
-import type { JobTexts, TelegramChannels } from '../ports/job-sources.ts';
+import type { JobMap, JobTexts, TelegramChannels } from '../ports/job-sources.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { Artifact } from '../shared/contracts.ts';
 import { fileBytes, fileName } from '../shared/files.ts';
@@ -61,7 +61,7 @@ import { createCareersPages } from './job-pages.ts';
 import { createJobOpenings, jobOpeningTables } from './job-openings.ts';
 import { createJobPostings, jobPostingTables } from './job-postings.ts';
 import { createApplyRule, jobRuleTables } from './job-rule.ts';
-import { careerOpsFiles, hasRoles, scanConfig, scanSummary } from './jobs-files.ts';
+import { careerOpsFiles, hasRoles, mapFilters, scanConfig, scanSummary } from './jobs-files.ts';
 import { failure, parse, rootedIn as lineage, type Query, type TurnRef } from './jobs-shared.ts';
 import { lockKey } from './locks.ts';
 import { withdrawnSql } from './turn-chain.ts';
@@ -372,6 +372,7 @@ export function createJobs(options: {
     signal?: AbortSignal,
   ) => Promise<T>;
   telegram?: TelegramChannels;
+  jobMap?: JobMap;
   jobTexts?: JobTexts;
   curator?: MemoryCurator;
   mailboxes?: () => Promise<Array<{ id: string; address: string }>>;
@@ -442,6 +443,11 @@ export function createJobs(options: {
     }),
     ...(options.workspace ? { read: options.workspace.read } : {}),
     ...(options.telegram ? { telegram: options.telegram } : {}),
+    ...(options.jobMap ? { map: options.jobMap } : {}),
+    mapFilters: async (client) => {
+      const { profile, portals } = await profileState(client);
+      return mapFilters(profile, portals);
+    },
     ...(options.jobTexts ? { texts: options.jobTexts } : {}),
     scanSummary: async (client) => {
       const state = await profileState(client);

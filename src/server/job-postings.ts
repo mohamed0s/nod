@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { JobTexts, TelegramChannels, TelegramPost } from '../ports/job-sources.ts';
+import type { JobMap, JobTexts, TelegramChannels, TelegramPost } from '../ports/job-sources.ts';
 import {
   jobPostingStatuses,
   jobSourceKinds,
@@ -21,6 +21,7 @@ import { logFailure } from './failure-log.ts';
 import { alertStates, type JobAlerts } from './job-alerts.ts';
 import { applyOpen, ensureCompany, peopleLink } from './job-companies.ts';
 import type { CareersPages, NewCareersPage } from './job-pages.ts';
+import { mapSearches, titleFits } from './job-scan-filters.ts';
 import { jobFingerprint, jobUrl, jobUrlKey, siteOf } from './job-urls.ts';
 import {
   alertPostings,
@@ -100,6 +101,9 @@ const importBytes = 8 * 1024 * 1024;
 const historyDays = 30;
 const shown = 50;
 const firstReadDays = 14;
+const mapDays = 30;
+const mapOverlap = 2 * 86_400_000;
+const mapTimeout = 120_000;
 const morePages = 3;
 const deletedTwinDays = 90;
 const titleOnlyMost = 3.5;
@@ -209,16 +213,22 @@ const toolInput = z.discriminatedUnion('action', [
     .object({
       action: z.literal('import'),
       workspaceFile: z.string().trim().min(1).max(4096).optional(),
-      source: z.enum(['career-ops', 'email', 'web']),
+      source: z.enum(['career-ops', 'map', 'email', 'web']),
       sweep: z.literal(true).optional(),
     })
     .strict()
     .refine((value) => !value.sweep || value.source === 'career-ops', {
       message: 'sweep goes only with source career-ops, for the weekly scan:full import.',
     })
-    .refine((value) => value.workspaceFile !== undefined || value.source === 'email', {
-      message: 'Source career-ops and web need workspaceFile. Only email works without a file.',
-    }),
+    .refine(
+      (value) =>
+        value.source === 'email' ||
+        (value.workspaceFile === undefined) === (value.source === 'map'),
+      {
+        message:
+          'Source career-ops and web need workspaceFile, map takes none, and email works with or without one.',
+      },
+    ),
   z
     .object({
       action: z.literal('posting_update'),
@@ -415,6 +425,10 @@ export function createJobPostings(options: {
   ownerId: string;
   read?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
   telegram?: TelegramChannels;
+  map?: JobMap;
+  mapFilters: (
+    client: Query,
+  ) => Promise<{ titles: string[]; unwanted: string[]; countries: string[] }>;
   texts?: JobTexts;
   alerts: JobAlerts;
   pages: CareersPages;
@@ -894,6 +908,53 @@ export function createJobPostings(options: {
     );
   }
 
+  async function importMap(turn: TurnRef, signal?: AbortSignal) {
+    if (!options.map) throw failure('Searching the career-ops Map is unavailable here.', 503);
+    await writer(pool, turn, 'import job postings');
+    const source = (await sources(pool)).switches.find((entry) => entry.key === 'map')!;
+    if (!source.enabled)
+      throw failure(
+        "The career-ops Map is off on the Sources tab, so Nod doesn't send it anything. Turn it on with source_update only when the owner asks for it.",
+        403,
+      );
+    const { titles, unwanted, countries } = await options.mapFilters(pool);
+    const queries = mapSearches(titles);
+    if (!queries.length || !countries.length)
+      throw failure(
+        `The career-ops Map needs ${queries.length ? 'a country in the profile, under its regions or location' : 'target roles in the profile'}.`,
+      );
+    const started = new Date();
+    const earliest = started.getTime() - mapDays * 86_400_000;
+    const last = source.lastRunAt ? Date.parse(source.lastRunAt) - mapOverlap : earliest;
+    const found = await options.map.search({
+      queries,
+      countries,
+      since: new Date(Math.max(earliest, last)),
+      signal: AbortSignal.any([AbortSignal.timeout(mapTimeout), ...(signal ? [signal] : [])]),
+    });
+    if (found.problem && !found.jobs.length) throw failure(found.problem, 502);
+    const fitting = found.jobs.filter((job) => titleFits(job.title, titles, unwanted));
+    const read = await described(
+      fitting.map((job) => ({ ...job, excerpt: '', detail: 'career-ops Map' })),
+      signal,
+    );
+    return options.turnWrite(
+      turn,
+      async (client) => {
+        await writer(client, turn, 'import job postings');
+        if (!found.problem) await sourceRead(client, 'map', started);
+        return report(await importRows(client, 'career-ops', read), {
+          otherTitles: found.jobs.length - fitting.length,
+          ...(found.problem ? { problem: `${found.problem} The next run reads the rest.` } : {}),
+          ...(found.more && !found.problem
+            ? { more: 'The Map holds more matches than one run reads.' }
+            : {}),
+        });
+      },
+      signal,
+    );
+  }
+
   async function importFile(
     turn: TurnRef,
     request: {
@@ -1307,6 +1368,7 @@ export function createJobPostings(options: {
         }
         case 'import': {
           const { workspaceFile, source, sweep } = request;
+          if (source === 'map') return importMap(turn, signal);
           return workspaceFile === undefined
             ? importAlerts(turn, signal)
             : importFile(turn, { workspaceFile, source, sweep }, signal);

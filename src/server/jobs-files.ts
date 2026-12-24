@@ -1,5 +1,5 @@
 import { programmeLine, type JobProfile } from '../shared/jobs.ts';
-import { scanPlaces, scanTitles } from './job-scan-filters.ts';
+import { scanCountries, scanPlaces, scanTitles } from './job-scan-filters.ts';
 import { jobUrlKey } from './job-urls.ts';
 
 export type ScanPage = { url: string; company: string; enabled: boolean };
@@ -161,6 +161,17 @@ export function scanConfig(
     ...(hasRoles(profile, portals) ? {} : { job_boards: [] }),
     tracked_companies: trackedCompanies(portals, pages),
     index: 'off',
+  };
+}
+
+export function mapFilters(profile: JobProfile, portals: Record<string, unknown>) {
+  const own = portals.title_filter as { positive?: unknown; negative?: unknown } | undefined;
+  const words = (value: unknown) =>
+    (Array.isArray(value) ? value : []).filter((entry) => typeof entry === 'string');
+  return {
+    titles: words(own?.positive).length ? words(own?.positive) : scanTitles(profile.targetRoles),
+    unwanted: words(own?.negative),
+    countries: scanCountries(profile.regions, profile.location),
   };
 }
 

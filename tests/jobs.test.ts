@@ -933,6 +933,7 @@ test(
         ) => Promise<boolean>;
         automatic?: Automatic;
         jobTexts?: import('../src/ports/job-sources.ts').JobTexts;
+        jobMap?: import('../src/ports/job-sources.ts').JobMap;
         continueChat?: (text: string, sessionId: string) => Promise<'sent' | 'waiting' | 'empty'>;
       } = {},
     ) => {
@@ -7834,20 +7835,22 @@ test(
             for (const place of [
               'Egypt',
               'Cairo',
-              'Remote',
+              'exact:Remote',
               'Anywhere',
               'Middle East',
               'Africa',
               'EMEA',
             ])
               assert.ok(egypt.includes(place), place);
-            for (const place of ['Europe', 'Berlin', 'Latin America', 'APAC'])
+            for (const place of ['Remote', 'Europe', 'Berlin', 'Latin America', 'APAC'])
               assert.ok(!egypt.includes(place));
             assert.ok(scanPlaces(['Remote'], 'Synthetic City, Brazil').includes('Latin America'));
             assert.ok(scanPlaces(['uk']).includes('Europe'));
             assert.deepEqual(scanPlaces(['Synthetic City']), [
               'Synthetic City',
-              'Remote',
+              'exact:Remote',
+              'exact:Fully Remote',
+              'exact:100% Remote',
               'Anywhere',
               'Worldwide',
               'Global',
@@ -7864,6 +7867,100 @@ test(
             assert.deepEqual(scanTitles(['Engineer']), ['Engineer']);
           },
         );
+
+        await t.test('the career-ops Map is asked only when the owner turns it on', async () => {
+          const { createJobMap } = await import('../src/providers/public-web/job-map.ts');
+          const asked: Array<Record<string, unknown>> = [];
+          let status = 200;
+          const s = owner('synthetic-owner-map', false, {
+            jobMap: createJobMap({
+              gap: 0,
+              fetch: (async (address: string, init: RequestInit) => {
+                assert.equal(address, 'https://mcp.career-ops.org/mcp');
+                assert.equal(init.redirect, 'error');
+                const { params } = JSON.parse(String(init.body));
+                asked.push(params.arguments);
+                const second = params.arguments.cursor === 'next';
+                return new Response(
+                  JSON.stringify({
+                    result: {
+                      structuredContent: {
+                        results: second
+                          ? [
+                              {
+                                title: 'Data Analyst II',
+                                url: 'https://careers.map-example.com/jobs/2',
+                                employer: { name: 'Map Example' },
+                                locations: ['Cairo', 'Giza'],
+                              },
+                            ]
+                          : [
+                              {
+                                title: 'Data Analyst',
+                                url: 'https://careers.map-example.com/jobs/1',
+                                employer: { name: 'Map Example' },
+                                locations: ['Worldwide, Remote'],
+                                posted_on: '2026-12-01',
+                              },
+                              {
+                                title: 'Driver for Data Analyst teams’ guests',
+                                url: 'javascript:alert(1)',
+                              },
+                              { title: 'Driver', url: 'https://careers.map-example.com/jobs/3' },
+                            ],
+                        ...(second ? {} : { next_cursor: 'next' }),
+                      },
+                    },
+                  }),
+                  { status },
+                );
+              }) as typeof fetch,
+            }),
+          });
+          await s.app.ready();
+          await settle(s, {
+            name: 'Synthetic Private Person',
+            targetRoles: ['Data Analyst'],
+            regions: ['Egypt', 'Remote'],
+          });
+          const here = await turn(s, 'user');
+          const search = { action: 'import', source: 'map' };
+          await assert.rejects(s.jobs.execute(here, search), /off on the Sources tab/);
+          await assert.rejects(
+            s.jobs.execute(await turn(s, 'schedule'), {
+              action: 'source_update',
+              switches: { map: true },
+            }),
+            /Only work started by an owner message/,
+          );
+          assert.equal(asked.length, 0);
+          await s.jobs.execute(here, { action: 'source_update', switches: { map: true } });
+          const first = records(await s.jobs.execute(here, search));
+          assert.deepEqual([first.new, first.otherTitles], [2, 1]);
+          assert.deepEqual(
+            asked.map(({ first_seen_since, ...rest }) => [typeof first_seen_since, rest]),
+            [
+              ['string', { query: 'data* analyst*', candidate_country: 'EG', limit: 50 }],
+              [
+                'string',
+                { query: 'data* analyst*', candidate_country: 'EG', limit: 50, cursor: 'next' },
+              ],
+            ],
+          );
+          assert.doesNotMatch(JSON.stringify(asked), /Private Person/);
+          const lastRun = async () =>
+            (await body('GET', '/api/jobs/sources', undefined, s)).switches.find(
+              (entry: { key: string }) => entry.key === 'map',
+            ).lastRunAt;
+          const ran = await lastRun();
+          assert.ok(ran);
+          assert.equal(records(await s.jobs.execute(here, search)).new, 0);
+          assert.ok(String(asked[2]!.first_seen_since) > String(asked[0]!.first_seen_since));
+          status = 503;
+          const before = await lastRun();
+          await assert.rejects(s.jobs.execute(here, search), /answered HTTP 503/);
+          assert.equal(await lastRun(), before);
+        });
 
         await t.test('a careers page added by its link joins the scan', async () => {
           const s = owner('synthetic-owner-s');

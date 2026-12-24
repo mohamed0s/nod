@@ -51,22 +51,42 @@ const countries = new Map([
   ...Object.entries(aliases),
 ]);
 
-const openToAll = ['Remote', 'Anywhere', 'Worldwide', 'Global'];
+const openToAll = [
+  'exact:Remote',
+  'exact:Fully Remote',
+  'exact:100% Remote',
+  'Anywhere',
+  'Worldwide',
+  'Global',
+];
 
 const mainCities = (code: string) =>
   ((new Intl.Locale(`und-${code}`) as { getTimeZones?(): string[] }).getTimeZones?.() ?? [])
     .map((zone) => zone.split('/'))
     .flatMap((parts) => (parts.length === 2 ? parts[1]!.replaceAll('_', ' ') : []));
 
+export function scanCountries(regions: string[], home = '') {
+  return [
+    ...new Set(
+      [...regions, ...home.split(/[,/·|]/)].flatMap((place) => countries.get(fold(place)) ?? []),
+    ),
+  ];
+}
+
 export function scanPlaces(regions: string[], home = '') {
-  const codes = [...regions, ...home.split(/[,/·|]/)].flatMap(
-    (place) => countries.get(fold(place)) ?? [],
-  );
+  const codes = scanCountries(regions, home);
   const wider = areas
     .filter(([, list]) => codes.some((code) => list.split(' ').includes(code)))
     .flatMap(([labels]) => labels);
   const own = codes.flatMap((code) => [countryNames.of(code) ?? code, ...mainCities(code)]);
-  return [...new Set([...regions, ...own, ...openToAll, ...wider])];
+  return [
+    ...new Set([
+      ...regions.filter((region) => fold(region) !== 'remote'),
+      ...own,
+      ...openToAll,
+      ...wider,
+    ]),
+  ];
 }
 
 const jobWords = new Set(
@@ -91,4 +111,40 @@ export function scanTitles(roles: string[]) {
       }),
     ),
   ];
+}
+
+function titleWords(title: string) {
+  return fold(title.replace(/^(?:word|stem|exact):/i, ''))
+    .split(/\s+\+\s+|\s+/)
+    .filter(Boolean);
+}
+
+export function mapSearches(titles: string[]) {
+  const wanted = titles.map(titleWords).filter((words) => words.length);
+  const widest = wanted.filter(
+    (words, index) =>
+      !wanted.some(
+        (other, at) =>
+          at !== index &&
+          other.every((word) => words.includes(word)) &&
+          (other.length < words.length || at < index),
+      ),
+  );
+  return widest.map((words) =>
+    words
+      .map((word) => (word.length > 3 && /[\p{L}\p{N}]$/u.test(word) ? `${word}*` : word))
+      .join(' '),
+  );
+}
+
+export function titleFits(title: string, wanted: string[], unwanted: string[] = []) {
+  const text = fold(title);
+  const parts = new Set(text.split(/[^\p{L}\p{N}+#.]+/u));
+  const holds = (words: string[]) =>
+    words.length > 0 &&
+    words.every((word) => (word.length > 3 ? text.includes(word) : parts.has(word)));
+  return (
+    wanted.some((entry) => holds(titleWords(entry))) &&
+    !unwanted.some((entry) => holds(titleWords(entry)))
+  );
 }

@@ -137,6 +137,7 @@ import { createFeedbackLog } from './feedback-log.ts';
 import { createFeedbackRedactor } from './feedback-redaction.ts';
 import { withFailureLog, type FailureLogSink } from './failure-log.ts';
 import { createPublicLinkPreviewProvider } from '../providers/public-web/link-preview.ts';
+import { createJobMap } from '../providers/public-web/job-map.ts';
 import { createJobTexts } from '../providers/public-web/job-text.ts';
 import { createTelegramChannels } from '../providers/public-web/telegram-channel.ts';
 import { createGoogleFlights } from '../providers/google-flights.ts';
@@ -1553,6 +1554,7 @@ async function initializeApplication(
     withTurnLock: (turnId, operation, signal) =>
       withTurnLock(signal ? { turnId, signal } : turnId, operation),
     telegram: createTelegramChannels(),
+    jobMap: createJobMap(),
     jobTexts: createJobTexts(),
     curator,
     mailboxes: async () =>

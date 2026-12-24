@@ -51,6 +51,10 @@ const switchLabels: Record<JobSwitch, { label: string; hint: string }> = {
     label: 'Weekly sweep of Greenhouse, Lever and Ashby',
     hint: 'Reads every company those services list publicly, once a week. It takes a while.',
   },
+  map: {
+    label: 'The career-ops Map',
+    hint: 'A shared list of over 2 million jobs from employers’ own job boards. Nod asks it for new jobs open to people in your country. It sends career-ops your target roles and country, never your CV or name.',
+  },
   email: {
     label: 'Job-alert emails',
     hint: 'Nod reads recent job alerts in the Gmail account chosen under Job mail, or in your only connected one. It never opens their links to import them.',

@@ -70,6 +70,7 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 | Company career sites and job boards | career-ops scans the companies you follow and a few remote job boards through their public APIs, such as Greenhouse, Lever and Ashby. Your target roles and regions decide which postings it keeps |
 | Careers pages you add               | In the same scan: through the hiring system's public API when career-ops knows it, otherwise Nod reads the page itself, without signing in                                                         |
 | Weekly sweep (off at first)         | career-ops reads every company that Greenhouse, Lever and Ashby list publicly, once a week                                                                                                         |
+| The career-ops Map (off at first)   | Nod's server asks [career-ops' shared list](#the-career-ops-map) of over 2 million jobs for new ones open to people in your country                                                                |
 | Telegram channels                   | Nod reads the public web preview of each channel you add (`t.me/s/<channel>`), without signing in, and remembers the last post it read                                                             |
 | Job-alert emails                    | Nod's server reads recent [job alerts in your Gmail](#job-alert-emails), once each, and takes only the title, company, place and link of each job                                                  |
 | Boards without an API               | Nod's own browser, on search result pages only, without signing in                                                                                                                                 |
@@ -77,7 +78,7 @@ Nod looks for jobs in the sources that are on, on the **Sources** tab:
 A scan keeps a posting when both match:
 
 - **Its title** contains one of your target roles, or a looser form of it: "DevOps Engineer" also finds "DevOps Specialist", and "Cloud Engineer" also finds "Cloud Security Engineer". Add the other names of your work as roles too, such as Site Reliability Engineer.
-- **Its place** is one of your regions, a main city of your country, a wider area that contains your country, such as EMEA or the Middle East, or open to everyone. Remote jobs name who may apply as their place, so "US only" is left out. When a job names only a smaller town, add that town to your regions.
+- **Its place** is one of your regions, a main city of your country, a wider area that contains your country, such as EMEA or the Middle East, or open to everyone. Remote jobs name who may apply as their place, so "Remote, US only" is left out. When a job names only a smaller town, add that town to your regions.
 
 The job boards in the scan list mostly remote jobs at foreign companies. For local jobs, add your country's job boards and employers under **Careers pages**: a job board's search results work as a page too.
 
@@ -88,6 +89,17 @@ Nod saves only links to public `http` and `https` addresses. A posting saved ear
 The same job from two sources shows once, with both sources: Nod matches postings by their link and by company, title and place.
 
 When a posting's link is on a site your rules tell Nod to avoid, Nod doesn't open it. It looks for the same job on the company's own careers page instead, and otherwise scores it from what the alert says.
+
+### The career-ops Map
+
+[The Map](https://career-ops.org/map) is a list of jobs from the job boards of more than 50,000 employers, kept by the career-ops project. Turn it on with **The career-ops Map** on the **Sources** tab, or ask Nod to. It finds local jobs that the remote job boards don't have, and employers you don't follow.
+
+- **What it sends:** the words of your target roles, your country and the date to search from, to `mcp.career-ops.org`. Never your CV, name, profile or applications. Like any website, that server sees your internet address. The project says it doesn't store your searches: see its [privacy notice](https://career-ops.org/privacy#index-server).
+- **What it needs:** a target role, and a country in your profile's regions or location.
+- **How far back:** the last 30 days the first time, then what is new since the last run.
+- **Which jobs:** the ones whose title matches a target role and that people in your country can apply for, remote ones included.
+
+While it's off, Nod sends the Map nothing. career-ops' own scans never use it.
 
 ### Job-alert emails
 
@@ -351,7 +363,7 @@ These records are your own private data, so most changes skip the [trust check](
 
 - Your CVs, profile and templates are saved in Nod's database on your computer, never in the code or on GitHub.
 - Nod copies them as files into its workspace, under `shared/career-ops`, so career-ops can read them. Nod rewrites a file when its record changes and removes it when it no longer applies, for example when the main CV has no text yet.
-- career-ops runs only scripts that don't call a model. Nod's model keys never enter the workspace. Its scans run without the options that open posting pages in a browser, and without the career-ops Map, which would send your search filters to career-ops' own server.
+- career-ops runs only scripts that don't call a model. Nod's model keys never enter the workspace. Its scans run without the options that open posting pages in a browser. Your target roles and country go to career-ops' own server only while [the career-ops Map](#the-career-ops-map) is on.
 - Your postings, channels and switches are saved in Nod's database too. Nod's server reads Telegram channels and [job-alert emails](#job-alert-emails) itself. From an alert it keeps only each job's title, company, place, link and date, and the email's ID so that it isn't read twice; the conversation gets only counts. The links in alerts are saved, never opened to import them.
 - People you invited are saved in Nod's database with their name, headline, company, status and profile link. Their profile and message links are only shown for you to open; nothing Nod runs opens or fetches them, or contacts LinkedIn.
 - To show whether one of your rules lets Nod apply by itself, Nod sends your rules to your small model once each time they change, and keeps only the answer.

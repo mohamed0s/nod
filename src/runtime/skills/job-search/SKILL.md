@@ -51,13 +51,14 @@ The owner's job search lives in Nod. Postgres holds the records, and the `jobs` 
 **Postings and sources**
 
 - `import {source: 'email', sweep?}` makes Nod read the owner's recent job-alert emails in Gmail itself, each once, and returns only counts: read the new postings with `list {scored: 'none'}`.
+- `import {source: 'map'}` makes Nod ask the career-ops Map for new jobs open to people in the profile's countries, while its switch is on, and returns the new postings.
 - `import {workspaceFile, source, sweep?}` adds postings from a file. Source `career-ops` reads data/scan-history.tsv, `email` reads a JSON array of alert emails another source saved {id, from, subject, date, html or text}, and `web` reads a JSON array of {url, title, company, location, postedAt, summary}. It drops duplicates by link and by company, title and place, and returns counts and only the new postings. `sweep: true` is for the weekly `scan:full` import and records when the sweep last ran.
 - `telegram {channel?}` reads the new posts of the saved public channels and imports them.
 - `list {status?, minScore?, scored?, source?, sinceHours?, limit?}` reads postings, best score first. Status defaults to new; `scored: 'none'` lists unchecked ones.
 - `posting_update {postings: [{id, score?, check?, summary?, status?, programme?, track?, appliedAt?, applicationRef?}]}` saves short checks (`check: 'short'`) and full scores (`check: 'full'`), a one-line summary, the status (new, shortlisted, skipped or applied), and the programme and track a posting belongs to. Status applied, with appliedAt and the site's applicationRef, records a submitted application, only in the owner's work or in that company's own apply task.
 - `cv_tailored {postingId}` saves the tailored CV PDF made at shared/career-ops/output/tailored-<postingId>.pdf, linked to that posting and never as a CV of its own, in the same work only. It returns uploadFile, the copy to upload on the company's form.
 - `sources {}` reads the Telegram channels, the careers pages the owner added and which scanners are on, with each switch's lastRunAt and sweepDue (true when `scan:full` is on and its last sweep was 7 or more days ago).
-- `source_update {telegram?: {add?, remove?}, pages?: {add?: [{url, company?}], remove?: [url]}, switches?: {scan?, 'scan:full'?, email?}}` changes them, only in the owner's work.
+- `source_update {telegram?: {add?, remove?}, pages?: {add?: [{url, company?}], remove?: [url]}, switches?: {scan?, 'scan:full'?, map?, email?}}` changes them, only in the owner's work.
 
 **Companies, people and messages**
 
