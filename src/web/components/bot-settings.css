@@ -177,6 +177,12 @@ button.panel-row-head {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.panel-row-note {
+  margin: 0;
+  padding: 0 14px 12px;
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+}
 .panel-remove {
   align-self: center;
   padding: 4px 8px;

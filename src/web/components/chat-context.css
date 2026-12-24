@@ -15,12 +15,6 @@
 .context-ring circle + circle {
   stroke: var(--color-text-tertiary);
 }
-.panel-row-note {
-  margin: 0;
-  padding: 0 14px 12px;
-  color: var(--color-text-tertiary);
-  font-size: 13px;
-}
 @media (max-width: 760px) {
   .chat-pill:has(.chat-pill-work) .context-ring {
     display: none;

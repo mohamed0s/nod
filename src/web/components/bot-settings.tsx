@@ -22,7 +22,7 @@ import {
 } from '../ui/ui';
 import { Tabs } from '../ui/tabs';
 import { PanelWork, type WorkView } from './bot-work';
-import { ContextRow } from './chat-context';
+import { useContextPercent } from './chat-context';
 import { RemoveBotDialog } from './remove-bot-dialog';
 import './bot-settings.css';
 import './emoji-picker.css';
@@ -642,6 +642,29 @@ function RemoveBotLink({ bot }: { bot: Bot }) {
       </button>
       {open && <RemoveBotDialog bot={bot} onClose={() => setOpen(false)} />}
     </>
+  );
+}
+
+function ContextRow({ chatId, bot }: { chatId?: string; bot?: Bot }) {
+  const percent = useContextPercent(chatId, bot);
+  if (percent === undefined) return null;
+  return (
+    <div className="panel-row">
+      <div className="panel-row-head panel-row-still">
+        <span>Context</span>
+        <span className="panel-row-value">{percent}% full</span>
+      </div>
+      <p className="panel-row-note">
+        At 100%, older messages are summed up and the chat goes on. They stay in the chat and in
+        search.
+        {!bot && (
+          <>
+            {' '}
+            Send <code>/clear</code> to start fresh.
+          </>
+        )}
+      </p>
+    </div>
   );
 }
 
