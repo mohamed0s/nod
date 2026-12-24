@@ -65,9 +65,14 @@
 }
 .sidebar-rail .bot-top {
   position: static;
+  flex-wrap: wrap;
   justify-content: center;
   margin: 0 0 4px;
   padding: 0;
+}
+.sidebar-rail .bot-top-fold {
+  order: -1;
+  margin-inline: 14px;
 }
 .is-resizing-sidebar .sidebar {
   transition: none;
@@ -620,6 +625,9 @@
   }
   .bot-brand > .bot-dot,
   .bot-divider {
+    display: none;
+  }
+  .bot-top .bot-top-fold {
     display: none;
   }
   .bot-top {

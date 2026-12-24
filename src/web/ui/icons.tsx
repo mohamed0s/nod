@@ -146,11 +146,6 @@ const drawMousePointer: IconDrawing = {
     'M1.293 3.673c-.377-1.442.938-2.757 2.38-2.38l10.36 2.71c1.876.49 1.963 3.123.123 3.736L9.343 9.343l-1.604 4.813c-.613 1.84-3.246 1.753-3.737-.123z',
 };
 
-const drawSidebarLeft: IconDrawing = {
-  outline16: 'M15.5 14.75H.5V1.25h15zm-9.25-1.5H14V2.75H6.25zm-4.25 0h2.75V2.75H2z',
-  solid16: 'M4.5 1.25v13.5h-4V1.25zm11 13.5H6V1.25h9.5z',
-};
-
 export const ArrowRight = n8nIcon({
   outline16: 'M15.56 8 8 15.56 6.94 14.5l5.75-5.75H.75v-1.5h11.94L6.94 1.5 8 .44z',
   solid16: 'M15.768 8 8 15.768 6.232 14l4.75-4.75H.75v-2.5h10.232L6.232 2 8 .232z',
@@ -327,8 +322,6 @@ export const Minus = n8nIcon({
 });
 export const MousePointer2 = n8nIcon(drawMousePointer);
 export const MousePointerClick = n8nIcon(drawMousePointer);
-export const PanelLeftClose = n8nIcon(drawSidebarLeft);
-export const PanelLeftOpen = n8nIcon(drawSidebarLeft);
 export const Power = n8nIcon({
   outline16:
     'M12.549 1.935A6.77 6.77 0 0 1 15.5 7.526v1.448a6.777 6.777 0 0 1-6.776 6.776H7.276A6.777 6.777 0 0 1 .5 8.974V7.526a6.77 6.77 0 0 1 2.95-5.591l.9 1.2A5.27 5.27 0 0 0 2 7.526v1.448a5.277 5.277 0 0 0 5.276 5.276h1.448A5.277 5.277 0 0 0 14 8.974V7.526a5.27 5.27 0 0 0-2.352-4.391zM8.75 8.75h-1.5V0h1.5z',

@@ -368,3 +368,7 @@ export const drawWorkflow: IconDrawing = {
   solid12:
     'M8.375.85a3.026 3.026 0 0 1 0 6.05h-4.75a1.224 1.224 0 1 0 0 2.45H6.9v1.8H3.625a3.026 3.026 0 0 1 0-6.05h4.75a1.225 1.225 0 1 0 0-2.45H4.85V.85zM11.1 11.1H8.6V8.6h2.5zM1.979.605a1.375 1.375 0 1 1 0 2.75 1.375 1.375 0 0 1 0-2.75',
 };
+export const drawSidebarLeft: IconDrawing = {
+  outline16: 'M15.5 14.75H.5V1.25h15zm-9.25-1.5H14V2.75H6.25zm-4.25 0h2.75V2.75H2z',
+  solid16: 'M4.5 1.25v13.5h-4V1.25zm11 13.5H6V1.25h9.5z',
+};

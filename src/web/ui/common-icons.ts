@@ -51,6 +51,7 @@ export const Paperclip = n8nIcon(drawings.drawPaperclip);
 export const PenLine = n8nIcon(drawings.drawPencil);
 export const Pencil = n8nIcon(drawings.drawPencil);
 export const Play = n8nIcon(drawings.drawPlay);
+export const PanelLeft = n8nIcon(drawings.drawSidebarLeft);
 export const Plus = n8nIcon(drawings.drawPlus);
 export const RotateCcw = n8nIcon(drawings.drawArrowsCcw);
 export const Search = n8nIcon(drawings.drawMagnifyingGlass);

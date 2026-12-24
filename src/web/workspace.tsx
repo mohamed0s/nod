@@ -370,6 +370,7 @@ export default function WorkspaceView({
                 navigate(next);
               }}
               onSettings={(trigger) => account.onSettings('General', trigger)}
+              onToggle={toggleSidebar}
               rail={panelHidden}
             />
           }

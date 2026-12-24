@@ -24,6 +24,7 @@ import {
   FileText,
   ListChecks,
   LoaderCircle,
+  PanelLeft,
   Plus,
   Send,
   Settings,
@@ -286,6 +287,7 @@ export function BotNav({
   unread,
   onNavigate,
   onSettings,
+  onToggle,
   rail = false,
 }: {
   bots: Bot[];
@@ -299,6 +301,7 @@ export function BotNav({
   unread(bot: Bot): boolean;
   onNavigate(path: string): void;
   onSettings(trigger: HTMLElement): void;
+  onToggle(): void;
   rail?: boolean;
 }) {
   const known = useRef<Set<string> | null>(null);
@@ -364,6 +367,17 @@ export function BotNav({
           <Plus size={16} aria-hidden="true" />
         </Button>
         {bots.some((bot) => !bot.room) && <NewRoomButton />}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="bot-top-fold"
+          aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={rail ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-expanded={!rail}
+          onClick={onToggle}
+        >
+          <PanelLeft size={16} aria-hidden="true" />
+        </Button>
       </div>
       <Tooltip
         content={rail ? 'Nod' : undefined}
