@@ -5148,7 +5148,7 @@ test(
         await addPerson(rem, 'uma-example', 'Quiet Example', { id: uma.id, status: 'replied' });
         assert.equal(await follow(uma), 'waiting');
         await db.pool.query(
-          "UPDATE job_people SET replied_at=now()-interval '4 days',follow_up_at=now()-interval '5 days' WHERE id=$1",
+          "UPDATE job_people SET replied_at=now()-interval '4 days 1 minute',follow_up_at=now()-interval '5 days' WHERE id=$1",
           [uma.id],
         );
         assert.equal((await check()).length, 1);
