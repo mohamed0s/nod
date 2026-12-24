@@ -402,14 +402,14 @@ function lazyPiModelBackend(): ModelBackend {
         throw error;
       }));
   return {
-    connectKey: (provider, credential) =>
+    connectKey: (provider, credential, saved) =>
       load().then((backend) => {
         if (!backend.connectKey) throw new Error('Key connection is unavailable.');
-        return backend.connectKey(provider, credential);
+        return backend.connectKey(provider, credential, saved);
       }),
     signIn: (input) => load().then((backend) => backend.signIn(input)),
-    catalog: (provider, method, credential) =>
-      load().then((backend) => backend.catalog(provider, method, credential)),
+    catalog: (provider, method, credential, saved) =>
+      load().then((backend) => backend.catalog(provider, method, credential, saved)),
     authorize: authorizeOpenRouter,
     exchange: (provider, secret, callback) =>
       load().then((backend) => backend.exchange(provider, secret, callback)),
@@ -954,6 +954,7 @@ export async function createApplication(
     channels?: boolean;
     heartbeat?: boolean;
     rateLimit?: boolean;
+    modelRefresh?: boolean;
     starting?: (step: string) => void;
   } = {},
 ) {
@@ -989,6 +990,7 @@ async function initializeApplication(
     channels?: boolean;
     heartbeat?: boolean;
     rateLimit?: boolean;
+    modelRefresh?: boolean;
     starting?: (step: string) => void;
   },
   diagnostics: {
@@ -4092,6 +4094,7 @@ async function initializeApplication(
       clearTimeout(timer);
     }
   }
+  if (options.modelRefresh) adapters.models?.startCatalogRefresh();
   app.addHook('onReady', async () => {
     void discovered.servers().catch((error) => logFailure('mcp_tool_list_preload', error));
     return activity.start();

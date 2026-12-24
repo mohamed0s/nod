@@ -151,11 +151,10 @@ export function createBotRooms(options: {
   }
 
   async function leave(client: PoolClient, threadId: string, roomId: string, sessionId?: string) {
-    const { browsers } = await cancelTurns(
-      client,
-      threadId,
-      sessionId ? { sessionId } : { botId: roomId },
-    );
+    const { browsers } = await cancelTurns(client, threadId, {
+      ...(sessionId ? { sessionId } : { botId: roomId }),
+      reason: 'bot_removed',
+    });
     await client.query(
       `UPDATE approvals a SET status='expired' FROM turns u WHERE u.id=a.turn_id AND u.owner_id=a.owner_id
          AND a.owner_id=$1 AND a.status='pending' AND u.bot_room_id=$2 AND ($3::uuid IS NULL OR u.session_id=$3)`,
