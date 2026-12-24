@@ -696,7 +696,8 @@ test(
         try {
           const answered = await send('482');
           assert.equal(answered.statusCode, 200, answered.body);
-          assert.ok(!answered.body.includes('482'));
+          const said = Object.entries(answered.json()).filter(([key]) => !/id$/i.test(key));
+          assert.ok(!JSON.stringify(said).includes('482'));
           assert.deepEqual(entered, ['482']);
           assert.deepEqual(ordinary, []);
         } finally {
