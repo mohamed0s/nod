@@ -130,7 +130,6 @@ type ConnectionRow = {
   inbox_claim_id: string | null;
   inbox_checked_at: Date | null;
   inbox_failed: boolean;
-  inbox_reconnect_required: boolean;
   writing_style_pending: EmailAccount | null;
   account_name: string | null;
   account_email: string | null;
@@ -278,7 +277,7 @@ export async function initializeIntegrationSchema(pool: Pool) {
       ADD COLUMN IF NOT EXISTS replaces_connection_id uuid,
       ADD COLUMN IF NOT EXISTS inbox_poll_at timestamptz, ADD COLUMN IF NOT EXISTS inbox_claim_id text,
       ADD COLUMN IF NOT EXISTS inbox_checked_at timestamptz, ADD COLUMN IF NOT EXISTS inbox_failed boolean NOT NULL DEFAULT false,
-      ADD COLUMN IF NOT EXISTS inbox_reconnect_required boolean NOT NULL DEFAULT false,
+      DROP COLUMN IF EXISTS inbox_reconnect_required,
       ADD COLUMN IF NOT EXISTS writing_style_pending jsonb,
       ADD COLUMN IF NOT EXISTS activity_token text,
       ADD COLUMN IF NOT EXISTS activity_failed boolean NOT NULL DEFAULT false,
@@ -800,10 +799,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
           new Date(row.inbox_checked_at).getTime() > Date.now() - 360_000,
         );
         const triggersActive = Boolean(
-          active &&
-          requested &&
-          !row?.inbox_reconnect_required &&
-          ((row?.triggers_enabled && row.trigger_id) || pollingActive),
+          active && requested && ((row?.triggers_enabled && row.trigger_id) || pollingActive),
         );
         result.push({
           slug,
@@ -820,8 +816,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
           ...(row
             ? {
                 disconnectPending: row.revoked,
-                reconnectRequired:
-                  changed || row.inbox_reconnect_required || (!row.revoked && !row.account_active),
+                reconnectRequired: changed || (!row.revoked && !row.account_active),
                 canReconnect: Boolean(
                   !row.revoked &&
                   provider.configured &&
@@ -847,11 +842,9 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
           supportsTriggers: supported,
           description: changed
             ? "Nod's app connection settings changed since this account was connected. Connect it again to use it."
-            : row?.inbox_reconnect_required
-              ? 'Inbox history expired. Reconnect this account to resume new email updates. Review the missing interval separately; reconnecting does not recover it.'
-              : row && !row.revoked && !row.account_active
-                ? 'This account is inactive. Reconnect it to use it again.'
-                : service.description,
+            : row && !row.revoked && !row.account_active
+              ? 'This account is inactive. Reconnect it to use it again.'
+              : service.description,
         });
       }
     }
@@ -1419,7 +1412,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
           `UPDATE app_connections SET account_id=$4,pending_account_id=NULL,pending_account_email=NULL,pending_auth_config_id=NULL,
            callback_hash=NULL,callback_claim_id=NULL,callback_verifier=NULL,callback_expires=NULL,setup_link_hash=NULL,replaces_connection_id=NULL,account_active=true,account_checked_at=now(),account_name=$2,account_email=$3,
            trigger_id=NULL,triggers_enabled=false,watch_attempted=false,watch_attempted_at=NULL,watch_failures=0,watch_retry_at=NULL,
-           watch_revision=watch_revision+1,inbox_cursor=NULL,inbox_poll_at=NULL,inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false,inbox_reconnect_required=false,
+           watch_revision=watch_revision+1,inbox_cursor=NULL,inbox_poll_at=NULL,inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false,
            provider_id=$5,configuration_id=$6,turn_id=$7 WHERE id=$1 AND owner_id=$8`,
           [
             connectedId,
@@ -1455,10 +1448,10 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
             row.configuration_id,
           ],
         );
-        if (existing.rows[0].revoked || existing.rows[0].inbox_reconnect_required) {
+        if (existing.rows[0].revoked) {
           await client.query(
             `UPDATE app_connections SET watch_revision=watch_revision+1,inbox_cursor=NULL,inbox_poll_at=NULL,
-             inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false,inbox_reconnect_required=false WHERE id=$1`,
+             inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false WHERE id=$1`,
             [connectedId],
           );
           await client.query(
@@ -1507,7 +1500,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
       await client.query(
         `UPDATE app_connections SET revoked=true,triggers_enabled=false,watch_requested=false,writing_style_pending=NULL,
          callback_hash=NULL,callback_claim_id=NULL,callback_verifier=NULL,callback_expires=NULL,setup_link_hash=NULL,pending_account_email=NULL,pending_auth_config_id=NULL,
-         watch_revision=watch_revision+1,inbox_cursor=NULL,inbox_poll_at=NULL,inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false,inbox_reconnect_required=false
+         watch_revision=watch_revision+1,inbox_cursor=NULL,inbox_poll_at=NULL,inbox_claim_id=NULL,inbox_checked_at=NULL,inbox_failed=false
          WHERE id=$1 AND owner_id=$2 AND provider_id=$3`,
         [row.id, configuredOwner, row.provider_id],
       );
@@ -2215,11 +2208,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
       )
       .map((row) => {
         const reader = activityReader(row.slug)!;
-        const native =
-          inboxPolled(row.slug) &&
-          row.watch_requested &&
-          !row.inbox_failed &&
-          !row.inbox_reconnect_required;
+        const native = inboxPolled(row.slug) && row.watch_requested && !row.inbox_failed;
         const checked = Boolean(reader.changeToken);
         return {
           connectionId: row.id,
@@ -2242,7 +2231,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
       row.watch_requested &&
       !row.revoked &&
       configurationMatches(row) &&
-      ((inboxPolled(row.slug) && !row.inbox_failed && !row.inbox_reconnect_required) ||
+      ((inboxPolled(row.slug) && !row.inbox_failed) ||
         (activityReader(row.slug)?.changeToken && !row.activity_failed) ||
         (row.triggers_enabled && row.trigger_id))
     );
@@ -2415,7 +2404,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     if (polling) return only ? polling.then(() => pollInboxes(only)) : polling;
     polling = (async () => {
       const due = `SELECT id FROM app_connections WHERE owner_id=$1 AND provider_id=$2 AND slug='gmail'
-         AND watch_requested AND account_active AND NOT revoked AND NOT inbox_reconnect_required AND account_id IS NOT NULL
+         AND watch_requested AND account_active AND NOT revoked AND account_id IS NOT NULL
          AND ($3::text IS NULL OR configuration_id=$3)
          AND ($4::uuid[] IS NULL AND (inbox_poll_at IS NULL OR inbox_poll_at<=now()) OR id=ANY($4::uuid[]))
          ORDER BY inbox_poll_at NULLS FIRST LIMIT CASE WHEN $4::uuid[] IS NULL THEN 4 END`;
@@ -2538,8 +2527,9 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
                   ? 60_000
                   : null;
             await pool.query(
-              `WITH failed AS (UPDATE app_connections SET inbox_failed=true,inbox_reconnect_required=$7,
-               inbox_poll_at=CASE WHEN $11::integer IS NULL THEN inbox_poll_at ELSE now()+$11::integer * interval '1 millisecond' END
+              `WITH failed AS (UPDATE app_connections SET inbox_failed=NOT $7,
+               inbox_cursor=CASE WHEN $7 THEN NULL ELSE inbox_cursor END,
+               inbox_poll_at=CASE WHEN $7 THEN NULL WHEN $11::integer IS NULL THEN inbox_poll_at ELSE now()+$11::integer * interval '1 millisecond' END
                WHERE id=$1 AND owner_id=$2 AND provider_id=$3 AND account_id=$4 AND watch_revision=$5 AND inbox_claim_id=$6
                AND watch_requested AND account_active AND NOT revoked
                AND ($10::text IS NULL OR configuration_id=$10) RETURNING id)
@@ -2553,8 +2543,8 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
                 row.watch_revision,
                 row.inbox_claim_id,
                 error instanceof IntegrationInboxCursorExpired,
-                `${providerId}:inbox-expired:${row.id}:${row.watch_revision}`,
-                `Gmail inbox updates need reconnection because the saved history expired. Reconnect this account to resume future updates; the missing interval still needs a separate inbox review. Source connectionId: ${row.id}.`,
+                `${providerId}:inbox-expired:${row.id}:${row.watch_revision}:${new Date().toISOString().slice(0, 10)}`,
+                `Nod was away longer than Gmail keeps its inbox history, so it can't say what arrived in between. New email is watched again from now; the missing interval still needs a separate inbox review. Source connectionId: ${row.id}.`,
                 provider.configurationId ?? null,
                 retryAfterMs,
               ],

@@ -118,7 +118,7 @@ Nod watches Gmail and Google Calendar on its own, prepares useful work privately
 
 How Nod checks:
 
-- **Gmail.** Nod checks for new inbox mail every 15 minutes. If a check is temporarily unavailable, it keeps the messages already found and schedules another check one to five minutes later. Each new message starts a quiet private run that decides whether there's useful work, such as preparing a reply.
+- **Gmail.** Nod checks for new inbox mail every 15 minutes. If a check is temporarily unavailable, it keeps the messages already found and schedules another check one to five minutes later. If Nod was off longer than Gmail keeps its change history, about a week, it watches again from now and notes once that it can't tell what arrived in between. Each new message starts a quiet private run that decides whether there's useful work, such as preparing a reply.
 - **Google Calendar.** Nod checks for changed events every 30 minutes without a model call.
 - **Other connected apps.** No periodic check. A supported app event can start a check. You can still ask Nod to read them in chat or in a schedule.
 

@@ -493,7 +493,7 @@ export async function buildFeedbackReport(options: FeedbackReportOptions) {
     collect(
       'connections',
       `SELECT id,slug,account_id IS NOT NULL AS connected,account_active,revoked,
-       callback_expires>now() AS pending,triggers_enabled,watch_failures,inbox_failed,inbox_reconnect_required,
+       callback_expires>now() AS pending,triggers_enabled,watch_failures,inbox_failed,
        account_checked_at,inbox_checked_at,created_at FROM app_connections
        WHERE owner_id=$1 ORDER BY created_at DESC,id DESC`,
       (row) => ({
@@ -514,8 +514,7 @@ export async function buildFeedbackReport(options: FeedbackReportOptions) {
         watchFailures: amount(row.watch_failures),
         inboxFailed: row.inbox_failed === true,
         reconnectRequired:
-          row.inbox_reconnect_required === true ||
-          (row.connected === true && row.revoked !== true && row.account_active !== true),
+          row.connected === true && row.revoked !== true && row.account_active !== true,
         checkedAgeMs: age(row.account_checked_at),
         inboxCheckedAgeMs: age(row.inbox_checked_at),
       }),
