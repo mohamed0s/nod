@@ -572,6 +572,7 @@ const blockReasons: Record<ChannelBlockReason, string> = {
   message_changed: 'the message changed',
   presentation_unavailable: "Nod couldn't prepare the message",
   thread_changed: 'the conversation changed',
+  copy_expired: 'the message waited too long',
 };
 
 function deliveryText(delivery: ScheduleRun['delivery']) {

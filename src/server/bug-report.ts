@@ -621,6 +621,7 @@ export async function buildFeedbackReport(options: FeedbackReportOptions) {
           'message_changed',
           'reply_window_closed',
           'presentation_unavailable',
+          'copy_expired',
         ]),
         ageMs: age(row.created_at),
         deliveryAgeMs: age(row.updated_at),

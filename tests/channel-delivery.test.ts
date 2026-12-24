@@ -5141,6 +5141,76 @@ test(
 );
 
 test(
+  'results go to a connected chat app when the last used one lost its connection, and never days late',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 15_000 },
+  async (t) => {
+    const { pool, posts, receive, turnOf, reply, create, transport, schedulesFor, run } =
+      await scheduledRunFixture(t);
+    const phone: MessagingTransport['channels'][number] = {
+      id: 'whatsapp',
+      status: 'configured',
+      missing: [],
+      accountId: 'phone',
+      allowedSenderIds: ['333'],
+    };
+    transport.channels.push(phone);
+    const channels = await create();
+    const target = async () => (await channels.ownerChannel()).split(':')[0];
+    try {
+      receive('111', 'owner-wrote-first', 'synthetic-chat');
+      await channels.drain();
+      const poll = transport.poll;
+      transport.poll = async (accept) => {
+        transport.poll = poll;
+        await accept({
+          channelId: 'whatsapp',
+          accountId: 'phone',
+          senderId: '333',
+          messageId: 'owner-wrote-last',
+          threadId: 'synthetic-phone',
+          text: 'Synthetic later request',
+          sentAt: new Date(),
+        });
+      };
+      await channels.drain();
+      assert.equal(await target(), 'whatsapp');
+      Object.assign(phone, {
+        status: 'setup_required',
+        accountId: undefined,
+        allowedSenderIds: [],
+      });
+      assert.equal(await target(), 'telegram');
+      const schedules = await schedulesFor(channels.ownerChannel, channels.paired);
+      await run(schedules, 'Synthetic brief', 'Synthetic result');
+      await channels.drain();
+      assert.deepEqual(
+        posts.map((post) => post.text),
+        ['Synthetic result'],
+      );
+      await pool.query("UPDATE channel_inbox SET created_at=now()-interval '9 days'");
+      const { turn_id: turnId } = await turnOf('owner-wrote-first');
+      const [late, recent] = [randomUUID(), randomUUID()];
+      await reply(turnId, 'Synthetic late update', late, -4 * 86_400);
+      await reply(turnId, 'Synthetic recent update', recent, -2 * 86_400);
+      await channels.drain();
+      assert.deepEqual(
+        posts.map((post) => post.text),
+        ['Synthetic result', 'Synthetic recent update'],
+      );
+      assert.deepEqual(
+        (await pool.query('SELECT state,reason FROM channel_outbox WHERE message_id=$1', [late]))
+          .rows,
+        [{ state: 'blocked', reason: 'copy_expired' }],
+      );
+      transport.channels.splice(0, 1);
+      assert.equal(await target(), 'whatsapp');
+    } finally {
+      await channels.close();
+    }
+  },
+);
+
+test(
   'a web scheduled run is shown as not routed and told in chat only when a channel was paired as it ran',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 15_000 },
   async (t) => {

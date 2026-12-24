@@ -220,6 +220,7 @@ interface OutboxRow extends ChannelIdentity {
   answer_choices: unknown;
   answer_choices_pending: boolean;
   browser_handoff: boolean;
+  created_at: Date;
 }
 const messageSchema = z
   .object({
@@ -263,9 +264,11 @@ export const channelBlockReasons = Object.keys({
   message_changed: true,
   presentation_unavailable: true,
   thread_changed: true,
+  copy_expired: true,
 } satisfies Record<ChannelBlockReason, true>) as ChannelBlockReason[];
 
 const channelNames: Record<string, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp' };
+const longestWaitMs = 3 * 86_400_000;
 
 function conversationChannel(row: ChannelIdentity) {
   const identity = createHash('sha256')
@@ -604,8 +607,13 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     }));
   }
 
+  async function reachableOwner(client: Pool | PoolClient) {
+    const recent = await recentOwners(client, true);
+    return recent.find(permitted) ?? recent[0];
+  }
+
   async function ownerChannel(client: Pool | PoolClient = pool) {
-    return (await recentOwners(client, true))[0]?.channel ?? 'web';
+    return (await reachableOwner(client))?.channel ?? 'web';
   }
 
   function pairedChannels() {
@@ -1537,7 +1545,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       UPDATE channel_outbox SET state='preparing',claim_id=$2,updated_at=now() WHERE message_id=(
         SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[])) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
       ) RETURNING message_id,source_id,presentation
-    ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,m.text,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
+    ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,m.text,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,m.created_at,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
       (SELECT b.name FROM bots b WHERE b.id=COALESCE(m.speaker_bot_id,m.bot_id) AND b.owner_id=m.owner_id) AS speaker,
       EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.handoff_browser_id IS NOT NULL
         AND m.id=(SELECT id FROM messages WHERE turn_id=u.id AND owner_id=u.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff
@@ -1561,9 +1569,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         ? 'message_owner_changed'
         : row.answer_choices && !row.answer_choices_pending
           ? 'question_closed'
-          : permitted(row)
-            ? null
-            : 'channel_access_changed';
+          : !permitted(row)
+            ? 'channel_access_changed'
+            : Date.now() - row.created_at.getTime() > longestWaitMs
+              ? 'copy_expired'
+              : null;
     const replyWindowMs = channels.find((channel) => channel.id === row.provider)?.replyWindowMs;
     if (!reason && replyWindowMs !== undefined) {
       const latest = await pool.query(
@@ -1898,7 +1908,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       [ownerId],
     );
     if (!rows.length) return false;
-    const recent = (await recentOwners(pool, true))[0]?.provider;
+    const recent = (await reachableOwner(pool))?.provider;
     for (const row of rows) {
       const provider = row.provider ?? recent ?? pairedChannels()[0]?.id ?? '';
       const posted = await transaction(async (client) => {
