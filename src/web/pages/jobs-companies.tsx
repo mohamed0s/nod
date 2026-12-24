@@ -29,6 +29,7 @@ import { api, errorMessage, post } from '../lib/api';
 import { copyContent } from '../lib/clipboard';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { replaceNavigation } from '../lib/navigation';
+import { openWork } from '../lib/open-work';
 import { pageDataCache } from '../lib/page-data-cache';
 import { languageName, textDirection } from './jobs-language';
 import { jobsPath, openJobs } from './jobs-address';
@@ -1077,7 +1078,7 @@ function noLuckText(
         company.openPostings > 0,
       );
   if (company.noLuck.choice === 'no_luck')
-    return `You marked it no luck${since ? ` on ${since}` : ''}. Nod opens one chat to apply on the company's own careers site.`;
+    return `You marked it no luck${since ? ` on ${since}` : ''}. Nod starts one task to apply on the company's own careers site.`;
   if (company.noLuck.choice === 'keep_trying')
     return "You're keeping this company open, so Nod doesn't count it as no luck or apply there.";
   if (company.noLuck.value)
@@ -1090,9 +1091,9 @@ const progressLabels = { working: 'working', needs_you: 'needs you', done: 'done
 function applyChatText(chat: JobCompany['applyChat']) {
   if (!chat) return '';
   const who = chat.by === 'rule' ? 'started automatically' : 'ticked';
-  if (chat.state === 'starting') return `Apply chat: ${who} · opening`;
-  if (chat.state === 'lost') return `Apply chat: ${who} · no longer there`;
-  return `Apply chat: ${who} · ${progressLabels[chat.progress ?? 'working']}`;
+  if (chat.state === 'starting') return `Apply task: ${who} · starting`;
+  if (chat.state === 'lost') return `Apply task: ${who} · no longer there`;
+  return `Apply task: ${who} · ${progressLabels[chat.progress ?? 'working']}`;
 }
 
 function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
@@ -1128,21 +1129,21 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
       });
       data.update(() => result.company);
       if (result.apply?.state === 'started')
-        setMessage({ kind: 'info', text: 'Nod opened a chat to apply to this company.' });
+        setMessage({ kind: 'info', text: 'Nod started a task to apply to this company.' });
       else if (result.apply?.state === 'needs_you')
         setMessage({
           kind: 'info',
-          text: 'The apply chat for this company is waiting for your answer, so your tick wasn’t sent there. Answer the question in that chat first.',
+          text: 'The apply task for this company is waiting for your answer, so your tick wasn’t sent there. Answer its question first.',
         });
       else if (result.apply?.state === 'resumed')
         setMessage({
           kind: 'info',
-          text: 'Nod passed your tick to the apply chat it had for this company, and goes on there.',
+          text: 'Nod passed your tick to the apply task it had for this company, which goes on.',
         });
       else if (result.apply?.state === 'failed')
         setMessage({
           kind: 'error',
-          text: `The company is marked no luck, but its apply chat didn't start: ${result.apply.error}`,
+          text: `The company is marked no luck, but its apply task didn't start: ${result.apply.error}`,
         });
     } catch (cause) {
       setMessage({ kind: 'error', text: errorMessage(cause) });
@@ -1305,21 +1306,13 @@ function CompanyDetail({ id, onBack }: { id: string; onBack(): void }) {
         {chat && <p className="jobs-meta">{applyChatText(chat)}</p>}
         <div className="jobs-actions">
           {chat?.state === 'open' && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() =>
-                window.dispatchEvent(
-                  new CustomEvent('nod:open-chat', { detail: { taskId: chat.id } }),
-                )
-              }
-            >
-              Open the apply chat
+            <Button size="sm" variant="secondary" onClick={() => openWork('task', chat.id)}>
+              Open the apply task
             </Button>
           )}
           {ticked && (!chat || chat.state === 'lost') && (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => void choose(true)}>
-              Start the apply chat
+              Start the apply task
             </Button>
           )}
           {company.noLuck.choice === 'auto' && company.noLuck.value && (

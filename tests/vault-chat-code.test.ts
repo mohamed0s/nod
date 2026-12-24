@@ -683,53 +683,7 @@ test(
           );
         },
       );
-      await t.test('a new chat never completes another chat’s security code request', async () => {
-        const { createSpeech } = await import('../src/server/speech.ts');
-        const spoken = await createApp({
-          verification,
-          configuration: () => ({ ...configuration(), llmReady: true }),
-          speech: createSpeech({
-            id: 'fixture',
-            configured: true,
-            transcribe: async () => '482',
-            synthesize: async () => {
-              throw new Error('Unexpected synthetic speech output.');
-            },
-          }),
-        });
-        const boundary = 'synthetic-new-chat-audio';
-        const speak = (message: object) =>
-          spoken.inject({
-            method: 'POST',
-            url: '/api/messages/audio',
-            headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` },
-            payload: Buffer.from(
-              `--${boundary}\r\nContent-Disposition: form-data; name="message"\r\n\r\n${JSON.stringify(message)}\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="voice.webm"\r\nContent-Type: audio/webm\r\n\r\nSynthetic private recording\r\n--${boundary}--\r\n`,
-            ),
-          });
-        const submissions = async () =>
-          (await db.pool.query('SELECT count(*)::int AS count FROM chat_verification_submissions'))
-            .rows[0].count;
-        try {
-          await reset();
-          const { threadId } = await seedPayment();
-          for (const refused of [
-            await send('482', { newChat: true }),
-            await speak({ newChat: true, threadId, clientMessageId: randomUUID() }),
-          ]) {
-            assert.equal(refused.statusCode, 409, refused.body);
-            assert.ok(!refused.body.includes('482'));
-          }
-          assert.equal(await submissions(), 0);
-          assert.deepEqual(ordinary, []);
-          assert.deepEqual(entered, []);
-          assert.equal((await send('482')).statusCode, 200);
-          assert.equal(await submissions(), 1);
-        } finally {
-          await spoken.close();
-        }
-      });
-      await t.test('a code in Main never completes a task chat’s request', async () => {
+      await t.test('a code in the main chat completes the task that asked for it', async () => {
         await reset();
         const asked = await seedPayment();
         const task = randomUUID();
@@ -740,16 +694,11 @@ test(
         );
         await verification.bindQuestion(asked.turnId, asked.messageId);
         try {
-          for (const extra of [{}, { verificationRequestId: asked.paymentId }]) {
-            const refused = await send('482', extra);
-            assert.equal(refused.statusCode, 409, refused.body);
-            assert.ok(!refused.body.includes('482'));
-          }
-          assert.deepEqual(entered, []);
-          assert.deepEqual(ordinary, []);
-          const answered = await send('482', { replyToMessageId: asked.messageId });
+          const answered = await send('482');
           assert.equal(answered.statusCode, 200, answered.body);
+          assert.ok(!answered.body.includes('482'));
           assert.deepEqual(entered, ['482']);
+          assert.deepEqual(ordinary, []);
         } finally {
           await db.pool.query('DELETE FROM tasks WHERE id=$1', [task]);
         }

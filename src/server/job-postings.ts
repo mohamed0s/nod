@@ -710,7 +710,7 @@ export function createJobPostings(options: {
     if (!row) throw failure('Posting not found.', 404);
     if (row.busy)
       throw failure(
-        'The apply chat for this company is still open. Tell Nod there to stop, then delete the posting.',
+        'The apply task for this company is still open. Stop that task, then delete the posting.',
         409,
       );
     await removePostings(client, [id]);
@@ -960,7 +960,7 @@ export function createJobPostings(options: {
         const chat = lineage === 'owner' ? null : await applyChatOf(client, ownerId, turn);
         if (lineage === 'other' && !chat)
           throw failure(
-            "Only work started by an owner message, a schedule, or a company's apply chat can change job postings.",
+            "Only work started by an owner message, a schedule, or a company's apply task can change job postings.",
             403,
           );
         const session = (
@@ -991,12 +991,12 @@ export function createJobPostings(options: {
           const ownChat = Boolean(chat && current.company_id === chat.companyId);
           if (lineage === 'other' && !ownChat)
             throw failure(
-              `The posting ${change.id} belongs to another company. This apply chat changes only its own company's postings.`,
+              `The posting ${change.id} belongs to another company. This apply task changes only its own company's postings.`,
               403,
             );
           if (change.status === 'applied' && lineage !== 'owner' && !ownChat)
             throw failure(
-              "Only work started by an owner message, or the company's own apply chat, can mark a posting applied.",
+              "Only work started by an owner message, or the company's own apply task, can mark a posting applied.",
               403,
             );
           let status = change.status;

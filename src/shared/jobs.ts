@@ -24,7 +24,7 @@ export const jobNumbers = {
   followUpDays: { label: 'Follow up after days without a reply', min: 1, max: 30 },
   'waves.size': { label: 'People in a wave', min: 1, max: 50 },
   'waves.max': { label: 'People a company, at most', min: 1, max: 200 },
-  'applyLimits.daily': { label: 'Apply chats Nod starts by itself a day', min: 0, max: 20 },
+  'applyLimits.daily': { label: 'Apply tasks Nod starts by itself a day', min: 0, max: 20 },
   'applyLimits.perCompany': { label: 'Applications a company, at most', min: 1, max: 10 },
 } as const;
 export type JobNumber = keyof typeof jobNumbers;

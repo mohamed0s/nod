@@ -1,6 +1,6 @@
 # Apply on a company's own site
 
-An apply chat names one company by its id. It starts in one of two ways:
+An apply task names one company by its id. It starts in one of two ways:
 
 - **"Apply for the company I marked no luck"**: the owner ticked **No luck, apply here** on the Jobs page. The tick is their request to apply at this company, and it says to ask before anything is submitted.
 - **"Apply for a company that counts as no luck"**: Nod started this chat by itself, because the company's waves are done and nobody referred the owner. It carries no words from the owner, so only their rules and standing instruction allow anything here.
@@ -15,7 +15,7 @@ With it, the form steps on the company's own site run and the final Submit asks 
 
 ## The careers site
 
-Before your first entry on a site, Nod asks the owner "Apply at this company on this site?", with the exact site. Entry is typing, a key other than Enter, choosing an option, ticking a box, dragging, uploading, a script that changes the page, or a click on anything other than a plain button or link; a button or link click the trust check doesn't count as reading asks too. This comes on top of the trust check, in every apply chat. Their yes lets you use that site for this company from then on: do the step again, and the trust check still decides it. After a no, enter nothing on that site for this company. On a shared job site the site is the part of the address that names the company; when the address names none, such as a short link, open the company's own job page instead.
+Before your first entry on a site, Nod asks the owner "Apply at this company on this site?", with the exact site. Entry is typing, a key other than Enter, choosing an option, ticking a box, dragging, uploading, a script that changes the page, or a click on anything other than a plain button or link; a button or link click the trust check doesn't count as reading asks too. This comes on top of the trust check, in every apply task. Their yes lets you use that site for this company from then on: do the step again, and the trust check still decides it. After a no, enter nothing on that site for this company. On a shared job site the site is the part of the address that names the company; when the address names none, such as a short link, open the company's own job page instead.
 
 ## Steps
 

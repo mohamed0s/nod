@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Each task has its own chat. **Chats** at the top of Nod's chat opens a list with **Main** and one chat per task, so you can follow and continue each piece of work on its own. In **Main**, a chip under Nod's message and one tasks line at the end of the chat show what your tasks are doing and what needs your attention. The **Scheduled** page holds open and finished tasks, schedules and their recent runs. Select **New schedule** to open chat, where Nod helps you decide what to do and when.
+In chat, a chip under Nod's message and one tasks line at the end of the chat show what your tasks are doing and what needs your attention. The **Scheduled** page holds open and finished tasks, schedules and their recent runs. Select **New schedule** to open chat, where Nod helps you decide what to do and when.
 
 Nod keeps quick answers, simple lookups and status questions in chat. It also uses chat to set up [schedules and reminders](/use/schedules/) or to do short work in your apps, such as sending a few emails. It starts a saved task for substantial work, including multi-step work it can finish in one sitting, such as research across sources, checked comparisons or report creation, and for an outside wait, such as a person, a reply or an action elsewhere, or work you ask it to track. Nod starts the task and lets it finish the assigned work.
 
@@ -17,51 +17,9 @@ Nod keeps quick answers, simple lookups and status questions in chat. It also us
 | "For the hotels, only near the metro." | Updates task A.                  |
 | "How are the hotels going?"            | Reports task A's status in chat. |
 
-The main chat stays available while tasks work. Each task keeps its goal and history, and its start message is its acknowledgement. Write in the task's chat to correct it or add a related update. A question about its progress is answered in chat.
+The main chat stays available while tasks work. Each task keeps its goal and history, and its start message is its acknowledgement. Reply to a task's message to correct it or add a related update; a question about its progress is answered in chat. In the web and desktop apps, each message a task posts quotes your message it belongs to: your latest message that task had picked up when it posted, or else the one that started it. Select the quote to jump to that message.
 
-Tasks share one [workspace](/use/workspace/#one-workspace-for-all-tasks), owner memory, rules, Vault, connected apps and schedules. Each task has its own working folder and saved session. Each chat also keeps its own history: Nod reads only the chat you're writing in, and looks at another chat only when you ask it to search all your chats. See [Task sessions](/how-it-works/task-sessions/) for the architecture.
-
-## The chat list
-
-You talk to Nod in one place, **Main**, the way you talk to each [bot](/use/bots/) in its one chat. Most of the time that's all you need. When you want to follow a single piece of work, select **Chats** at the top of Nod's chat: the list opens to the left of the conversation and stays open until you select **Chats** again. The number on the button counts chats with unread replies.
-
-**Main** is your ongoing conversation with Nod. Below it, every task of this conversation has its own chat, grouped by state:
-
-| Group         | Chats in it                                                         |
-| ------------- | ------------------------------------------------------------------- |
-| **Working**   | Tasks that are queued, working, waiting on someone or checking back |
-| **Needs you** | Tasks with a question, an approval, a check-in or a failure         |
-| **Done**      | Tasks that finished or were stopped                                 |
-
-Select a chat to open it. A task's chat shows only that task. Its card sits at the top with its status, steps, activity and **Stop this task**, and the chat's [model](#choose-the-model-for-a-chat) under it. Below it are the task's own messages, questions, approvals and results. Whatever you type there goes to that task, and the composer's Stop control stops only that task. Only Nod's own tasks get a chat of their own: a [bot's](/use/bots/) tasks stay in the bot's chat. In the web app run from source, **Open the live browser** under the card opens that task's browser view in a new tab.
-
-A number next to a chat counts its unread replies, and the badge on **Chat** counts them all. Reading **Main** doesn't mark a task's replies as read; opening that task's chat does. A task's chat is marked read for all your devices at once, and the desktop app's Dock badge counts the same replies.
-
-**Main** shows your conversation with Nod and the card of each task it started. To open a task's chat, select **Open chat** on its card or its pulsing dot above the message box. A task's questions, approvals and results appear in its own chat, not in **Main**.
-
-### Start a new chat
-
-Select **Chats**, then **New chat**, and type what you want. Your first message starts a task directly, without going through the main chat. The chat is named after the first line of your message until Nod first replies; then it gets a short title of a few words in your language, unless you've already renamed it. When Nod has your message, the app opens the new chat. You can start several new chats, and they run at the same time.
-
-A new chat never answers anything outside itself. A "yes" in a new chat starts that chat. It doesn't approve an action that another chat or the main chat is waiting on.
-
-### Choose the model for a chat
-
-Each chat runs on a model. Under a task's card, **Model** shows the chat's own model, or **Default** with the model it uses when it has none: your chat model from **Settings > Models**, or for work Nod started on its own, the model for that kind of work. Select **Change** to choose any connected text model for this chat, or **Default** to go back. Give simple chats a lighter model and risky ones a stronger model. The change applies from the chat's next turn; a turn that's already running keeps its model. Finished chats keep their model when you continue them.
-
-In a new chat, select **Change** beside **Model** before you send your first message, and the chat starts on that model. Without its own model, a chat uses the one in **Settings > Models**.
-
-You can also tell Nod in a chat, for example "Use Opus for this chat", in the web or desktop app, or in the chat's Telegram topic. Nod changes that chat's model, not your default, and asks you first when your words don't cover the change. To change your default from a task's chat, say so, for example "Make Opus my main model".
-
-### Continue or close a chat
-
-Finished chats stay in the list under **Done**. The ones that haven't changed for a week fold under **Show older**, unless they have unread replies. Open one and type to continue it in the same saved session. It reopens and moves back to **Working**.
-
-To hide a finished chat, open its options menu (**…**) and select **Close chat**. Only finished or stopped chats can be closed, so stop a task first to close its chat. If you write to a closed chat again, for example after opening one of its messages from search, it comes back to the list.
-
-### Rename a chat
-
-Open a chat's options menu (**…**) and select **Rename**, double-click the chat, or select it and press F2. Type the new name, then press Enter or select anywhere else to save it. Escape keeps the old name. Nod never replaces a name you chose. With [Telegram topics](/use/channels/#telegram-topics) on, the chat's topic gets the new name too.
+Tasks share one [workspace](/use/workspace/#one-workspace-for-all-tasks) and owner memory. Each task has its own working folder and saved session. See [Task sessions](/how-it-works/task-sessions/) for the architecture.
 
 ## Scheduled work
 
@@ -77,17 +35,17 @@ Select **Rules** to ask Nod in chat to show the rules that apply to every task. 
 
 ## What a card shows
 
-| Part           | What it tells you                                                                     |
-| -------------- | ------------------------------------------------------------------------------------- |
-| Title          | The task in a few words                                                               |
-| Status         | Where the task stands, such as **Working** or **Needs you**                           |
-| Now line       | What Nod is doing, with the website it's working in, or the question it asked you     |
-| **Waiting on** | Who Nod is waiting for, and how, such as an email reply                               |
-| **Next check** | When Nod will look again                                                              |
-| **Done when**  | What finished looks like                                                              |
-| **Model**      | On **Scheduled**, the model the task uses. Select **Change** to give it its own model |
+| Part           | What it tells you                                                                 |
+| -------------- | --------------------------------------------------------------------------------- |
+| Title          | The task in a few words                                                           |
+| Status         | Where the task stands, such as **Working** or **Needs you**                       |
+| Now line       | What Nod is doing, with the website it's working in, or the question it asked you |
+| **Waiting on** | Who Nod is waiting for, and how, such as an email reply                           |
+| **Next check** | When Nod will look again                                                          |
+| **Done when**  | What finished looks like                                                          |
+| **Model**      | The model the task uses. Select **Change** to give this task its own model        |
 
-When Nod starts a task, a chip under its message in **Main** says **Task started** with the task's title. The chip follows the task's [status](#statuses), such as **Needs you**, **Finishing**, **Task done**, **Task failed** or **Task stopped**. Select it while the task is active to open the task's card or, once it's done and has an answer, to jump to that answer. The task's own chat shows the same card at the top, with a live line while it works: the current step, the website or app it's working in, and how long it has been quiet. A task that is waiting, checking back, failed or finished keeps its chip in chat, and its card with every control is on **Scheduled**.
+When Nod starts a task, a chip under its message says **Task started** with the task's title. The chip follows the task's [status](#statuses), such as **Needs you**, **Finishing**, **Task done**, **Task failed** or **Task stopped**. Select it while the task is active to open the task or, once it's done and has an answer, to jump to that answer. A task that is waiting, checking back, failed or finished keeps its chip in chat, and its card with every control is on **Scheduled**.
 
 Open tasks show at the bottom of the chat, next to Nod's avatar. When Nod isn't replying in the chat, that line shows one task: its title and current step, or that it needs you and its question. A task that needs you comes first. Select the line to open that task's card. A small badge on Nod's avatar counts the other open tasks, and shows **?** when one of them needs you. While Nod replies, the line shows the reply and the badge counts every open task. Select the badge, or the count at the top of the chat, to open Nod's panel with all its tasks. The card shows the task's question when it needs you or what it is doing now, its plan as a checklist with how many steps are done, **Details** for when it counts as done, **Reply** and **Stop**. Nod's status line stays on one line until you open it. Hover over it or select it to read a long step in full. Selecting it also shows its recent steps.
 
@@ -103,15 +61,17 @@ The progress indicator shows the task title above its current step. Both wrap so
 
 ## Reply or stop one task
 
-In the web and desktop apps, open the task's chat and type to continue that task. Each message there replies to the chat's latest message from Nod, so a "yes" answers that task's own question or approval. In Telegram and WhatsApp, use their reply controls on the task's first message, a question or a result. With [Telegram topics](/use/channels/#telegram-topics) on, write in the task's topic instead; it works like the task's chat in the web and desktop apps. A message in **Main**, in Telegram's General or Main topic, or without a reply target in a chat app, goes to the main chat. Nod can send that message to one or more open tasks when your intent is clear. If the target is unclear, Nod asks. To pick up a finished or stopped task, write in its chat, or reply to one of its messages in a chat app.
+Reply to a task message to continue that task. You can reply to its first message, a question or a result, even after the task finishes or stops. Telegram and WhatsApp use their reply controls. With [Telegram topics](/use/channels/#telegram-topics) on, write in the task's topic instead.
 
-Say "Try again" just after Nod reports the result of a task you requested. In the web and desktop apps, say it in that task's chat. In a chat app, the result must be in that chat. Nod continues the task with your original request and checks whether an action already happened before repeating it.
+A message without a reply target goes to the main chat. Nod can send that message to one or more open tasks when your intent is clear.
+
+Say "Try again" just after Nod reports the result of a task you requested. In web or desktop chat, this also works for a result from Telegram or WhatsApp. In a chat app, the result must be in that chat. Nod continues the task with your original request and checks whether an action already happened before repeating it. If the target is unclear, Nod asks.
 
 When a task waits for you in its browser, its card in chat and its preview on **Scheduled** show **Open browser**, which takes you to the live page. See [Take over the browser](/use/browser/#take-over-the-browser).
 
 An owner update has a revision. **Owner update queued** means the task has not received it at an execution boundary. An outside action that has already started can still finish. Other tasks continue while one task waits for your answer.
 
-Open a task's card from the tasks line or its chip, or its preview on **Scheduled**, and select **Stop** to stop that task and its helpers, or use the Stop control in the task's chat. Other tasks continue. A reply to that task that Nod was still handling is saved as stopped and doesn't reopen it, and a recording still being transcribed for it is cancelled and stays ready to send again. When a task asks you to approve an action, **Skip this step** declines only that action and the task goes on with its other work; **Stop the task** stops it. The Stop control in **Main** stops active work and closes all open tasks. You can also ask Nod in the main chat to stop one task, or all background work, including scheduled runs and app checks. Reset also closes the old thread's open tasks.
+Open a task's card from the tasks line or its chip, or its preview on **Scheduled**, and select **Stop** to stop that task and its helpers. Other tasks continue. A reply to that task that Nod was still handling is saved as stopped and doesn't reopen it, and a recording still being transcribed for it is cancelled and stays ready to send again. When a task asks you to approve an action, **Skip this step** declines only that action and the task goes on with its other work; **Stop the task** stops it. The main Stop control stops active work and closes all open tasks. You can also ask Nod in the main chat to stop one task, or all background work, including scheduled runs and app checks. Reset also closes the old thread's open tasks.
 
 A stopped task says why it stopped, such as _You stopped all work in chat_, _Nod stopped this task from chat_ or _Its schedule was changed, paused or deleted, or started a new run_. The reason shows on its card, and its activity ends with it. When Nod closed the task itself, the card shows Nod's result, with the reason next to the time it stopped. Replying to a stopped task reopens it and clears the reason.
 
@@ -119,11 +79,11 @@ A task checks in when its spending since your last message to it passes the chec
 
 ## Rename a task
 
-On **Scheduled** or at the top of the task's chat, open its preview and select its title in the details. Change the display name, then select **Save**. Its chat gets the same name. The task goal and original request stay the same. **Cancel** or Escape discards the edit.
+On **Scheduled**, open its preview and select its title in the details. Change the display name, then select **Save**. The task goal and original request stay the same. With [Telegram topics](/use/channels/#telegram-topics) on, the task's topic gets the new name too. **Cancel** or Escape discards the edit.
 
 ## Inspect task activity
 
-On **Scheduled** or at the top of the task's chat, open a task preview and select **Show activity**. The details show planned steps, Nod's steps and messages, and the tool and helper steps between them, such as _Searched the web_ or _Gmail: send email_. Select **Open chat** to open the task's chat.
+On **Scheduled**, open a task preview and select **Show activity**. The details show planned steps, Nod's steps and messages, and the tool and helper steps between them, such as _Searched the web_ or _Gmail: send email_. Select **Show in chat** to return to the task's message.
 
 ![An expanded task with steps, activity from tools and helpers, and task controls.](../../../assets/screens/task-sessions-activity.png)
 
@@ -147,7 +107,7 @@ On **Scheduled**, the card of a task that is done has **Schedule task**, which t
 
 ## Use tasks on mobile
 
-Mobile web shows the same chip and tasks line, with a shorter summary such as "2 tasks · 1 needs you". **Chats** opens the chat list above the conversation. Select the tasks line to open a task's card, or open a task's chat to read its steps, write to it or stop it.
+Mobile web shows the same chip and tasks line, with a shorter summary such as "2 tasks · 1 needs you". Select the tasks line to open a task's card, read its steps, reply or stop it.
 
 ![Mobile web chat with a Task started chip and 2 tasks · 1 needs you next to Nod's status line.](../../../assets/screens/task-sessions-mobile.png)
 
@@ -168,7 +128,7 @@ The task list sends one message per task. You can reply to that message, the tas
 
 A status message that shows a pending question keeps a link to that exact question. Your approval applies only to the saved action it shows. An old status message cannot approve a later action.
 
-With [Telegram topics](/use/channels/#telegram-topics) on, each task has its own topic, including chats you start in the web or desktop app. Its messages, questions, approvals, files and result arrive there. The main chat stays in General, or in a topic named **Main** when BotFather lets you create topics. Anything you write in the topic goes to that task, without the Reply control, and `/status` or `/stop` there applies to that task only. A topic you start yourself becomes a new chat. A task started inside a scheduled run stays with that run.
+With [Telegram topics](/use/channels/#telegram-topics) on, each task has its own topic. Its messages, questions, approvals, files and result arrive there. The main chat stays in General, or in a topic named **Main** when BotFather lets you create topics. Anything you write in a task's topic goes to that task, without the Reply control, and `/status` or `/stop` there applies to that task only. A topic you start yourself becomes a task of its own. A task started inside a scheduled run stays with that run.
 
 Telegram, WhatsApp and web use the same task record and saved session. Task commands do not grant permission for an outside action. Signing in to a website and approving a payment still happen in the Nod app.
 
@@ -200,9 +160,9 @@ stateDiagram-v2
   needs --> Stopped: you move on
 ```
 
-A question stays **Needs you** until you reply to it or continue its session. An unrelated chat message does not answer it. Select a failed task's title to open its details, **Open chat** and **Stop this task**. A task whose run finishes without sending anything shows **Done** with **Finished without a result**. A task that is interrupted without a plan or a result shows **Needs you** with a note to reply to continue. A task that fails, including one Nod started on its own, says so in chat with the task's name and what stopped it. When a task reaches its spending check-in, it shows **Needs you** with the check-in question. A stopped task shows **Stopped**. Reply to the task to continue the same saved session. While a task works on your reply, the chat shows that Nod is working. In the web and desktop apps, when Main hands your message to a task, the bottom of Main shows the task's title and current step while it works.
+A question stays **Needs you** until you reply to it or continue its session. An unrelated chat message does not answer it. Select a failed task's title to open its details and controls. A task whose run finishes without sending anything shows **Done** with **Finished without a result**. A task that is interrupted without a plan or a result shows **Needs you** with a note to reply to continue. A task that fails, including one Nod started on its own, says so in chat with the task's name and what stopped it. When a task reaches its spending check-in, it shows **Needs you** with the check-in question. A stopped task shows **Stopped**. Reply to the task to continue the same saved session. While a task works on your reply, the chat shows that Nod is working. In the web and desktop apps, the bottom of the chat shows the task's title and current step while it works.
 
-In the web and desktop apps, a message in **Main** never answers a question or approval that a task's chat is waiting on. Answer it in that task's chat. With Telegram topics on, a message in General or the Main topic answers only the latest message Nod sent there, so answer a task's approval in its topic. Otherwise, in Telegram and WhatsApp, if you ask a question in the main chat after a task's yes/no approval without replying directly, Nod closes that approval without running its action. The task remains open with a message that says its current work stopped. Reply to that message to continue what is unfinished.
+If you ask a question in main chat after a task's yes/no approval without replying directly, Nod closes that approval without running its action. The task remains open with a message that says its current work stopped. Reply to that message to continue what is unfinished. With Telegram topics on, a message in General or the Main topic answers only the latest message Nod sent there, so answer a task's approval in its topic.
 
 If you pause or delete a schedule directly while a task is waiting for approval to change that schedule, the old confirmation expires. The task stays open and shows a new message you can reply to if it has more work to do.
 

@@ -155,6 +155,11 @@ export interface WorkUsageResponse {
   >;
 }
 
+export const summarizesAt = (contextWindow: number) =>
+  contextWindow < 65_536
+    ? contextWindow - Math.floor(contextWindow / 2)
+    : Math.min(140_000, contextWindow - 16_384);
+
 export function routeModel(
   models: {
     connections: Array<{ id: string }>;

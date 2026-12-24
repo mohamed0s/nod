@@ -32,7 +32,6 @@ import { TaskNeedsYou } from '../components/task-reply';
 import { Button, Loading, Notice } from '../ui/ui';
 import { MessageText } from '../components/message';
 import { focusMessage, botPath } from '../lib/bots';
-import { openTaskChat } from '../lib/task-chats';
 import { usePageData } from '../hooks/use-page-data';
 import { captureAnalytics } from '../lib/analytics';
 import { desktopRuntimeAvailable } from '../lib/desktop';
@@ -321,27 +320,21 @@ export function TaskCard({
                   size="sm"
                   onClick={() => {
                     captureAnalytics('task_action', { action: 'open_browser' });
-                    if (task.botId) focusMessage(handoffMessage, task.botId);
-                    else openTaskChat(task.id, handoffMessage);
+                    focusMessage(handoffMessage, task.botId ?? undefined);
                   }}
                 >
                   <Globe2 size={16} aria-hidden="true" />
                   Open browser
                 </Button>
               ) : (
-                (startMessage || !task.botId) && (
+                startMessage && (
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
-                      if (!task.botId) {
-                        captureAnalytics('task_action', { action: 'open_chat' });
-                        openTaskChat(task.id);
-                        return;
-                      }
                       captureAnalytics('task_action', { action: 'show_in_chat' });
                       focusMessage(
-                        startMessage!,
+                        startMessage,
                         task.delegation && startMessage === task.delegation.messageId
                           ? undefined
                           : (task.botId ?? undefined),
@@ -349,7 +342,7 @@ export function TaskCard({
                     }}
                   >
                     <MessageSquare size={16} aria-hidden="true" />
-                    {task.botId ? 'Show in chat' : 'Open chat'}
+                    Show in chat
                   </Button>
                 )
               )}

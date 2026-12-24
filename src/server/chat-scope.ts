@@ -15,15 +15,8 @@ export const turnChatSql = (turn: string) =>
     (SELECT k.id FROM tasks k WHERE k.id=${turn}.task_id AND k.owner_id=${turn}.owner_id),
     (SELECT k.id FROM tasks k WHERE k.id=${turn}.session_id AND k.session_id=k.id AND k.owner_id=${turn}.owner_id)) END)`;
 
-const ownerTasks = (owner: string, sessions: boolean) =>
-  `(SELECT k.id FROM tasks k WHERE k.owner_id=${owner}${sessions ? ' AND k.session_id=k.id' : ''})`;
-
-export const inChatSql = (turn: string, main: boolean, chat: string, owner: string) =>
-  main
-    ? `(${chat}::uuid IS NULL AND (${turn}.id IS NULL OR ${turn}.bot_id IS NOT NULL OR ${turn}.session_id=${turn}.thread_id
-        OR ((${turn}.task_id IS NULL OR ${turn}.task_id NOT IN ${ownerTasks(owner, false)})
-          AND ${turn}.session_id NOT IN ${ownerTasks(owner, true)})))`
-    : `((${turn}.task_id=${chat}::uuid OR ${turn}.session_id=${chat}::uuid) AND ${turnChatSql(turn)}=${chat}::uuid)`;
+export const inChatSql = (turn: string, chat: string) =>
+  `((${turn}.task_id=${chat}::uuid OR ${turn}.session_id=${chat}::uuid) AND ${turnChatSql(turn)}=${chat}::uuid)`;
 
 export const messageChatSql = (message: string) =>
   `(SELECT ${turnChatSql('w')} FROM turns w WHERE w.id=${message}.turn_id AND w.owner_id=${message}.owner_id)`;

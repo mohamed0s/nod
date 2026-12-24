@@ -798,7 +798,7 @@ export function createJobHelper(options: {
                 reply,
                 'apply',
                 dailyApplyChats,
-                `This helper started ${dailyApplyChats} apply chats in the last day. Tick the company on Nod's Jobs page to start more.`,
+                `This helper started ${dailyApplyChats} apply tasks in the last day. Tick the company on Nod's Jobs page to start more.`,
                 token,
               );
             const result = await companies.markNoLuck(request.params.id, noLuck, revision);

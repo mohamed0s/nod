@@ -189,7 +189,6 @@ export function useAppState(accountId?: string) {
             threadId?: string;
             turnId?: string;
             botId?: string | null;
-            taskId?: string;
             text?: string;
             streamId?: string;
             done?: boolean;
@@ -237,7 +236,6 @@ export function useAppState(accountId?: string) {
               threadId: data.threadId,
               turnId: data.turnId,
               botId: typeof data.botId === 'string' ? data.botId : null,
-              ...(typeof data.taskId === 'string' ? { taskId: data.taskId } : {}),
               text: typeof data.text === 'string' ? data.text : '',
               ...(typeof data.streamId === 'string' ? { streamId: data.streamId } : {}),
               done: data.done === true,

@@ -2428,7 +2428,7 @@ test(
         assert.equal(chats.length, before);
       });
 
-      await t.test('the tick starts exactly one apply chat', async () => {
+      await t.test('the tick starts exactly one apply task', async () => {
         const beta = await companyId(c, 'Beta Example');
         const read = async () => (await request(c, 'GET', `/api/jobs/companies/${beta}`)).json();
         const tick = () =>
@@ -5736,7 +5736,7 @@ test(
       let kappa = { id: '', postings: [] as string[] };
       let kappaChat = '';
 
-      await t.test('Nod opens an apply chat by itself, with no owner words', async () => {
+      await t.test('Nod opens an apply task by itself, with no owner words', async () => {
         const before = chats.length;
         kappa = await giveUp(first, 'Kappa Example', { postings: 2 });
         assert.deepEqual(await first.jobs.apply.detect(), [kappa.id]);
@@ -5814,7 +5814,7 @@ test(
         ]);
       });
 
-      await t.test('one apply chat a company, when Nod and a tick start it at once', async () => {
+      await t.test('one apply task a company, when Nod and a tick start it at once', async () => {
         const lambda = await giveUp(first, 'Lambda Example');
         const before = chats.length;
         const [one, two, ticked] = await Promise.all([
@@ -5908,7 +5908,7 @@ test(
       );
 
       await t.test(
-        'only the owner’s own work and the company’s apply chat record an application',
+        'only the owner’s own work and the company’s apply task record an application',
         async () => {
           const [own, skipped] = kappa.postings as [string, string];
           const sigma = await giveUp(first, 'Sigma Example', { days: 1 });
@@ -5960,8 +5960,8 @@ test(
             await otherChat(true),
             await turn(first, 'schedule'),
           ]) {
-            await assert.rejects(first.jobs.execute(other, applied(own)), /apply chat/);
-            await assert.rejects(first.jobs.execute(other, tailored(own)), /apply chat/);
+            await assert.rejects(first.jobs.execute(other, applied(own)), /apply task/);
+            await assert.rejects(first.jobs.execute(other, tailored(own)), /apply task/);
           }
           const name = (await request(first, 'GET', '/api/jobs/profile')).json().profile.name;
           const saved = records(await first.jobs.execute(chat, tailored(own)));
@@ -5973,7 +5973,7 @@ test(
           );
           assert.equal(saved.posting.tailoredCv.name, `${name} - Kappa Example.pdf`);
           assert.equal(await expires(saved.posting.tailoredCv.id), null);
-          await assert.rejects(first.jobs.execute(chat, tailored(elsewhere)), /apply chat/);
+          await assert.rejects(first.jobs.execute(chat, tailored(elsewhere)), /apply task/);
           await assert.rejects(first.jobs.execute(chat, applied(elsewhere)), /another company/);
           const marked = records(
             await first.jobs.execute(chat, applied(own, { applicationRef: 'SYN-0001' })),
@@ -6037,7 +6037,7 @@ test(
         },
       );
 
-      await t.test('an apply chat asks the owner before it first uses a careers site', async () => {
+      await t.test('an apply task asks the owner before it first uses a careers site', async () => {
         const work = (
           await db.pool.query<{ id: string; thread_id: string }>(
             'SELECT id,thread_id FROM turns WHERE owner_id=$1 AND session_id=$2 ORDER BY created_at LIMIT 1',
@@ -6089,7 +6089,7 @@ test(
             (client) => first.jobs.apply.approveSite(asked.at(-1), elsewhere, client),
             db.pool,
           ),
-          /own apply chat/,
+          /own apply task/,
         );
         assert.equal(
           (
@@ -6133,7 +6133,7 @@ test(
         assert.equal(asked.at(-1)!.site, 'https://boards.greenhouse.io/kappa-hiring');
       });
 
-      await t.test('Nod opens no apply chat while preparation is paused', async () => {
+      await t.test('Nod opens no apply task while preparation is paused', async () => {
         await pastStarts();
         const phi = await giveUp(first, 'Phi Example');
         const resting = owner(a.ownerId, true, {
@@ -7059,7 +7059,7 @@ test(
           const capCompany = (await send('company', { slug: 'cap-helper-1' })).json().company;
           const blocked = await tick(capCompany.id, { noLuck: true });
           assert.equal(blocked.statusCode, 429);
-          assert.match(blocked.json().message, /5 apply chats/);
+          assert.match(blocked.json().message, /5 apply tasks/);
           assert.ok(Number(blocked.opened!.retryAfter) > 0);
           assert.equal(chats.length, chatsBefore + 1);
           assert.equal(
@@ -7793,7 +7793,7 @@ test(
           const [second] = await all();
           const open = await request(q, 'DELETE', `/api/jobs/postings/${second!.id}`);
           assert.equal(open.statusCode, 409);
-          assert.match(open.json().message, /apply chat for this company is still open/);
+          assert.match(open.json().message, /apply task for this company is still open/);
           await db.pool.query('UPDATE job_companies SET apply_session_id=NULL WHERE id=$1', [
             companyId,
           ]);

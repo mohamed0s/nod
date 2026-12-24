@@ -944,7 +944,7 @@ export function createJobs(options: {
     const row = await owned(async (client) => {
       const row = await oneCv(client, id);
       if (!row.artifact_id || !row.file_name) throw failure('This CV has no file to convert.', 409);
-      if (row.converting) throw failure('This CV is already being converted in its own chat.', 409);
+      if (row.converting) throw failure('This CV is already being converted.', 409);
       await client.query(
         'UPDATE job_cvs SET conversion_session=$3,conversion_started_at=now() WHERE id=$1 AND owner_id=$2',
         [row.id, ownerId, sessionId],

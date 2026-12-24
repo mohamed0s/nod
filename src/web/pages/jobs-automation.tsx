@@ -48,10 +48,10 @@ export function automaticText(automation: JobAutomation | null, daily: string, o
   if (!automation.opensChats) {
     const why = listed.format(automation.reasons.flatMap((reason) => blockedBy(reason) ?? []));
     const model = automation.reasons.some((reason) => reason.key === 'model');
-    return `Nod doesn't open an apply chat by itself right now, because ${why}.${model ? '' : ' You can still tick No luck, apply here.'}`;
+    return `Nod doesn't start an apply task by itself right now, because ${why}.${model ? '' : ' You can still tick No luck, apply here.'}`;
   }
   const rule = automation.reasons.find((reason) => reason.key === 'rule');
-  return `${open ? 'Nod' : 'Once it has an open posting, Nod'} opens one chat by itself, for at most ${daily} a day${
+  return `${open ? 'Nod' : 'Once it has an open posting, Nod'} starts one task by itself, for at most ${daily} a day${
     rule?.state === 'missing'
       ? ', but it only chooses the postings there until one of your rules lets it apply.'
       : ", to apply on the company's own careers site, and asks you before each final Submit while your rule says so."
@@ -84,7 +84,7 @@ function Reason({ reason, onAsk }: { reason: JobAutomationReason; onAsk(text: st
     case 'paused':
       return line('Proactive work is off, so Nod starts nothing by itself.', settings);
     case 'limit_off':
-      return line('Apply chats Nod starts by itself a day is set to 0.', profile);
+      return line('Apply tasks Nod starts by itself a day is set to 0.', profile);
     case 'limit_reached':
       return line(
         `Nod already started ${reason.daily} today, your daily limit. It goes on tomorrow.`,
@@ -104,7 +104,7 @@ function Reason({ reason, onAsk }: { reason: JobAutomationReason; onAsk(text: st
       return line(`Your profile still needs ${needsText(reason.missing)}.`, profile);
     case 'quiet':
       return line(
-        `It’s quiet hours${reason.until ? ` until ${formatDateTime(reason.until, format)}` : ''}. An apply chat opened now waits until they end.`,
+        `It’s quiet hours${reason.until ? ` until ${formatDateTime(reason.until, format)}` : ''}. An apply task started now waits until they end.`,
         settings,
       );
     case 'rule':

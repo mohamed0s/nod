@@ -3750,6 +3750,7 @@ async function initializeApplication(
     attributeAudioUsage: ledger.attributeMediaUsage,
     verification: chatVerification,
     taskLedger: tasks.read,
+    chatContext: ledger.chatContext,
     bots: {
       list: async () =>
         (await Promise.all([bots.list(), rooms.list()]))

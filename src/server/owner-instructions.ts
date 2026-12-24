@@ -298,14 +298,13 @@ export async function recentOwnerWords(
            AND CASE WHEN a.turn_id IS NULL THEN COALESCE(a.delivered_channel,'web')=u.channel
              ELSE t.channel IS NOT DISTINCT FROM u.channel END
            AND a.bot_id IS NOT DISTINCT FROM m.bot_id
-           AND (${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')}
-             OR (u.channel<>'web' AND ${turnChatSql('u')} IS NULL))${
-               topics
-                 ? `
+           AND (${turnChatSql('u')} IS NULL OR ${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')})${
+             topics
+               ? `
            AND (topic.shown IS NULL OR EXISTS (SELECT 1 FROM channel_outbox o WHERE o.message_id=a.id AND o.state='sent'
              AND o.topic_id IS NOT DISTINCT FROM topic.topic_id))`
-                 : ''
-             }
+               : ''
+           }
          ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL) implicit ON TRUE
      CROSS JOIN LATERAL (SELECT COALESCE(explicit.id,implicit.id) AS id,COALESCE(explicit.text,implicit.text) AS text,
          CASE WHEN explicit.id IS NOT NULL THEN explicit.presentation ELSE implicit.presentation END AS presentation,

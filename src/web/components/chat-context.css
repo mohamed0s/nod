@@ -1,0 +1,28 @@
+.context-ring {
+  display: inline-flex;
+  flex: none;
+}
+.context-ring svg {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+}
+.context-ring circle {
+  fill: none;
+  stroke: var(--color-border-secondary);
+  stroke-width: 2.5;
+}
+.context-ring circle + circle {
+  stroke: var(--color-text-tertiary);
+}
+.panel-row-note {
+  margin: 0;
+  padding: 0 14px 12px;
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .chat-pill:has(.chat-pill-work) .context-ring {
+    display: none;
+  }
+}

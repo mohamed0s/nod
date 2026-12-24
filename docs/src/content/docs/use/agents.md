@@ -22,9 +22,9 @@ A few things look different:
 - **A GIF picture** is replaced by the agent's emoji.
 - **App and skill limits** move with the agent. You find them in the bot's settings, under [**Apps** and **Skills**](/use/bots/#limit-what-a-bot-can-use).
 - **Memory of its own** doesn't move. The bot starts with shared memory, and you can [make it private](/use/bots/#keep-a-bots-memory-private).
-- **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary chat. To reach the bot from your phone, write `@` and its name to Nod.
+- **A Telegram topic** that belonged to the agent is free again: what you write there starts an ordinary task. To reach the bot from your phone, write `@` and its name to Nod.
 
-A group room becomes an ordinary chat. You can make a new [room](/use/rooms/) with your bots.
+A group room's messages are in Nod's chat. You can make a new [room](/use/rooms/) with your bots.
 
 ## Related resources
 

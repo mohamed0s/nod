@@ -350,14 +350,14 @@ export function createCommunication(options: {
              SELECT 1 FROM messages offer, jsonb_array_elements(offer.suggestions->'tasks') task
              WHERE offer.owner_id=$1 AND offer.thread_id=$2 AND offer.suggestions IS NOT NULL AND task->>'title'=m.text)
            ${background ? `AND ${backgroundVisibilitySql('$4')}` : ''}
-           ${chat ? `AND ${inChatSql('u', chat.id === null, background ? '$6' : '$4', '$1')}` : ''}
+           ${chat?.id ? `AND ${inChatSql('u', background ? '$6' : '$4')}` : ''}
          ORDER BY m.created_at DESC,m.id DESC LIMIT 30`,
         [
           options.ownerId,
           threadId,
           ...(background ? [background.turnId, background.sessionId] : []),
           botId,
-          ...(chat ? [chat.id] : []),
+          ...(chat?.id ? [chat.id] : []),
         ],
       )
     ).rows;

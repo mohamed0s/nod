@@ -13,6 +13,7 @@ import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage, post } from '../lib/api';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
+import { openWork } from '../lib/open-work';
 import { pageDataCache } from '../lib/page-data-cache';
 import { DeleteButton, JobSearch, useKept } from './jobs-list';
 import { JobMail, refreshJobMail } from './jobs-mail';
@@ -201,14 +202,8 @@ export function PostingCard({
       )}
       <div className="jobs-actions">
         {chat && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() =>
-              window.dispatchEvent(new CustomEvent('nod:open-chat', { detail: { taskId: chat } }))
-            }
-          >
-            Apply chat
+          <Button size="sm" variant="secondary" onClick={() => openWork('task', chat)}>
+            Apply task
           </Button>
         )}
         {people && posting.peopleLink && (
@@ -266,13 +261,7 @@ export function PostingCard({
 const lookRequest =
   'Look for new jobs now: read my job sources that are on, import what is new, give each new posting a short check, fully score the five best, and tell me here which ones are worth a look.';
 
-export function Postings({
-  radar,
-  onAsk,
-}: {
-  radar: boolean;
-  onAsk(text: string, newChat?: boolean): void;
-}) {
+export function Postings({ radar, onAsk }: { radar: boolean; onAsk(text: string): void }) {
   const tabsId = useId();
   const [status, setStatus] = useState<StatusFilter>('new');
   const [minScore, setMinScore] = useState('');
@@ -299,7 +288,7 @@ export function Postings({
     <div className="jobs-panel">
       <div className="jobs-toolbar">
         <p>Each job once, best score first.</p>
-        <Button size="sm" onClick={() => onAsk(lookRequest, true)}>
+        <Button size="sm" onClick={() => onAsk(lookRequest)}>
           Look for jobs now
         </Button>
       </div>

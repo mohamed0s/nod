@@ -2,7 +2,6 @@ type UiPreference =
   | 'nod.side-panel'
   | 'nod.sidebar-width'
   | 'nod.chat-layout'
-  | 'nod.chat-list'
   | 'nod.artifact-width'
   | 'nod.artifacts-view'
   | 'nod.artifacts-sort'

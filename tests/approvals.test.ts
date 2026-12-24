@@ -4607,7 +4607,7 @@ test(
       );
 
       await t.test(
-        'a relayed owner message carries no Main question, a bare yes is not relayed, and only the main chat steers or stops tasks',
+        'a relayed owner message carries only the question of its own task, and only the main chat steers or stops tasks',
         async (t) => {
           const start = async (request: string, title: string) => {
             const parent = await begin(request);
@@ -4674,16 +4674,9 @@ test(
             "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text,hidden_at) VALUES($1,$2,$3,$4,'assistant','Retired schedule confirmation fixture',now())",
             [randomUUID(), ownerId, worker.threadId, worker.turnId],
           );
-          const bare = await begin('Yes.');
-          t.after(() => finish(bare.turnId, 'cancelled'));
-          await assert.rejects(
-            tasks.execute(
-              bare,
-              { action: 'reply', ids: [dentist.id] },
-              (await row(bare.turnId)).message_id,
-            ),
-            /A yes or no can't be sent to a task/,
-          );
+          const bare = await relay('Yes.', dentist.id);
+          assert.equal(bare.userMessages.at(-1).text, 'Yes.');
+          assert.equal(lastReply(bare), question);
           const chat = await begin('Anything else pending?');
           await db.pool.query(
             "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text) VALUES($1,$2,$3,$4,'assistant','Shall I send the fixture summary to Ana now?')",

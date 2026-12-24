@@ -9,7 +9,7 @@ Chat is where you give Nod work, answer its questions and get the results.
 
 Nod keeps one ongoing conversation with you. The desktop app, the web app, Telegram and WhatsApp all add to that same conversation, so Nod remembers what you said in any of them.
 
-To change topics, type your new request in this conversation, or select **Chats**, then **New chat** in the web or desktop app to give it a chat of its own. Each chat keeps its own history, while memory, rules, Vault, connected apps and schedules are shared. See [The chat list](/use/tasks/#the-chat-list). You do not need to delete data to change topics. [Bots](/use/bots/) have their own chats for focused jobs.
+To change topics, type your new request in this conversation. There is no **New chat** control. You do not need to delete data to change topics. [Bots](/use/bots/) have their own chats for focused jobs.
 
 Nod follows your latest clear message's language, spoken or typed, including questions, confirmations and connection instructions. This covers tasks too: a task you started in one language reports in the language of your latest message. A task that's already running switches at its next step after Nod handles that message. Answers to approval cards don't count. When your latest message is too short to tell, Nod keeps the language it last used. An explicit language request takes precedence. Your email, websites and other data never set it, and before you've written anything, such as at the start of setup, Nod writes in English. Asking for an email or document in a different language applies to that output; a neutral acknowledgement such as "OK" keeps the preceding language. What Nod reads on websites, in email and in documents comes back translated. It keeps the original wording only in quotes, such as a menu or button name you need to find, with a short translation when the meaning isn't clear. Voice, region, date format and time zone are separate preferences.
 
@@ -183,7 +183,7 @@ On desktop, enabling notifications sends a confirmation. If it does not appear, 
 
 Notifications use Nod's name and icon and are silent. In the desktop app, once notifications are on, turn on **Play a sound** in **Settings → Notifications** if you want one; your computer's notification settings can still mute it. In the web app, they announce a new reply without showing its contents. Keep the Nod tab open to receive them while it is in the background. Select a notification to return to its message. Ordinary browser tabs may also show the browser’s name; the operating system controls that attribution.
 
-When you return to Chat with unread replies, a **New messages** divider marks where they begin and Chat opens there. It stays for that visit, even after you reach the latest reply and clear the unread badge. When every message in the chat is new, such as right after setup, Chat shows only the date and opens at the first message. Selecting a notification still opens that specific message. Replies arriving while you are already at the bottom do not add a divider or move you away. The divider and the read position cover the main chat. Each task's chat keeps its own unread count, shown next to it in the chat list.
+When you return to Chat with unread replies, a **New messages** divider marks where they begin and Chat opens there. It stays for that visit, even after you reach the latest reply and clear the unread badge. When every message in the chat is new, such as right after setup, Chat shows only the date and opens at the first message. Selecting a notification still opens that specific message. Replies arriving while you are already at the bottom do not add a divider or move you away.
 
 The web choice applies to this account in this browser. Turning it off does not revoke the browser’s site permission. Quiet hours apply to web and desktop notifications.
 
@@ -207,13 +207,21 @@ An action that needs your approval appears as a card with Nod's question and two
 
 Nod doesn't ask for passwords or card numbers in chat. It uses a saved login, or shows you the website's page to sign in yourself. See [Vault](/trust/vault/).
 
+## See how full a chat is
+
+A model can read only so much of a conversation at once. The small ring beside the name at the top of a chat shows how much of that is used, for Nod and for each [bot](/use/bots/). Rest the pointer on it to see the percentage, or select the name and open **Settings**, where **Context** shows it too. A [room](/use/rooms/) has no ring, because each of its members reads the room for itself.
+
+You don't have to do anything when it fills up. At 100%, Nod sums up the older messages, keeps the newest ones in full and goes on. Nothing is deleted: the older messages stay in the chat, and Nod can still search them. The ring starts again from what's left. It's hidden until the next reply in a new chat, after `/clear`, and after Nod shortened a chat you hadn't used for a while.
+
+The ring counts what the model read and wrote in its last request, instructions and tool results included, so it's never empty. 100% is the point where Nod sums up, not the model's own limit: 140,000 tokens, or 16,384 below the model's limit when that's lower. For a model that reads fewer than 65,536 tokens, it's half of its limit. See [Keeping the context small](/how-it-works/agent-runtime/#keeping-the-context-small).
+
 ## Start a fresh chat
 
 Send `/clear` as a text message without attachments or a recording to start fresh chat context and a clean view. This command works without a model connection on the web, desktop, Telegram and WhatsApp.
 
 Nod stops work in the main chat. Independent tasks keep running, and saved task and schedule instructions stay valid. Files, apps, Vault, memory, schedules and settings stay. Previous messages remain available in chat search. The next message starts with fresh model context; automatic related-chat recall also starts at this point.
 
-Nod has one main chat. `/clear` does not create a second conversation or delete previous messages. Send it in **Main**: it clears only the main chat, and each task chat keeps its own history. A task chat or **New chat** refuses it, and so does a task topic in Telegram.
+Nod has one main chat. `/clear` does not create a second conversation or delete previous messages. With [Telegram topics](/use/channels/#telegram-topics) on, send it in General or the Main topic: a task's topic refuses it.
 
 ## Stop Nod
 

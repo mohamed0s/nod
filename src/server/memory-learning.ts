@@ -209,7 +209,7 @@ export function createMemoryLearning(options: {
       `WITH source AS (SELECT s.thread_id,s.bot_id,s.created_at${chats ? `,${messageChatSql('s')} AS chat` : ''} FROM messages s WHERE s.id=$3 AND s.owner_id=$1 AND s.role='user'),
        recent AS (SELECT r.id FROM messages r, source WHERE r.owner_id=$1 AND r.role='user' AND NOT ${withdrawnSql('r')}
          AND r.thread_id IS NOT DISTINCT FROM source.thread_id AND r.bot_id IS NOT DISTINCT FROM source.bot_id
-         AND r.created_at<=source.created_at${chats ? ` AND ${messageChatSql('r')} IS NOT DISTINCT FROM source.chat` : ''}
+         AND r.created_at<=source.created_at${chats ? ` AND (source.chat IS NULL OR ${messageChatSql('r')}=source.chat)` : ''}
          ORDER BY r.created_at DESC,r.id DESC LIMIT ${recentMessages})
        ${ownerText} AND (m.id=ANY($2::uuid[]) OR m.id IN (SELECT id FROM recent))
          AND m.bot_id IS NOT DISTINCT FROM (SELECT bot_id FROM source)

@@ -354,12 +354,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.chat-top-lead {
-  left: 0;
-}
-:is(.chat-top-tools, .chat-top-lead) {
+.chat-top-tools {
   position: absolute;
   top: 0;
+  right: 0;
   display: flex;
   align-items: center;
   gap: var(--chat-action-gap);
@@ -372,9 +370,6 @@
   backdrop-filter: saturate(180%) blur(20px);
   pointer-events: auto;
 }
-.chat-top-tools {
-  right: 0;
-}
 .chat-top-tools:empty {
   display: none;
 }
@@ -382,7 +377,7 @@
   top: 8px;
   z-index: 21;
 }
-:root[data-desktop='true'] :is(.chat-pill, .chat-top-tools, .chat-top-lead) {
+:root[data-desktop='true'] :is(.chat-pill, .chat-top-tools) {
   -webkit-app-region: no-drag;
 }
 .chat-surface .chat-page .conversation-scroll {

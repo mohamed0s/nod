@@ -1692,47 +1692,37 @@ export const approvalCases = inParts(
             await waitFor(sent.json().turnId, 'succeeded');
             return sent.json().turnId as string;
           };
-          const retiredChat = await request('POST', '/api/messages', {
-            text: 'Synthetic chat on a retired model',
-            newChat: true,
-            clientMessageId: randomUUID(),
-            chatModel: { ...lightChoice, modelId: 'gpt-retired' },
-          });
-          assert.equal(retiredChat.statusCode, 400, retiredChat.body);
-          assert.match(retiredChat.json<{ error: string }>().error, /available text model/);
-          assert.equal(
-            (
-              await pool.query(
-                "SELECT 1 FROM messages WHERE text='Synthetic chat on a retired model'",
-              )
-            ).rowCount,
-            0,
+          const chat = randomUUID();
+          const chatTurn = randomUUID();
+          const chatStart = randomUUID();
+          await pool.query(
+            `INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,background)
+             SELECT $1,owner_id,thread_id,$2,'user','Synthetic chat','succeeded',true FROM turns WHERE id=$3`,
+            [chatTurn, chat, second],
+          );
+          await pool.query(
+            `INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,created_at)
+             SELECT value.id,u.owner_id,value.role,value.text,u.thread_id,u.id,now()+value.place*interval '1 millisecond'
+             FROM turns u,(VALUES ($1::uuid,'user','Synthetic chat',0),($2::uuid,'assistant','Synthetic chat reply',1)) value(id,role,text,place)
+             WHERE u.id=$3`,
+            [chatStart, randomUUID(), chatTurn],
+          );
+          await pool.query(
+            `INSERT INTO tasks(id,owner_id,turn_id,title,done_when,brief,now_text,session_id,source_message_id,title_by)
+             VALUES($1,$2,$3,'Synthetic chat','','Synthetic chat','',$1,$4,'line')`,
+            [chat, ownerId, chatTurn, chatStart],
+          );
+          await pool.query(
+            'UPDATE turns SET task_id=$1,task_revision=1,message_id=$3 WHERE id=$2',
+            [chat, chatTurn, chatStart],
           );
           assert.equal(
-            (
-              await request('POST', '/api/messages', {
-                text: 'Synthetic main message with a model',
-                chatModel: lightChoice,
-              })
-            ).statusCode,
-            400,
+            (await put(`/api/tasks/${chat}/model`, { model: lightChoice })).statusCode,
+            200,
           );
-          const fresh = await request('POST', '/api/messages', {
-            text: 'Synthetic chat on its own model',
-            newChat: true,
-            clientMessageId: randomUUID(),
-            chatModel: lightChoice,
-          });
-          assert.equal(fresh.statusCode, 200, fresh.body);
-          const freshTurn = fresh.json().turnId as string;
-          await waitFor(freshTurn, 'succeeded');
-          const chat = (
-            await pool.query<{ task_id: string }>('SELECT task_id FROM turns WHERE id=$1', [
-              freshTurn,
-            ])
-          ).rows[0]!.task_id;
-          assert.deepEqual(await chatModelOf(chat), lightChoice);
-          assert.deepEqual(modelsOf(freshTurn), ['gpt-6-luna']);
+          assert.deepEqual(modelsOf(await say(chat, 'Synthetic chat on its own model')), [
+            'gpt-6-luna',
+          ]);
           assert.equal(
             (await request('GET', '/api/tasks')).json<Task[]>().find((item) => item.id === chat)
               ?.work,

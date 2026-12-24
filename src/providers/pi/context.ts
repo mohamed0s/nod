@@ -1,6 +1,7 @@
 import { contentText, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { SessionContext } from '@earendil-works/pi-coding-agent';
 import { toolOutputReference } from './context-output.ts';
+import { summarizesAt } from '../../shared/models.ts';
 import { untrustedParts } from '../../shared/untrusted.ts';
 
 const keptResultCharacters = 2000;
@@ -219,10 +220,8 @@ export function modelContext<
     margin: Math.min(2048, Math.max(128, Math.floor(window / 16))),
     compaction: {
       enabled: true,
-      reserveTokens: compact ? Math.floor(window / 2) : Math.max(16_384, window - 140_000),
-      keepRecentTokens: compact
-        ? Math.floor(window / 8)
-        : Math.round(Math.min(140_000, window - 16_384) / 3),
+      reserveTokens: window - summarizesAt(window),
+      keepRecentTokens: compact ? Math.floor(window / 8) : Math.round(summarizesAt(window) / 3),
     },
     toolOutput: {
       maxBytes: Math.min(64_000, Math.floor(window / 2)),

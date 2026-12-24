@@ -955,13 +955,8 @@ test(
         )
       ).rows[0].count,
     });
-    const deltas: Array<{ turnId?: string; threadId?: string; taskId?: string }> = [];
-    const onEvent = (event: {
-      type: string;
-      turnId?: string;
-      threadId?: string;
-      taskId?: string;
-    }) => {
+    const deltas: Array<{ turnId?: string; threadId?: string }> = [];
+    const onEvent = (event: { type: string; turnId?: string; threadId?: string }) => {
       if (event.type === 'delta') deltas.push(event);
     };
     events.on('event', onEvent);
@@ -2592,7 +2587,7 @@ test(
       );
 
       await t.test(
-        'a new chat starts its own task session and answers no other session’s approval',
+        'a chat started in its own session answers no other approval, and the main chat answers the latest one',
         async (t) => {
           const previousObserver = inspectObserver;
           const consent = 'Yes, go ahead with the synthetic chat.';
@@ -2685,11 +2680,9 @@ test(
           const hiddenStatus = async () =>
             (await db.pool.query('SELECT status FROM approvals WHERE id=$1', [hidden.id])).rows[0]
               .status;
-          assert.notEqual((await chatMessages.answer(consent))?.approvalId, hidden.id);
-          const plain = await chatMessages.submit(consent);
+          assert.equal((await chatMessages.answer(consent))?.approvalId, hidden.id);
           assert.equal(await hiddenStatus(), 'pending');
           assert.equal(await turnStatus(asked.turnId), 'waiting');
-          await waitFor(settled(plain.turnId));
           const channel = 'telegram:synthetic';
           for (const other of [
             {},
@@ -2753,21 +2746,6 @@ test(
             'confirmed',
           );
           await waitFor(settled(topicAnswered.turnId));
-          const streamedChat = randomUUID();
-          const streamed = await chatMessages.submit('Fresh conversation', [], {
-            sessionId: streamedChat,
-          });
-          await waitFor(settled(streamed.turnId));
-          assert.deepEqual(
-            [
-              ...new Set(
-                deltas
-                  .filter(({ turnId }) => turnId === streamed.turnId)
-                  .map(({ taskId }) => taskId),
-              ),
-            ],
-            [streamedChat],
-          );
         },
       );
 
@@ -2789,11 +2767,7 @@ test(
             inspectObserver = previousObserver;
           });
           const start = async (text: string) => {
-            const payload = { clientMessageId: randomUUID(), text, newChat: true };
-            const response = await sendJson(payload);
-            assert.equal(response.statusCode, 200, response.body);
-            const receipt = response.json<SubmitMessageResponse>();
-            assert.deepEqual((await sendJson(payload)).json(), receipt);
+            const receipt = await userMessages.submit(text, [], { sessionId: randomUUID() });
             const task = (
               await db.pool.query<{ task_id: string }>('SELECT task_id FROM turns WHERE id=$1', [
                 receipt.turnId,
@@ -2857,16 +2831,11 @@ test(
           release('Synthetic chat B');
           await waitFor(settled(second.turnId));
           assert.equal(await turnStatus(second.turnId), 'succeeded');
-          const archive = (id: string) => request('PATCH', `/api/tasks/${id}`, { archived: true });
-          assert.equal((await archive(second.task)).statusCode, 409);
           const finish = await userMessages.submit('Synthetic chat finish', [], {
             replyToMessageId: await latestReply(second.turnId),
           });
           await waitFor(settled(finish.turnId));
           assert.equal(await taskState(second.task), 'done');
-          assert.equal((await archive(second.task)).statusCode, 200);
-          assert.equal((await archive(randomUUID())).statusCode, 404);
-          assert.ok((await tasks.read()).find(({ id }) => id === second.task)?.archivedAt);
           const followUp = await userMessages.submit('Synthetic chat follow-up', [], {
             replyToMessageId: await latestReply(second.turnId),
           });
@@ -2874,29 +2843,19 @@ test(
           assert.equal(ran(followUp.turnId)?.sessionId, second.task);
           assert.equal(ran(followUp.turnId)?.taskContext?.id, second.task);
           const reopened = (await tasks.read()).find(({ id }) => id === second.task);
-          assert.equal(reopened?.archivedAt, undefined);
           assert.notEqual(reopened?.status, 'done');
-          const page = (query: string) =>
-            request('GET', `/api/messages?${query}`).then((response) =>
-              response.json<{ messages: Array<{ id: string; text: string; taskId?: string }> }>(),
-            );
-          const chat = (await page(`task=${second.task}`)).messages;
-          assert.deepEqual(
-            chat.map(({ text }) => text),
-            [
-              'Synthetic chat B',
-              'done: Synthetic chat B',
-              'Synthetic chat finish',
-              'Synthetic chat follow-up',
-              'done: Synthetic chat follow-up',
-            ],
-          );
-          assert.ok(chat.every(({ taskId }) => taskId === second.task));
-          const main = new Set((await page('task=main')).messages.map(({ id }) => id));
-          assert.ok(chat.every(({ id }) => !main.has(id)));
-          assert.equal((await page(`task=${first.task}`)).messages[0]?.text, 'Synthetic chat A');
-          assert.equal((await request('GET', `/api/browser?task=${second.task}`)).statusCode, 200);
-          assert.equal((await request('GET', `/api/browser?task=${randomUUID()}`)).statusCode, 404);
+          const shown = (await request('GET', '/api/messages'))
+            .json<{ messages: Array<{ text: string }> }>()
+            .messages.map(({ text }) => text);
+          for (const text of [
+            'Synthetic chat A',
+            'Synthetic chat B',
+            'done: Synthetic chat B',
+            'Synthetic chat finish',
+            'Synthetic chat follow-up',
+            'done: Synthetic chat follow-up',
+          ])
+            assert.ok(shown.includes(text), text);
           const sessionId = randomUUID();
           const stopped = await userMessages.submit('Synthetic chat after Stop', [], {
             sessionId,
@@ -2915,112 +2874,8 @@ test(
         },
       );
 
-      await t.test('closed chats leave the 100-task window before any other task', async (t) => {
-        const current = (await thread.activeThread(db.pool)).id;
-        const [turn, kept] = [randomUUID(), randomUUID()];
-        t.after(async () => {
-          await db.pool.query('DELETE FROM tasks WHERE turn_id=$1', [turn]);
-          await db.pool.query('DELETE FROM turns WHERE id=$1', [turn]);
-        });
-        await db.pool.query(
-          "INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status) VALUES($1,$2,$3,$3,'user','Synthetic window','succeeded')",
-          [turn, ownerId, current],
-        );
-        await db.pool.query(
-          `INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text,state,closed_at,archived_at)
-           SELECT CASE WHEN n=0 THEN $1::uuid ELSE gen_random_uuid() END,$2,$3,gen_random_uuid(),'Synthetic window task',
-             'Checked','Done','done',now()-interval '1 day'+n*interval '1 minute',CASE WHEN n>0 THEN now() END
-           FROM generate_series(0,100) n`,
-          [kept, ownerId, turn],
-        );
-        assert.ok((await tasks.read()).some(({ id }) => id === kept));
-      });
-
-      await t.test('a task chat is marked read only for its own owner', async (t) => {
-        const current = (await thread.activeThread(db.pool)).id;
-        const [turn, own, foreign] = [randomUUID(), randomUUID(), randomUUID()];
-        t.after(async () => {
-          await db.pool.query('DELETE FROM messages WHERE turn_id=$1', [turn]);
-          await db.pool.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [[own, foreign]]);
-          await db.pool.query('DELETE FROM turns WHERE id=$1', [turn]);
-        });
-        await db.pool.query(
-          "INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,background) VALUES($1,$2,$3,$4,'user','Synthetic read','succeeded',true)",
-          [turn, ownerId, current, own],
-        );
-        await db.pool.query(
-          `INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text,read_at)
-           VALUES($1,$2,$3,$1,'Synthetic read chat','Checked','Checking',now()-interval '1 day'),
-             ($4,'foreign-owner',NULL,$4,'Foreign read chat','Checked','Checking',now()-interval '1 day')`,
-          [own, ownerId, turn, foreign],
-        );
-        await db.pool.query(
-          "INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id) VALUES($1,$2,'assistant','Synthetic unread reply',$3,$4)",
-          [randomUUID(), ownerId, current, turn],
-        );
-        const readAt = async (id: string) =>
-          (
-            await db.pool.query('SELECT read_at FROM tasks WHERE id=$1', [id])
-          ).rows[0].read_at.getTime();
-        const unread = async () => (await tasks.read()).find(({ id }) => id === own)?.unread;
-        const foreignRead = await readAt(foreign);
-        assert.equal((await request('POST', `/api/tasks/${foreign}/read`)).statusCode, 404);
-        assert.equal(await readAt(foreign), foreignRead);
-        assert.equal(await unread(), 1);
-        assert.equal((await request('POST', `/api/tasks/${own}/read`)).statusCode, 200);
-        assert.equal(await unread(), undefined);
-      });
-
       await t.test(
-        'a task started inside another session takes only its own turns from the main chat',
-        async (t) => {
-          const session = randomUUID();
-          const [before, linked, task] = [randomUUID(), randomUUID(), randomUUID()];
-          const [report, update] = [randomUUID(), randomUUID()];
-          t.after(async () => {
-            await db.pool.query('UPDATE turns SET task_id=NULL WHERE id=$1', [linked]);
-            await db.pool.query('DELETE FROM tasks WHERE id=$1', [task]);
-            await db.pool.query('DELETE FROM messages WHERE id=ANY($1::uuid[])', [
-              [report, update],
-            ]);
-            await db.pool.query('DELETE FROM turns WHERE id=ANY($1::uuid[])', [[before, linked]]);
-          });
-          await db.pool.query(
-            `INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,background)
-             VALUES($1,$3,$4,$5,'schedule','Synthetic run','succeeded',true),
-               ($2,$3,$4,$5,'resume','Synthetic run follow-up','succeeded',true)`,
-            [before, linked, ownerId, threadId, session],
-          );
-          await db.pool.query(
-            `INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id)
-             VALUES($1,$3,'assistant','Synthetic run report',$4,$5),
-               ($2,$3,'assistant','Synthetic run task update',$4,$6)`,
-            [report, update, ownerId, threadId, before, linked],
-          );
-          await db.pool.query(
-            "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text) VALUES($1,$2,$3,$4,'Synthetic run task','Checked','Checking')",
-            [task, ownerId, linked, session],
-          );
-          await db.pool.query('UPDATE turns SET task_id=$1 WHERE id=$2', [task, linked]);
-          const page = async (query: string) =>
-            (await request('GET', `/api/messages?${query}`)).json<{
-              messages: Array<{ id: string; taskId?: string | null }>;
-            }>().messages;
-          assert.deepEqual(
-            (await page(`task=${task}`)).map(({ id, taskId }) => ({ id, taskId })),
-            [{ id: update, taskId: task }],
-          );
-          const main = await page('task=main');
-          assert.equal(main.find(({ id }) => id === report)?.taskId, null);
-          assert.equal(
-            main.some(({ id }) => id === update),
-            false,
-          );
-        },
-      );
-
-      await t.test(
-        'each chat reads only its own conversation and names another chat when one is searched',
+        'the main chat reads its tasks’ messages, and a task reads only its own',
         async (t) => {
           const { recentOwnerWords } = await import('../src/server/owner-instructions.ts');
           const { createCommunication } = await import('../src/server/communication.ts');
@@ -3061,7 +2916,8 @@ test(
           const inMain = seen(mainAgain.turnId);
           assert.ok(inMain.includes('Synthetic main chat about lanterns'));
           assert.ok(inMain.includes('Synthetic schedule report about lanterns'));
-          assert.ok(!inMain.some((text) => /bicycles|canoes/.test(text)));
+          assert.ok(inMain.includes('Synthetic first chat about bicycles'));
+          assert.ok(inMain.includes('done: Synthetic second chat about canoes'));
           const firstAgain = await say('Synthetic first chat follow-up', {
             reply: await replyOf(first.turnId),
           });
@@ -3077,15 +2933,16 @@ test(
                 turnId,
               })) as { messages: Array<{ id: string; text: string; chat?: string }> }
             ).messages;
-          assert.ok(
-            !(await search(mainAgain.turnId, { query: 'bicycles' })).some(({ text }) =>
-              text.includes('bicycles'),
-            ),
-          );
-          const everywhere = await search(mainAgain.turnId, { query: 'bicycles', chats: 'all' });
           assert.equal(
-            everywhere.find(({ text }) => text === 'Synthetic first chat about bicycles')?.chat,
-            'Synthetic first chat about bicycles',
+            (await search(mainAgain.turnId, { query: 'bicycles' })).find(
+              ({ text }) => text === 'Synthetic first chat about bicycles',
+            )?.chat,
+            'Nod',
+          );
+          assert.ok(
+            !(await search(firstAgain.turnId, { query: 'lanterns' })).some(({ text }) =>
+              text.includes('lanterns'),
+            ),
           );
           const fromChat = await search(firstAgain.turnId, { query: 'lanterns', chats: 'all' });
           assert.equal(
@@ -3098,23 +2955,18 @@ test(
             )?.chat,
             'Synthetic first chat about bicycles',
           );
-          const around = await search(mainAgain.turnId, { around: first.messageId });
+          const around = await search(firstAgain.turnId, { around: first.messageId });
           assert.ok(around.length > 1);
           assert.ok(around.every(({ chat }) => chat === 'Synthetic first chat about bicycles'));
-          const nearby = async (id: string) => [
-            ...new Set(
-              (await request('GET', `/api/messages/around/${id}`))
-                .json<Array<{ taskId?: string | null }>>()
-                .map(({ taskId }) => taskId ?? null),
-            ),
-          ];
-          assert.deepEqual(await nearby(main.messageId), [null]);
-          assert.deepEqual(await nearby(first.messageId), [bikes]);
+          const nearby = (await request('GET', `/api/messages/around/${main.messageId}`))
+            .json<Array<{ id: string }>>()
+            .map(({ id }) => id);
+          assert.ok(nearby.includes(main.messageId) && nearby.includes(first.messageId));
           const recalled = async (chat?: string | null) =>
             (await personal.recall('bicycles lanterns', undefined, null, null, chat)).map(
               ({ text }) => text,
             );
-          assert.ok(!(await recalled(null)).some((text) => text.includes('bicycles')));
+          assert.ok((await recalled(null)).includes('Synthetic first chat about bicycles'));
           assert.ok((await recalled(null)).includes('Synthetic main chat about lanterns'));
           assert.ok(!(await recalled(bikes)).some((text) => text.includes('lanterns')));
           const inputs: Array<{ earlier: Array<{ text: string }> }> = [];
@@ -3138,7 +2990,7 @@ test(
           );
           await learning.remember({}, mainAgain.messageId);
           assert.ok(inputs.at(-1)!.earlier.some(({ text }) => text.includes('lanterns')));
-          assert.ok(!inputs.at(-1)!.earlier.some(({ text }) => /bicycles|canoes/.test(text)));
+          assert.ok(inputs.at(-1)!.earlier.some(({ text }) => text.includes('bicycles')));
           const checked = async (messageId: string, task: string | null) =>
             (
               (await recentOwnerWords(db.pool, ownerId, current, [messageId], task)).words
@@ -3275,7 +3127,7 @@ test(
           await addTurn(yesTurn, current);
           const yes = await addMessage(yesTurn, 'user', 'yes');
           assert.deepEqual((await checked(yes, null)).slice(-2), [
-            'Shall I archive the synthetic receipts?',
+            'Shall I ship the synthetic bicycle?',
             'yes',
           ]);
         },
@@ -3426,107 +3278,82 @@ test(
         },
       );
 
-      await t.test(
-        'a task’s bug report and browser handoff stay in its own chat and browser',
-        async (t) => {
-          const previousObserver = inspectObserver;
-          const prompt = 'Set up synthetic X access';
-          const question = 'Synthetic X needs a sign-in. Use the Browser panel below.';
-          inspectObserver = async (context) => {
-            if (context.prompt !== prompt) return;
-            if (!context.taskContext) {
-              await context.task!({
-                action: 'start',
-                title: prompt,
-                message: 'Setting up synthetic X access.',
-                doneWhen: 'Access works',
-                now: 'Opening synthetic X',
-              });
-              return { status: 'succeeded' };
-            }
-            await thread.withTurnLock(context.turnId, (client) =>
-              thread.insertBugReportDraft(
-                client,
-                { threadId: context.threadId, turnId: context.turnId },
-                '',
-                'Synthetic bug summary',
-              ),
-            );
-            return {
-              status: 'waiting_user',
-              message: question,
-              handoffBrowserId: context.sessionId,
-            };
+      await t.test('a task’s bug report and browser handoff show in the main chat', async (t) => {
+        const previousObserver = inspectObserver;
+        const prompt = 'Set up synthetic X access';
+        const question = 'Synthetic X needs a sign-in. Use the Browser panel below.';
+        inspectObserver = async (context) => {
+          if (context.prompt !== prompt) return;
+          if (!context.taskContext) {
+            await context.task!({
+              action: 'start',
+              title: prompt,
+              message: 'Setting up synthetic X access.',
+              doneWhen: 'Access works',
+              now: 'Opening synthetic X',
+            });
+            return { status: 'succeeded' };
+          }
+          await thread.withTurnLock(context.turnId, (client) =>
+            thread.insertBugReportDraft(
+              client,
+              { threadId: context.threadId, turnId: context.turnId },
+              '',
+              'Synthetic bug summary',
+            ),
+          );
+          return {
+            status: 'waiting_user',
+            message: question,
+            handoffBrowserId: context.sessionId,
           };
-          t.after(() => {
-            inspectObserver = previousObserver;
-          });
-          const main = await userMessages.submit(prompt);
-          await waitFor(settled(main.turnId));
-          const task = (
-            await db.pool.query<{ id: string; message_id: string }>(
-              'SELECT id,message_id FROM tasks WHERE source_message_id=$1',
-              [main.messageId],
-            )
-          ).rows[0]!;
-          const worker = (
-            await db.pool.query<{ id: string }>(
-              "SELECT id FROM turns WHERE session_id=$1 AND source='task'",
-              [task.id],
-            )
-          ).rows[0]!.id;
-          await waitFor(settled(worker));
-          t.after(async () => {
-            await request('POST', `/api/tasks/${task.id}/stop`);
-          });
-          assert.deepEqual(
-            (
-              await db.pool.query('SELECT status,handoff_browser_id FROM turns WHERE id=$1', [
-                worker,
-              ])
-            ).rows[0],
-            { status: 'waiting', handoff_browser_id: task.id },
-          );
-          const state = (await request('GET', '/api/state')).json<{
-            messages: Array<{
-              id: string;
-              text: string;
-              turnId: string | null;
-              taskId?: string | null;
-              presentation?: { type: string };
-            }>;
-            turns: Array<{ id: string; handoffMessageId?: string | null }>;
-          }>();
-          const posted = state.messages.filter(({ turnId }) => turnId === worker);
-          assert.deepEqual(
-            posted.map(({ text, presentation, taskId }) => ({
-              text,
-              type: presentation?.type ?? null,
-              taskId,
-            })),
-            [
-              { text: '', type: 'bug-report', taskId: task.id },
-              { text: question, type: null, taskId: task.id },
-            ],
-          );
-          assert.equal(
-            state.turns.find(({ id }) => id === worker)?.handoffMessageId,
-            posted[1]!.id,
-          );
-          assert.equal(state.messages.find(({ id }) => id === task.message_id)?.taskId, null);
-          const page = async (query: string) =>
-            (await request('GET', `/api/messages?${query}`))
-              .json<{ messages: Array<{ id: string }> }>()
-              .messages.map(({ id }) => id);
-          const mainIds = await page('task=main');
-          assert.ok(mainIds.includes(task.message_id));
-          assert.ok(posted.every(({ id }) => !mainIds.includes(id)));
-          assert.deepEqual(await page(`task=${task.id}`), [
-            task.message_id,
-            ...posted.map(({ id }) => id),
-          ]);
-        },
-      );
+        };
+        t.after(() => {
+          inspectObserver = previousObserver;
+        });
+        const main = await userMessages.submit(prompt);
+        await waitFor(settled(main.turnId));
+        const task = (
+          await db.pool.query<{ id: string; message_id: string }>(
+            'SELECT id,message_id FROM tasks WHERE source_message_id=$1',
+            [main.messageId],
+          )
+        ).rows[0]!;
+        const worker = (
+          await db.pool.query<{ id: string }>(
+            "SELECT id FROM turns WHERE session_id=$1 AND source='task'",
+            [task.id],
+          )
+        ).rows[0]!.id;
+        await waitFor(settled(worker));
+        t.after(async () => {
+          await request('POST', `/api/tasks/${task.id}/stop`);
+        });
+        assert.deepEqual(
+          (await db.pool.query('SELECT status,handoff_browser_id FROM turns WHERE id=$1', [worker]))
+            .rows[0],
+          { status: 'waiting', handoff_browser_id: task.id },
+        );
+        const state = (await request('GET', '/api/state')).json<{
+          messages: Array<{
+            id: string;
+            text: string;
+            turnId: string | null;
+            presentation?: { type: string };
+          }>;
+          turns: Array<{ id: string; handoffMessageId?: string | null }>;
+        }>();
+        const posted = state.messages.filter(({ turnId }) => turnId === worker);
+        assert.deepEqual(
+          posted.map(({ text, presentation }) => ({ text, type: presentation?.type ?? null })),
+          [
+            { text: '', type: 'bug-report' },
+            { text: question, type: null },
+          ],
+        );
+        assert.equal(state.turns.find(({ id }) => id === worker)?.handoffMessageId, posted[1]!.id);
+        assert.ok(state.messages.some(({ id }) => id === task.message_id));
+      });
 
       await t.test('a task resumes its own session when its next check is due', async (t) => {
         const previousObserver = inspectObserver;
@@ -5013,6 +4840,73 @@ test(
         assert.doesNotMatch(local.presentation.summary, /127\.0\.0\.1|59024/);
       });
 
+      await t.test(
+        'the context of a chat is its own last request until a summary or a clear',
+        async (t) => {
+          const { createLedger } = await import('../src/server/ledger.ts');
+          const owner = `synthetic-context-${randomUUID()}`;
+          const ledger = createLedger({ pool: db.pool, ownerId: owner });
+          await ledger.initialize();
+          const [chat, bot, task] = [randomUUID(), randomUUID(), randomUUID()];
+          t.after(async () => {
+            for (const table of ['model_usage', 'turns', 'bots', 'threads'])
+              await db.pool.query(`DELETE FROM ${table} WHERE owner_id=$1`, [owner]);
+          });
+          await db.pool.query('INSERT INTO threads(id,owner_id) VALUES($1,$2)', [chat, owner]);
+          await db.pool.query(
+            "INSERT INTO bots(id,owner_id,name,model,uid) VALUES($1,$2,'Synthetic','{}',100001)",
+            [bot, owner],
+          );
+          let minute = 0;
+          const used = async (
+            session: string,
+            input: number,
+            { operation = 'request', parent = null as string | null } = {},
+          ) => {
+            const turn = randomUUID();
+            await db.pool.query(
+              "INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status) VALUES($1,$2,$3,$4,'user','Synthetic','succeeded')",
+              [turn, owner, chat, session],
+            );
+            await db.pool.query(
+              `INSERT INTO model_usage(id,owner_id,turn_id,cost_usd,session_id,parent_run_id,created_at,details)
+             VALUES($1,$2,$3,0,$4,$5,now()+$6*interval '1 minute',$7)`,
+              [
+                randomUUID(),
+                owner,
+                turn,
+                session,
+                parent,
+                ++minute,
+                {
+                  category: 'agent',
+                  operation,
+                  status: 'succeeded',
+                  inputTokens: input,
+                  cacheReadTokens: 1000,
+                  outputTokens: 10,
+                },
+              ],
+            );
+          };
+          await used(chat, 100);
+          await used(chat, 200);
+          await used(bot, 300);
+          await used(task, 9000);
+          await used(chat, 5000, { parent: randomUUID() });
+          assert.deepEqual(await ledger.chatContext(chat), { [chat]: 1210, [bot]: 1310 });
+          await used(chat, 400, { operation: 'compaction' });
+          assert.deepEqual(await ledger.chatContext(chat), { [bot]: 1310 });
+          await used(chat, 50);
+          assert.equal((await ledger.chatContext(chat))[chat], 1060);
+          await db.pool.query(
+            "UPDATE threads SET chat_restarted_at=now()+interval '1 hour' WHERE id=$1",
+            [chat],
+          );
+          assert.deepEqual(await ledger.chatContext(chat), { [bot]: 1310 });
+        },
+      );
+
       await t.test('a queued chat turn sees no message sent after it', async (t) => {
         const approvalId = randomUUID();
         t.after(async () => {
@@ -5047,40 +4941,40 @@ test(
         );
       });
 
-      await t.test('a chat sees only its own recent approvals', async (t) => {
-        const ids = [randomUUID(), randomUUID()];
-        t.after(async () => {
-          await db.pool.query('DELETE FROM approvals WHERE id=ANY($1::uuid[])', [ids]);
-        });
-        const approve = (id: string, turnId: string, title: string) =>
-          db.pool.query(
-            `INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,title)
+      await t.test(
+        'a task sees only its own recent approvals and the main chat sees all',
+        async (t) => {
+          const ids = [randomUUID(), randomUUID()];
+          t.after(async () => {
+            await db.pool.query('DELETE FROM approvals WHERE id=ANY($1::uuid[])', [ids]);
+          });
+          const approve = (id: string, turnId: string, title: string) =>
+            db.pool.query(
+              `INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,title)
              VALUES($1,$2,$3,$4,'GMAIL_CREATE_EMAIL_DRAFT','{}','expired',$5)`,
-            [id, ownerId, threadId, turnId, title],
-          );
-        const titles = (turnId: string) => (ran(turnId)!.approvals ?? []).map(({ title }) => title);
-        const main = await thread.submitUserMessage('approval scope main fixture', [], {
-          channel: 'web',
-        });
-        await waitFor(settled(main.turnId));
-        await approve(ids[0]!, main.turnId, 'Main synthetic approval');
-        const response = await sendJson({
-          clientMessageId: randomUUID(),
-          text: 'approval scope chat fixture',
-          newChat: true,
-        });
-        assert.equal(response.statusCode, 200, response.body);
-        const chat = response.json<SubmitMessageResponse>();
-        await waitFor(settled(chat.turnId));
-        assert.ok(!titles(chat.turnId).includes('Main synthetic approval'));
-        await approve(ids[1]!, chat.turnId, 'Chat synthetic approval');
-        const later = await thread.submitUserMessage('approval scope later fixture', [], {
-          channel: 'web',
-        });
-        await waitFor(settled(later.turnId));
-        assert.ok(titles(later.turnId).includes('Main synthetic approval'));
-        assert.ok(!titles(later.turnId).includes('Chat synthetic approval'));
-      });
+              [id, ownerId, threadId, turnId, title],
+            );
+          const titles = (turnId: string) =>
+            (ran(turnId)!.approvals ?? []).map(({ title }) => title);
+          const main = await thread.submitUserMessage('approval scope main fixture', [], {
+            channel: 'web',
+          });
+          await waitFor(settled(main.turnId));
+          await approve(ids[0]!, main.turnId, 'Main synthetic approval');
+          const chat = await userMessages.submit('approval scope chat fixture', [], {
+            sessionId: randomUUID(),
+          });
+          await waitFor(settled(chat.turnId));
+          assert.ok(!titles(chat.turnId).includes('Main synthetic approval'));
+          await approve(ids[1]!, chat.turnId, 'Chat synthetic approval');
+          const later = await thread.submitUserMessage('approval scope later fixture', [], {
+            channel: 'web',
+          });
+          await waitFor(settled(later.turnId));
+          assert.ok(titles(later.turnId).includes('Main synthetic approval'));
+          assert.ok(titles(later.turnId).includes('Chat synthetic approval'));
+        },
+      );
 
       await t.test('a reached spending limit pauses all but owner messages', async (t) => {
         const raced = await thread.submitUserMessage('limit race fixture');

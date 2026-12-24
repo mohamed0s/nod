@@ -65,7 +65,6 @@ export interface Message {
   cardChoice?: true;
   retryable?: boolean;
   work?: { kind: 'task' | 'schedule'; id: string; title: string; turnId?: string };
-  taskId?: string | null;
   scheduleId?: string;
   passed?: true;
   botId?: string | null;
@@ -90,7 +89,6 @@ export interface SubmitMessageResponse {
   threadId: string;
   turnId: string;
   messageId: string;
-  chatId?: string;
   messageText?: string;
   displayText?: string;
   audioCaption?: string;
@@ -282,6 +280,7 @@ export interface AppState {
   chatClearedAt?: string;
   tasks?: Task[];
   bots?: Bot[];
+  contextTokens?: Record<string, number>;
   threadId: string;
   hasEarlierMessages?: boolean;
   hiddenMessageCount?: number;
@@ -354,8 +353,6 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   closedAt: string | null;
-  archivedAt?: string;
-  unread?: number;
   cancelReason?: TaskCancelReason | null;
   messageId?: string | null;
   steps?: string[];

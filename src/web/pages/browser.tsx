@@ -5,8 +5,7 @@ import { useBrowserState } from '../hooks/use-browser-state';
 import './browser.css';
 
 export function BrowserWindow() {
-  const task = new URLSearchParams(window.location.search).get('task') ?? undefined;
-  const { data, error, browserStopped } = useBrowserState(task);
+  const { data, error, browserStopped } = useBrowserState();
   return (
     <main className="browser-window">
       <header className="browser-window-heading">
@@ -17,7 +16,7 @@ export function BrowserWindow() {
       </header>
       {error && <Notice>{error}</Notice>}
       {!data && !error && <Loading label="Opening the browser view…" />}
-      <BrowserScreen data={data} task={task} onStopped={browserStopped} />
+      <BrowserScreen data={data} onStopped={browserStopped} />
     </main>
   );
 }

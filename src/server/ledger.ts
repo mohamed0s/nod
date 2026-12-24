@@ -998,6 +998,25 @@ export function createLedger({
     return Object.fromEntries(rows.map(({ sessionId, ...usage }) => [sessionId, usage]));
   }
 
+  async function chatContext(threadId: string): Promise<Record<string, number>> {
+    const { rows } = await pool.query<{ id: string; tokens: number }>(
+      `SELECT chat.id,latest.tokens FROM (
+         SELECT id,chat_restarted_at AS since FROM threads WHERE id=$2 AND owner_id=$1
+         UNION ALL SELECT id,NULL FROM bots WHERE owner_id=$1 AND archived_at IS NULL
+       ) chat CROSS JOIN LATERAL (
+         SELECT CASE WHEN m.details->>'operation'='request' THEN
+             (${[tokens.input, tokens.cacheRead, tokens.cacheWrite, tokens.output].map((value) => `COALESCE(${value},0)`).join('+')})::int END AS tokens
+         FROM model_usage m JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
+         WHERE m.owner_id=$1 AND m.session_id=chat.id AND u.thread_id=$2 AND m.parent_run_id IS NULL
+           AND m.details->>'category'='agent' AND m.details->>'operation' IN ('request','compaction')
+           AND m.details->>'status'='succeeded' AND m.created_at>COALESCE(chat.since,'-infinity')
+         ORDER BY m.created_at DESC LIMIT 1
+       ) latest WHERE latest.tokens IS NOT NULL`,
+      [ownerId, threadId],
+    );
+    return Object.fromEntries(rows.map(({ id, tokens }) => [id, tokens]));
+  }
+
   async function workUsage(connection: Pick<Pool, 'query'> = pool) {
     const { columns, thresholds } = usageForecastColumns(2);
     const { rows } = await connection.query<
@@ -1523,6 +1542,7 @@ export function createLedger({
     onboard,
     sessionCosts,
     sessionUsage,
+    chatContext,
     workUsage,
     recentTurnUsage,
     withTurn: <T>(turnId: string, run: () => T, overLimit = false, automatic = true) =>

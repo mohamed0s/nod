@@ -266,7 +266,7 @@ export function createJobApply(options: {
     const chat = await applyChatOf(client, ownerId, turn);
     if (!chat || chat.companyId !== companyId)
       throw failure(
-        "Only work started by an owner message, or the company's own apply chat, can save a tailored CV for its postings.",
+        "Only work started by an owner message, or the company's own apply task, can save a tailored CV for its postings.",
         403,
       );
   }
@@ -400,7 +400,7 @@ export function createJobApply(options: {
     const chat = await applyChatOf(client, ownerId, turn);
     if (chat?.companyId !== companyId)
       throw Object.assign(
-        failure("Only this company's own apply chat can approve a careers site for it.", 403),
+        failure("Only this company's own apply task can approve a careers site for it.", 403),
         { notRun: true },
       );
     await client.query(

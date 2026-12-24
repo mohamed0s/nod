@@ -1654,7 +1654,7 @@ export function createJobCompanies(options: {
     if (!row) throw failure('Company not found.', 404);
     if (row.busy)
       throw failure(
-        'The apply chat for this company is still open. Tell Nod there to stop, then delete the company.',
+        'The apply task for this company is still open. Stop that task, then delete the company.',
         409,
       );
     const ids = async (table: 'job_people' | 'job_postings') =>
@@ -1697,13 +1697,10 @@ export function createJobCompanies(options: {
     const drop = rows.find((row) => row.id === ids[1]);
     if (!keep || !drop) throw failure('Company not found.', 404);
     if (keep.chat === 3 && drop.chat === 3)
-      throw failure(
-        'Both companies have an open apply chat. Tell Nod in one of them to stop, then merge.',
-        409,
-      );
+      throw failure('Both companies have an open apply task. Stop one of them, then merge.', 409);
     if (drop.chat === 3)
       throw failure(
-        `${drop.name} has an open apply chat, which only works while that company exists. Open ${drop.name} and merge ${keep.name} into it instead.`,
+        `${drop.name} has an open apply task, which only works while that company exists. Open ${drop.name} and merge ${keep.name} into it instead.`,
         409,
       );
     const move = (sql: string) => client.query(sql, [ownerId, keep.id, drop.id]);

@@ -90,7 +90,6 @@ import { money } from '../lib/money';
 import type { ImagePreview } from '../components/attachment-images';
 
 import { ownedArtifactUrl } from '../lib/attachment-url';
-import { draftScope, openTaskChat, placeInChat, type ChatScope } from '../lib/task-chats';
 import {
   hasUnreadHistory,
   loadUnreadChatBoundary,
@@ -751,13 +750,11 @@ export function Chat({
   onReturnToMemory,
   chat,
   activeStreams,
-  scope,
   turnTraces = false,
   onReset,
 }: {
   chat?: Bot;
   activeStreams?: Record<string, ActiveStream>;
-  scope?: ChatScope;
   turnTraces?: boolean;
   onReset?(threadId: string): Promise<unknown>;
   ownerId: string;
@@ -783,10 +780,6 @@ export function Chat({
   const dateFormat = useDateFormat();
   const messagesUrl = chat ? `/api/bots/${chat.id}/messages` : '/api/messages';
   const aroundScope = chat ? `?botId=${chat.id}` : '';
-  const ownTask = scope?.taskId;
-  const historyScope: Record<string, string> = chat ? {} : { task: ownTask ?? 'main' };
-  const inThisChat = (message: Message) =>
-    Boolean(chat) || (message.taskId ?? undefined) === ownTask;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const [traceOpen, setTraceOpen] = useState(() => readUiPreference('nod.trace-open') === 'true');
@@ -1317,7 +1310,7 @@ export function Chat({
     return () => window.clearTimeout(timer);
   }, [holding, finishing?.turnId]);
   const [welcoming, setWelcoming] = useState(
-    () => !chat && !scope && allMessages.length === 0 && !working && state.configuration.llmReady,
+    () => !chat && allMessages.length === 0 && !working && state.configuration.llmReady,
   );
   useEffect(() => {
     if (!welcoming) return;
@@ -1721,13 +1714,6 @@ export function Chat({
             )
               return;
             focusLoading.current = false;
-            const found = messages.find((message) => message.id === id);
-            if (found && !inThisChat(found)) {
-              setCanReturn(false);
-              returnPosition.current = null;
-              if (found.taskId) openTaskChat(found.taskId, id);
-              return;
-            }
             anchorHistoryPage((current) => ({
               threadId: expectedThread,
               epoch: expectedEpoch,
@@ -1735,7 +1721,7 @@ export function Chat({
                 current.threadId === expectedThread && current.epoch === expectedEpoch
                   ? current.messages
                   : [],
-                messages.filter(inThisChat),
+                messages,
                 hiddenMessageIds.current,
               ),
               hasMore:
@@ -1842,9 +1828,7 @@ export function Chat({
       | 'pass'
       | 'task_reply'
       | 'answer_choice'
-      | 'approval_card' = ownTask || (reply && reply.id === taskReply.current)
-      ? 'task_reply'
-      : 'composer',
+      | 'approval_card' = reply && reply.id === taskReply.current ? 'task_reply' : 'composer',
     recording?: File,
     questionAnswer?: QuestionAnswer,
     displayText?: string,
@@ -1856,20 +1840,6 @@ export function Chat({
     if (value.trim().toLowerCase() === '/clear' && (attachments.length || recording)) {
       setError('Send /clear as a text message without attachments or a recording.');
       return { sent: false, restoreText: true, restoreRecording: true };
-    }
-    const implicitReply = Boolean(ownTask && !reply);
-    if (scope) {
-      const placed = placeInChat(scope, value, reply, persistedMessages);
-      if (placed.error) {
-        setError(placed.error);
-        return {
-          sent: false,
-          restoreText: true,
-          restoreRecording: true,
-          error: placed.error,
-        };
-      }
-      reply = placed.reply;
     }
     unreadPositioned.current = currentUnreadVisit.current;
     const replyId = reply?.id;
@@ -2096,10 +2066,7 @@ export function Chat({
         JSON.stringify({
           threadId: sentThread,
           ...(chat ? { botId: chat.id } : {}),
-          ...(scope ? {} : { chatClearedAt: sentChatClearedAt }),
-          ...(scope?.fresh
-            ? { newChat: true, ...(scope.model ? { chatModel: scope.model } : {}) }
-            : {}),
+          chatClearedAt: sentChatClearedAt,
           clientMessageId: id,
           text: value,
           ...(displayText ? { displayText } : {}),
@@ -2207,10 +2174,6 @@ export function Chat({
       if (verificationStatus === 'unavailable')
         setError(verificationFailure(verificationStatus, false));
       await refresh().catch(() => {});
-      if (scope?.fresh && result.chatId) {
-        captureAnalytics('task_action', { action: 'new_chat' });
-        scope.onStarted?.(result.chatId);
-      }
       return { sent: true };
     } catch (cause) {
       if (threadRef.current !== sentThread) return { sent: true };
@@ -2300,7 +2263,6 @@ export function Chat({
       if (
         failed &&
         reply &&
-        !implicitReply &&
         !directAnswer &&
         !replyUnavailable &&
         !hiddenMessageIds.current.has(reply.id) &&
@@ -2385,7 +2347,6 @@ export function Chat({
           threadId,
           before: before.createdAt,
           beforeId: before.id,
-          ...historyScope,
         });
         const result = await api<MessageHistoryPage>(`${messagesUrl}?${query}`, {
           signal: controller.signal,
@@ -2464,7 +2425,7 @@ export function Chat({
                 current.threadId === threadId && current.epoch === historyEpoch
                   ? current.messages
                   : [],
-                messages.filter((message) => message.id === id || inThisChat(message)),
+                messages,
                 hiddenMessageIds.current,
               ),
               hasMore:
@@ -2531,7 +2492,6 @@ export function Chat({
           threadId,
           before: before.createdAt,
           beforeId: before.id,
-          ...historyScope,
         });
         return api<MessageHistoryPage>(`${messagesUrl}?${query}`, { signal });
       },
@@ -2628,12 +2588,7 @@ export function Chat({
     setLoadingHistory(true);
     setHistoryError('');
     try {
-      const query = new URLSearchParams({
-        threadId,
-        before: first.createdAt,
-        beforeId: first.id,
-        ...historyScope,
-      });
+      const query = new URLSearchParams({ threadId, before: first.createdAt, beforeId: first.id });
       const result = await api<MessageHistoryPage>(`${messagesUrl}?${query}`, {
         signal: request.controller.signal,
       });
@@ -3221,13 +3176,8 @@ export function Chat({
     setStopping(true);
     setError('');
     try {
-      if (ownTask) {
-        await post(`/api/tasks/${ownTask}/stop`);
-        captureAnalytics('task_action', { action: 'stop' });
-      } else {
-        await post('/api/thread/stop', chat ? { botId: chat.id } : undefined);
-        captureAnalytics('chat_stop_requested');
-      }
+      await post('/api/thread/stop', chat ? { botId: chat.id } : undefined);
+      captureAnalytics('chat_stop_requested');
       await refresh();
     } catch (cause) {
       if (threadRef.current === stoppedThread) setError(errorMessage(cause));
@@ -3339,7 +3289,6 @@ export function Chat({
           }}
         >
           <div className="conversation-column">
-            {scope?.header}
             {unreadError && (
               <div className="history-control">
                 <Tooltip content={unreadError}>
@@ -3390,7 +3339,7 @@ export function Chat({
               !welcoming &&
               !working &&
               !sending &&
-              (state.configuration.llmReady ? !chat && !scope && <Welcome /> : modelSetup)}
+              (state.configuration.llmReady ? !chat && <Welcome /> : modelSetup)}
             <div
               className="messages"
               role="log"
@@ -3637,12 +3586,12 @@ export function Chat({
             onPointerDownCapture={releaseRead}
           >
             <ChatComposer
-              key={`${ownerId}.${threadId}.${chat?.id ?? draftScope(scope)}`}
+              key={`${ownerId}.${threadId}.${chat?.id ?? ''}`}
               active={visible}
               name={chat?.name ?? 'Nod'}
               placeholder={chat ? `Message ${chat.name}` : undefined}
               ref={composer}
-              draftKey={`nod.chat-draft.${ownerId}.${threadId}${chat ? `.${chat.id}` : draftScope(scope)}`}
+              draftKey={`nod.chat-draft.${ownerId}.${threadId}${chat ? `.${chat.id}` : ''}`}
               privateReply={Boolean(state.verificationRequests?.length)}
               restoreReply={(saved) => {
                 if (!saved || !hiddenMessageIds.current.has(saved.id)) setReplyTo(saved);
@@ -3668,7 +3617,7 @@ export function Chat({
                 taskReply.current = null;
                 setReplyTo(null);
               }}
-              enableMentions={chat ? Boolean(chat.room) : !scope && !!state.bots?.length}
+              enableMentions={chat ? Boolean(chat.room) : !!state.bots?.length}
               onSend={(value, attachments, recording, displayText, mentions) =>
                 send(
                   value,
@@ -3685,7 +3634,6 @@ export function Chat({
               }
               onStop={
                 working ||
-                scope?.running ||
                 state.tasks?.some((task) =>
                   ['queued', 'working', 'needs_you'].includes(task.status),
                 )

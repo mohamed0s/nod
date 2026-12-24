@@ -3,7 +3,6 @@ import type { AppState } from '../../shared/contracts';
 export interface ActiveStream {
   turnId: string;
   botId: string | null;
-  taskId?: string;
   text: string;
 }
 
@@ -17,7 +16,6 @@ interface StreamState {
 export type StreamDelta = {
   turnId: string;
   botId?: string | null;
-  taskId?: string;
   text: string;
   streamId?: string;
   done?: boolean;
@@ -65,11 +63,10 @@ export function persistedStreams(state: AppState): StreamAction {
 export function streamsForChat(
   active: Record<string, ActiveStream>,
   botId: string | null,
-  taskId?: string,
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [id, stream] of Object.entries(active)) {
-    if ((stream.botId ?? null) === botId && stream.taskId === taskId) result[id] = stream.text;
+    if ((stream.botId ?? null) === botId) result[id] = stream.text;
   }
   return result;
 }
@@ -102,7 +99,6 @@ function applyDelta(state: StreamState, action: StreamDelta): StreamState {
       [id]: {
         turnId: action.turnId,
         botId: action.botId !== undefined ? (action.botId ?? null) : (current?.botId ?? null),
-        ...(action.taskId ? { taskId: action.taskId } : {}),
         text: (current?.text ?? '') + action.text,
       },
     },

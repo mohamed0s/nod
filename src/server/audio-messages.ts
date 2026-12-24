@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
@@ -16,7 +16,6 @@ import { classifyVerificationReply, securityCodeIn } from '../shared/verificatio
 import { questionAnswerSchema } from '../shared/answer-choices.ts';
 import { messageTextLimit, messageTooLongError } from '../shared/message-limits.ts';
 import { validateRequestText } from './request-text.ts';
-import { modelSelectionInput } from './models.ts';
 
 const audioMessageOptions = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
 
@@ -51,24 +50,8 @@ export const messageInput = z
     threadId: z.uuid().optional(),
     chatClearedAt: z.iso.datetime().nullable().optional(),
     verificationRequestId: z.uuid().optional(),
-    newChat: z.literal(true).optional(),
-    chatModel: modelSelectionInput.optional(),
   })
   .strict();
-
-export const startsWithoutReply = (value: z.infer<typeof messageInput>) =>
-  !value.newChat ||
-  (!value.replyToMessageId &&
-    value.replyQuote === undefined &&
-    !value.questionAnswer &&
-    !value.approvalAnswer &&
-    !value.verificationRequestId);
-
-export const newChatOnly = (value: z.infer<typeof messageInput>) =>
-  Boolean(value.newChat) || !value.chatModel;
-
-export const codeChat = (value: { newChat?: true; replyToMessageId?: string }) =>
-  value.newChat ? ('new' as const) : value.replyToMessageId ? undefined : ('main' as const);
 
 const conflict = () =>
   Object.assign(
@@ -151,8 +134,6 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
       validateRequestText(rawMessage);
       const input = messageInput
         .extend({ clientMessageId: z.uuid(), threadId: z.uuid() })
-        .refine(startsWithoutReply)
-        .refine(newChatOnly)
         .refine((value) => !value.approvalAnswer && !value.cardChoice)
         .refine(
           (value) =>
@@ -278,7 +259,6 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
         ...input,
         verificationRequestId,
         receiptOnly: codeLike && !verificationRequestId && !input.replyToMessageId,
-        chat: codeChat(input),
         channel: 'web',
         signal,
         persistVerification: persist,
@@ -293,13 +273,11 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
         );
       signal.throwIfAborted();
       submitting = true;
-      const { newChat, ...fields } = input;
       const submitted = await (dependencies.submitMessage ?? submitUserMessage)(
         text,
         accepted.attachments,
         {
-          ...fields,
-          ...(newChat ? { sessionId: randomUUID() } : {}),
+          ...input,
           displayText,
           audioCaption: input.text,
           channel: 'web',

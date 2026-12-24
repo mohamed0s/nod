@@ -22,6 +22,7 @@ import {
 } from '../ui/ui';
 import { Tabs } from '../ui/tabs';
 import { PanelWork, type WorkView } from './bot-work';
+import { ContextRow } from './chat-context';
 import { RemoveBotDialog } from './remove-bot-dialog';
 import './bot-settings.css';
 import './emoji-picker.css';
@@ -646,6 +647,7 @@ function RemoveBotLink({ bot }: { bot: Bot }) {
 
 export function BotPanelContent({
   bot,
+  threadId,
   tasks,
   onOpen,
   onAsk,
@@ -653,6 +655,7 @@ export function BotPanelContent({
 }: {
   close: ReactNode;
   bot?: Bot;
+  threadId?: string;
   tasks: Task[];
   onOpen(view: WorkView): void;
   onAsk(text: string): void;
@@ -731,6 +734,7 @@ export function BotPanelContent({
                   </Suspense>
                 </div>
               </div>
+              <ContextRow chatId={bot.id} bot={bot} />
               <div className="panel-row">
                 <InstructionsRow key={bot.id} bot={bot} />
               </div>
@@ -755,6 +759,7 @@ export function BotPanelContent({
                   </span>
                 </div>
               </div>
+              <ContextRow chatId={threadId} />
               <div className="panel-row">
                 <div className="panel-row-head panel-row-still">
                   <span>Apps</span>

@@ -34,6 +34,7 @@ import {
 import { Tooltip } from '../ui/tooltip';
 import { NodAvatar, BotAvatar } from './bot-avatar';
 import { NewRoomButton } from './bot-room-host';
+import { ContextRing } from './chat-context';
 import { LiveLine } from './live-line';
 import { sidebarItems } from '../lib/navigation';
 import { Button, Dialog, DialogContent, DialogTitle, Loading } from '../ui/ui';
@@ -536,18 +537,17 @@ export function BotNav({
 
 export function ChatTop({
   bot,
-  lead,
+  threadId,
   toolsRef,
 }: {
   bot?: Bot;
-  lead?: ReactNode;
+  threadId?: string;
   toolsRef?(element: HTMLDivElement | null): void;
 }) {
   const panel = useContext(PanelContext);
   const summary = bot ? bot.job || 'No job yet' : 'Your main assistant';
   return (
     <header className="chat-top">
-      {lead && <div className="chat-top-lead">{lead}</div>}
       <h1 className="chat-pill-wrap">
         <button
           type="button"
@@ -569,6 +569,7 @@ export function ChatTop({
             <NodAvatar size="sm" paused={!panel.running && !panel.needs} />
           )}
           <span className="chat-pill-name">{bot?.name ?? 'Nod'}</span>
+          <ContextRing chatId={bot?.id ?? threadId} bot={bot} />
           {(panel.needs > 0 || panel.running > 0) && (
             <span className="chat-pill-work" data-needs={panel.needs > 0 || undefined}>
               {panel.needs > 0 ? (
@@ -775,6 +776,7 @@ export function PanelProvider({
       {(shown || leavingFrom === path) && (
         <BotPanel
           bot={bot}
+          threadId={threadId}
           closing={!shown}
           tasks={tasks}
           dialogOpen={Boolean(view)}
@@ -804,6 +806,7 @@ export function PanelProvider({
 
 function BotPanel({
   bot,
+  threadId,
   closing,
   tasks,
   dialogOpen,
@@ -813,6 +816,7 @@ function BotPanel({
   onClosed,
 }: {
   bot?: Bot;
+  threadId?: string;
   closing: boolean;
   tasks: Task[];
   dialogOpen: boolean;
@@ -854,7 +858,14 @@ function BotPanel({
           </div>
         }
       >
-        <BotPanelContent close={close} bot={bot} tasks={tasks} onOpen={onOpen} onAsk={onAsk} />
+        <BotPanelContent
+          close={close}
+          bot={bot}
+          threadId={threadId}
+          tasks={tasks}
+          onOpen={onOpen}
+          onAsk={onAsk}
+        />
       </Suspense>
     </aside>
   );

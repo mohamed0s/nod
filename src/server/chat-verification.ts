@@ -6,7 +6,6 @@ import { classifyVerificationReply, securityCodeIn } from '../shared/verificatio
 import { lockThread } from './thread.ts';
 import { transaction } from './transaction.ts';
 import { supersededSql, waitingTurnSql } from './turn-chain.ts';
-import { turnChatSql } from './chat-scope.ts';
 import { turnRoomSql } from './bot-room-sql.ts';
 
 interface VerificationInput {
@@ -18,7 +17,6 @@ interface VerificationInput {
   verificationRequestId?: string;
   botId?: string;
   receiptOnly?: boolean;
-  chat?: 'main' | 'new';
   attachmentIds?: string[];
   signal?: AbortSignal;
   persistOrdinary?: (client: PoolClient) => Promise<void>;
@@ -214,17 +212,15 @@ export async function createChatVerification(
         )
           throw conflict(unavailableMessage);
       }
-      const found = await client.query<{ id: string; turn_id: string; in_chat: boolean }>(
-        `SELECT r.id,r.turn_id,${
-          input.chat === 'main' ? `${turnChatSql('u')} IS NULL` : String(input.chat !== 'new')
-        } AS in_chat FROM ${codeRequests} r JOIN turns u ON u.id=r.turn_id
+      const requests = await client.query<{ id: string; turn_id: string }>(
+        `SELECT r.id,r.turn_id FROM ${codeRequests} r JOIN turns u ON u.id=r.turn_id
          WHERE r.owner_id=$1 AND u.owner_id=$1 AND u.channel=$2 AND r.thread_id=$5
            AND r.status='pending' AND u.channel='web'
            AND ${waitingTurnSql('u', 'credentials')}
            AND ($3::uuid IS NULL OR r.turn_id=$3) AND ($4::text IS NULL OR r.id=$4)
            AND ${turnRoomSql('u')} IS NOT DISTINCT FROM $6::uuid
            AND ($7::uuid IS NULL OR u.session_id=$7)
-           ORDER BY u.created_at,r.id LIMIT 50`,
+           ORDER BY u.created_at,r.id LIMIT 2`,
         [
           options.ownerId,
           channel,
@@ -235,10 +231,7 @@ export async function createChatVerification(
           input.sessionId ?? null,
         ],
       );
-      const requests = found.rows.filter((row) => row.in_chat);
-      if (found.rowCount && !requests.length)
-        throw conflict('Send this code in the chat that asked for it. Nod did not use it.');
-      if (!requests.length) {
+      if (!requests.rowCount) {
         if (requestId) throw conflict(unavailableMessage);
         const waiting = (
           await client.query<{ channel: string; elsewhere: boolean }>(
@@ -267,11 +260,11 @@ export async function createChatVerification(
         await input.persistOrdinary?.(client);
         return;
       }
-      if (requests.length !== 1)
+      if (requests.rowCount !== 1)
         throw conflict(
           'More than one payment needs a security code. Reply to the payment request you want to complete.',
         );
-      const request = requests[0]!;
+      const request = requests.rows[0]!;
       if (incompatible || !code) throw conflict(securityCodeOnly);
       const codeFingerprint = await fingerprint(code, input);
       input.signal?.throwIfAborted();

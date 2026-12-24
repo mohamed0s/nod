@@ -598,7 +598,7 @@ export function actionTarget(
         waves.size !== undefined && `waves of ${String(waves.size)} people`,
         waves.max !== undefined && `up to ${String(waves.max)} people a company`,
         apply.daily !== undefined &&
-          `up to ${String(apply.daily)} apply chats Nod starts by itself a day`,
+          `up to ${String(apply.daily)} apply tasks Nod starts by itself a day`,
         apply.perCompany !== undefined &&
           `up to ${String(apply.perCompany)} applications a company`,
       ]

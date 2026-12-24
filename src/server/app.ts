@@ -15,13 +15,7 @@ import { registerCompression } from './compression.ts';
 import type { PoolClient } from 'pg';
 import type { createAccountSession } from './account.ts';
 import type { SpeechService } from './speech.ts';
-import {
-  codeChat,
-  messageInput,
-  newChatOnly,
-  registerAudioMessages,
-  startsWithoutReply,
-} from './audio-messages.ts';
+import { messageInput, registerAudioMessages } from './audio-messages.ts';
 import { messageTooLongError } from '../shared/message-limits.ts';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -92,7 +86,6 @@ import type { createChatVerification } from './chat-verification.ts';
 import { registerWorkAdmission, type WorkAdmission } from './work-admission.ts';
 import { registerAnalyticsRoutes, snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
 import { messagePreview } from './message-preview.ts';
-import { messageChatSql } from './chat-scope.ts';
 import { validateRequestText } from './request-text.ts';
 import { confirmationChangedEvent } from './approvals.ts';
 import { createCardInteractions } from './card-interactions.ts';
@@ -100,8 +93,7 @@ import { nodSeat } from '../shared/bot-rooms.ts';
 import { openRoom } from './bot-room-scope.ts';
 import { openRoomSql, turnRoomSql } from './bot-room-sql.ts';
 
-const messageTaskSql = messageChatSql('m');
-const messageFields = `m.id,m.mentions,m.speaker_bot_id AS "speakerBotId",COALESCE((SELECT b.name FROM bots b WHERE b.owner_id=m.owner_id AND b.id=m.speaker_bot_id),CASE WHEN m.role='assistant' AND m.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM bot_rooms br WHERE br.id=m.bot_id AND br.owner_id=m.owner_id) THEN 'Nod' END) AS "speakerName",m.role,m.text,m.bot_id AS "botId",${messageTaskSql} AS "taskId",CASE WHEN m.role='user' THEN m.display_text END AS "displayText",m.audio_caption AS "audioCaption",m.turn_id AS "turnId",m.created_at AS "createdAt",m.attachments,m.stream_id AS "streamId",m.reaction,m.assistant_reaction AS "assistantReaction",m.reply_to_message_id AS "replyToMessageId",m.suggestions,m.presentation,m.answer_choices AS "answerChoices",(${pendingAnswerChoicesSql}) AS "answerChoicesPending",
+const messageFields = `m.id,m.mentions,m.speaker_bot_id AS "speakerBotId",COALESCE((SELECT b.name FROM bots b WHERE b.owner_id=m.owner_id AND b.id=m.speaker_bot_id),CASE WHEN m.role='assistant' AND m.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM bot_rooms br WHERE br.id=m.bot_id AND br.owner_id=m.owner_id) THEN 'Nod' END) AS "speakerName",m.role,m.text,m.bot_id AS "botId",CASE WHEN m.role='user' THEN m.display_text END AS "displayText",m.audio_caption AS "audioCaption",m.turn_id AS "turnId",m.created_at AS "createdAt",m.attachments,m.stream_id AS "streamId",m.reaction,m.assistant_reaction AS "assistantReaction",m.reply_to_message_id AS "replyToMessageId",m.suggestions,m.presentation,m.answer_choices AS "answerChoices",(${pendingAnswerChoicesSql}) AS "answerChoicesPending",
  (m.role='user' AND (m.approval_answer IS NOT NULL OR (m.question_answer IS NOT NULL AND m.text<>'' AND jsonb_array_length(m.attachments)=0))) AS "cardAnswer",
  (m.role='user' AND m.card_choice) AS "cardChoice",
  CASE WHEN m.role='assistant' AND m.answer_choices IS NOT NULL THEN (SELECT json_build_object('answer',a.question_answer,'text',a.text) FROM messages a
@@ -369,6 +361,7 @@ export interface AppDependencies {
   onboard?: (timeZone?: string, threadId?: string) => Promise<unknown>;
   forgetLearned?: () => Promise<void>;
   taskLedger?: (threadId?: string) => Promise<import('../shared/contracts.ts').Task[]>;
+  chatContext?: (threadId: string) => Promise<Record<string, number>>;
   bots?: { list(): Promise<import('../shared/bots.ts').Bot[]> };
   activity?: () => Promise<Activity[]>;
   planningTasks?: () => string | undefined;
@@ -593,6 +586,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       sleepNotice,
       tasks,
       bots,
+      contextTokens,
     ] = await Promise.all([
       messageRows,
       hiddenMetadata,
@@ -617,6 +611,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       dependencies.sleepNotice?.(),
       dependencies.taskLedger?.(thread.id),
       dependencies.bots?.list(),
+      dependencies.chatContext?.(thread.id),
     ]);
     const hasEarlierMessages = messages.rows.length > 150;
     const visibleIds = new Set(hiddenMessages.rows[0]!.visibleIds);
@@ -639,6 +634,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ...(recovery ? { chatRecovery: recovery } : {}),
       tasks,
       bots: bots ?? [],
+      ...(contextTokens ? { contextTokens } : {}),
       hasEarlierMessages,
       hiddenMessageCount: hiddenMessages.rows[0]!.count,
       hiddenMessageIds: hiddenMessages.rows[0]!.ids,
@@ -718,14 +714,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
     }
     const hit = (
       await pool.query(
-        `SELECT m.created_at,${messageTaskSql} AS task FROM messages m WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND m.hidden_at IS NULL AND ${chatScopeSql('$4')}`,
+        `SELECT m.created_at FROM messages m WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND m.hidden_at IS NULL AND ${chatScopeSql('$4')}`,
         [id, ownerId, thread.id, botId ?? null],
       )
     ).rows[0];
     if (!hit) throw Object.assign(new Error('Message not found.'), { statusCode: 404 });
     const { rows } = await pool.query(
-      `SELECT ${messageFields} FROM messages m LEFT JOIN messages target ON target.id=m.reply_to_message_id AND target.owner_id=m.owner_id AND target.hidden_at IS NULL WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.hidden_at IS NULL AND ${chatScopeSql('$5')} AND m.created_at BETWEEN $3::timestamptz-interval '1 day' AND $3::timestamptz+interval '1 day' AND ${messageTaskSql} IS NOT DISTINCT FROM $7::uuid ORDER BY (m.id=$4) DESC,abs(extract(epoch FROM m.created_at-$3::timestamptz)),m.id LIMIT $6`,
-      [ownerId, thread.id, hit.created_at, id, botId ?? null, limit ?? 60, hit.task],
+      `SELECT ${messageFields} FROM messages m LEFT JOIN messages target ON target.id=m.reply_to_message_id AND target.owner_id=m.owner_id AND target.hidden_at IS NULL WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.hidden_at IS NULL AND ${chatScopeSql('$5')} AND m.created_at BETWEEN $3::timestamptz-interval '1 day' AND $3::timestamptz+interval '1 day' ORDER BY (m.id=$4) DESC,abs(extract(epoch FROM m.created_at-$3::timestamptz)),m.id LIMIT $6`,
+      [ownerId, thread.id, hit.created_at, id, botId ?? null, limit ?? 60],
     );
     return messageViews(rows);
   });
@@ -735,7 +731,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
         before: z.iso.datetime({ offset: true }).optional(),
         beforeId: z.uuid().optional(),
         threadId: z.uuid().optional(),
-        task: z.union([z.literal('main'), z.uuid()]).optional(),
       })
       .parse(request.query);
     const thread = await activeThread(pool);
@@ -744,25 +739,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
         new Error('This conversation has been reset. Reload it before continuing.'),
         { statusCode: 409 },
       );
-    const task = query.task === 'main' ? null : (query.task ?? null);
     const rows = await pool.query(
       `SELECT ${messageFields} FROM messages m LEFT JOIN messages target ON target.id=m.reply_to_message_id AND target.owner_id=m.owner_id AND target.hidden_at IS NULL
-      WHERE m.owner_id=$1 AND m.thread_id=$4 AND m.hidden_at IS NULL AND ${chatMessageSql}
-        AND (m.created_at>=COALESCE((SELECT chat_cleared_at FROM threads WHERE id=$4 AND owner_id=$1),'-infinity') OR ${messageTaskSql} IS NOT NULL)
-        AND (NOT $6::boolean OR ${messageTaskSql} IS NULL)
-        AND ($5::uuid IS NULL OR ${messageTaskSql}=$5 OR m.id=(SELECT t.message_id FROM tasks t WHERE t.id=$5 AND t.owner_id=$1))
+      WHERE m.owner_id=$1 AND m.thread_id=$4 AND m.hidden_at IS NULL AND m.created_at>=COALESCE((SELECT chat_cleared_at FROM threads WHERE id=$4 AND owner_id=$1),'-infinity') AND ${chatMessageSql}
         AND ($2::timestamptz IS NULL
           OR ($3::uuid IS NULL AND date_trunc('milliseconds',m.created_at AT TIME ZONE 'UTC') < date_trunc('milliseconds',$2::timestamptz AT TIME ZONE 'UTC'))
           OR ($3::uuid IS NOT NULL AND (date_trunc('milliseconds',m.created_at AT TIME ZONE 'UTC'),m.id) < (date_trunc('milliseconds',$2::timestamptz AT TIME ZONE 'UTC'),$3::uuid)))
       ORDER BY date_trunc('milliseconds',m.created_at AT TIME ZONE 'UTC') DESC,m.id DESC LIMIT 61`,
-      [
-        ownerId,
-        query.before ?? null,
-        query.beforeId ?? null,
-        thread.id,
-        task,
-        query.task === 'main',
-      ],
+      [ownerId, query.before ?? null, query.beforeId ?? null, thread.id],
     );
     const page = rows.rows.slice(0, 60);
     return {
@@ -1145,8 +1129,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
   app.post('/api/messages', textMessageOptions, async (request) => {
     const arrival = stopSignal();
     const input = messageInput
-      .refine(startsWithoutReply)
-      .refine(newChatOnly)
       .refine((value) => value.text.length > 0 || value.attachmentIds.length > 0)
       .refine(
         (value) =>
@@ -1194,7 +1176,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
         : await dependencies.verification?.accept(input.text, {
             ...input,
             clientMessageId,
-            chat: codeChat(input),
             channel: 'web',
             signal,
           });
@@ -1233,22 +1214,11 @@ export async function createApp(dependencies: AppDependencies = {}) {
         questionAnswer: input.questionAnswer,
         cardChoice: input.cardChoice,
         approvalAnswer: input.approvalAnswer,
-        ...(input.newChat ? { sessionId: randomUUID() } : {}),
-        ...(input.chatModel ? { chatModel: input.chatModel } : {}),
         stopSignal: arrival,
       },
     );
-    const chatId = input.newChat
-      ? (
-          await pool.query<{ id: string }>(
-            'SELECT session_id AS id FROM turns WHERE id=$1 AND owner_id=$2',
-            [submitted.turnId, ownerId],
-          )
-        ).rows[0]?.id
-      : undefined;
     return {
       ...submitted,
-      ...(chatId ? { chatId } : {}),
       ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
     };
   });
@@ -1279,7 +1249,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
               text: event.text,
               streamId: event.streamId,
               done: event.done,
-              ...(event.taskId ? { taskId: event.taskId } : {}),
             }
           : event.type === 'trace' && event.ownerId === ownerId
             ? { type: 'trace', turnId: event.turnId }
@@ -1460,27 +1429,15 @@ export async function createApp(dependencies: AppDependencies = {}) {
     reply.header('Content-Length', file.size);
     return reply.send(await artifacts.readArtifact(file.id));
   });
-  async function browserScope(query: unknown) {
-    const { task } = z.object({ task: z.uuid().optional() }).parse(query);
+  async function readCurrentBrowser() {
     const thread = await activeThread(pool);
-    if (!task) return { threadId: thread.id };
-    const row = (
-      await pool.query<{ session_id: string }>(
-        'SELECT t.session_id FROM tasks t JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id WHERE t.id=$1 AND t.owner_id=$2 AND u.thread_id=$3',
-        [task, ownerId, thread.id],
-      )
-    ).rows[0];
-    if (!row) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
-    return { threadId: thread.id, sessionId: row.session_id };
-  }
-  async function readCurrentBrowser(scope: { threadId: string; sessionId?: string }) {
     const latest = await pool.query(
       `SELECT u.session_id AS "browserId",left(COALESCE(m.text,u.prompt),100) AS title,u.status,COALESCE(e.created_at,u.created_at) AS "lastActivityAt"
        FROM turns u LEFT JOIN messages m ON m.id=u.message_id
        LEFT JOIN LATERAL (SELECT created_at FROM turn_events WHERE turn_id=u.id AND type IN ('tool_start','tool_complete') AND (summary='browser' OR summary='browser run' OR summary LIKE 'browser %') ORDER BY created_at DESC LIMIT 1) e ON true
-       WHERE u.owner_id=$1 AND u.thread_id=$2 AND ($3::uuid IS NULL OR u.session_id=$3) AND e.created_at IS NOT NULL
+       WHERE u.owner_id=$1 AND u.thread_id=$2 AND e.created_at IS NOT NULL
        ORDER BY e.created_at IS NULL,COALESCE(e.created_at,u.created_at) DESC LIMIT 1`,
-      [ownerId, scope.threadId, scope.sessionId ?? null],
+      [ownerId, thread.id],
     );
     const row = latest.rows[0];
     if (!row) return undefined;
@@ -1491,9 +1448,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       lastActivityAt: row.lastActivityAt,
     };
   }
-  app.get('/api/browser', async (request) => ({
-    currentBrowser: (await readCurrentBrowser(await browserScope(request.query))) ?? null,
-  }));
+  app.get('/api/browser', async () => ({ currentBrowser: (await readCurrentBrowser()) ?? null }));
   async function credentialEntryOpen(threadId: string, sessionId: string) {
     const latest = await pool.query(
       "SELECT status,waiting_reason FROM turns WHERE owner_id=$1 AND thread_id=$2 AND session_id=$3 AND status<>'queued' ORDER BY created_at DESC,id DESC LIMIT 1",
@@ -1524,11 +1479,10 @@ export async function createApp(dependencies: AppDependencies = {}) {
     );
     return rows[0] ? typedLogin(rows[0].browser, rows[0].since.getTime()) : undefined;
   }
-  async function readBrowserScreen(reply: FastifyReply, query: unknown) {
-    const scope = await browserScope(query);
-    const browserId =
-      scope.sessionId ?? (await readCurrentBrowser(scope))?.browserId ?? scope.threadId;
-    const blocked = () => credentialEntryOpen(scope.threadId, browserId);
+  async function readBrowserScreen(reply: FastifyReply) {
+    const thread = await activeThread(pool);
+    const browserId = (await readCurrentBrowser())?.browserId ?? thread.id;
+    const blocked = () => credentialEntryOpen(thread.id, browserId);
     const paused = 'Browser observations are paused during credential entry.';
     if (await blocked()) return reply.code(423).send({ error: paused });
     let screen: Buffer | null | undefined;
@@ -1542,7 +1496,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       throw error;
     }
     const current = await activeThread(pool);
-    if (current.id !== scope.threadId)
+    if (current.id !== thread.id)
       return reply.code(409).send({ error: 'The browser session changed. Request a new view.' });
     if (await blocked()) return reply.code(423).send({ error: paused });
     if (!screen) return reply.code(404).send({ error: 'There is no browser screen yet.' });
@@ -1551,7 +1505,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     if (screenStatus?.capturedAt) reply.header('X-Screen-Captured-At', screenStatus.capturedAt);
     return reply.type('image/png').send(screen);
   }
-  app.get('/api/browser/screen', (request, reply) => readBrowserScreen(reply, request.query));
+  app.get('/api/browser/screen', (_request, reply) => readBrowserScreen(reply));
   app.get('/api/browser-handoff/stream', async (request, reply) => {
     const view = dependencies.computer?.view;
     if (!view) return reply.code(404).send({ error: 'The browser is unavailable.' });

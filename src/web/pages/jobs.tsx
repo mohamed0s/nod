@@ -443,7 +443,7 @@ function Cvs() {
         result.conversion === 'started'
           ? {
               kind: 'info',
-              text: `Nod is converting ${result.cv.label} in a new chat and will draft your profile from it.`,
+              text: `Nod is converting ${result.cv.label} in a task and will draft your profile from it.`,
             }
           : {
               kind: 'error',
@@ -682,7 +682,7 @@ function Profile() {
         {number('applyLimits.perCompany')}
       </div>
       <p className="field-hint">
-        When a company counts as no luck, Nod opens one chat to apply on its own careers site, at
+        When a company counts as no luck, Nod starts one task to apply on its own careers site, at
         most this many a day in your time zone, and 0 turns this off. It asks you before each final
         Submit while your rule says so, as the rule in the job search help does.
       </p>
@@ -927,14 +927,14 @@ const edited: Array<{ name: JobView; panel: ReactNode }> = [
   { name: 'templates', panel: <Templates /> },
 ];
 
-export function Jobs({ onAsk }: { onAsk(text: string, newChat?: boolean): void }) {
+export function Jobs({ onAsk }: { onAsk(text: string): void }) {
   const tabsId = useId();
   const address = useJobsAddress();
   const setup = usePageData<JobSetup>('/api/jobs/setup');
   const cvs = usePageData<JobCv[]>('/api/jobs/cvs');
   const view: JobView = address.view ?? (cvs.data?.length ? 'postings' : 'cvs');
   const unsaved = useUnsavedJobs();
-  const ask = (text: string, newChat?: boolean) => unsaved.leaving(() => onAsk(text, newChat));
+  const ask = (text: string) => unsaved.leaving(() => onAsk(text));
   const [opened, setOpened] = useState<ReadonlySet<JobView>>(new Set());
   if (!opened.has(view)) setOpened(new Set([...opened, view]));
   const label = (name: string, tab: string) =>

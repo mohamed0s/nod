@@ -413,16 +413,16 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     bot: string | null = null,
     chat?: string | null,
   ) {
-    const sameChat =
-      chat === undefined ? '' : `AND ${messageChatSql('m')} IS NOT DISTINCT FROM $6::uuid`;
+    const place = chat
+      ? `AND ${messageChatSql('m')}=$6::uuid`
+      : `AND m.created_at>COALESCE((SELECT chat_cleared_at FROM threads WHERE id=m.thread_id AND owner_id=$1),'-infinity')`;
     const { rows } = await pool.query(
       `WITH terms AS (SELECT replace(plainto_tsquery('english',$2)::text,'&','|')::tsquery AS q),
        docs AS (
          SELECT m.id,m.role,m.text,m.created_at,to_tsvector('english',m.text) AS v FROM messages m CROSS JOIN terms
          WHERE m.owner_id=$1 AND m.role='user' AND m.approval_answer IS NULL AND ${activeThreadSql('m')} AND m.id IS DISTINCT FROM $4::uuid AND NOT ${withdrawnSql('m')}
-           AND (m.created_at>COALESCE((SELECT chat_cleared_at FROM threads WHERE id=m.thread_id AND owner_id=$1),'-infinity') OR ${messageChatSql('m')} IS NOT NULL)
            AND m.bot_id IS NOT DISTINCT FROM $5::uuid
-           AND ($3::timestamptz IS NULL OR m.created_at<$3) AND to_tsvector('english',m.text) @@ terms.q ${sameChat}),
+           AND ($3::timestamptz IS NULL OR m.created_at<$3) AND to_tsvector('english',m.text) @@ terms.q ${place}),
        weights AS (
          SELECT w,ln(1+((SELECT count(*) FROM messages m WHERE m.owner_id=$1 AND ${activeThreadSql('m')}
            AND m.created_at>COALESCE((SELECT chat_cleared_at FROM threads WHERE id=m.thread_id AND owner_id=$1),'-infinity') AND m.bot_id IS NOT DISTINCT FROM $5::uuid)-count(*)+0.5)/(count(*)+0.5)) AS idf

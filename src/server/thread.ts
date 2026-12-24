@@ -284,7 +284,6 @@ interface SubmitUserMessageOptions {
   chatClearedAt?: string | null;
   threadId?: string;
   sessionId?: string;
-  chatModel?: ModelSelection;
   sourceId?: string;
   channel?: string;
   client?: PoolClient;
@@ -1025,7 +1024,6 @@ type StartChat = (
     messageId: string;
     text: string;
     live: boolean;
-    model?: ModelSelection;
   },
 ) => Promise<void>;
 
@@ -1051,8 +1049,6 @@ export async function submitUserMessage(
       options.approvalAnswer)
   )
     throw httpError('A new chat starts without a reply. Send it as a new message.', 400);
-  if (options.chatModel && !newChat)
-    throw httpError('Only a new chat can start with its own model.', 400);
   if (newChat && options.botId) throw httpError('Start a new chat from Nod, not from a bot.', 400);
   const confirmation = {
     text,
@@ -1339,7 +1335,6 @@ export async function submitUserMessage(
         messageId,
         text: options.prompt ?? text,
         live: queued,
-        ...(options.chatModel ? { model: options.chatModel } : {}),
       });
     if (queued) await sendDrain(client, thread.id, startAfter ?? undefined);
     markInserted();
@@ -2520,12 +2515,10 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
   const threadId = turn.thread_id as string;
   const sourceMessageId: string | null = turn.message_id ?? null;
   const chat = await taskChat(pool, ownerId, turn.id);
-  const sameChat = !chat
-    ? ''
-    : chat.id
-      ? `AND (u.session_id=$6 OR (m.role='user' AND m.id IN (SELECT d.message_id FROM turns d
+  const sameChat = chat?.id
+    ? `AND (u.session_id=$6 OR (m.role='user' AND m.id IN (SELECT d.message_id FROM turns d
           WHERE d.owner_id=$1 AND d.session_id=$6 AND d.message_id IS NOT NULL)))`
-      : `AND ${inChatSql('u', true, 'NULL', '$1')}`;
+    : '';
   const [
     source,
     history,
@@ -2609,7 +2602,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
          LEFT JOIN turns u ON u.id=a.turn_id AND u.owner_id=a.owner_id
          WHERE a.owner_id=$1 AND a.thread_id=$2 AND a.created_at>now()-interval '24 hours'
            AND u.bot_id IS NOT DISTINCT FROM $3::uuid
-         ${chat ? `AND ${inChatSql('u', !chat.id, '$4', '$1')}` : 'AND $4::uuid IS NULL'}
+         ${chat?.id ? `AND ${inChatSql('u', '$4')}` : 'AND $4::uuid IS NULL'}
          ORDER BY a.created_at DESC,a.id DESC LIMIT 10`,
       [ownerId, threadId, turn.bot_id ?? null, chat?.id ?? null],
     ),
@@ -2633,7 +2626,6 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
   const timeZone: string | undefined = preference?.time_zone || undefined;
   return {
     sourceMessageId,
-    chatId: chat?.id ?? undefined,
     ...source,
     history: history.rows,
     context: {
@@ -3476,7 +3468,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       holdProgress,
       delta: (text, streamId, done) => {
         touchProgress();
-        if (!signal.aborted && (!turn.background || loaded.chatId) && turn.channel === 'web') {
+        if (!signal.aborted && !turn.background && turn.channel === 'web') {
           if (text) streamedTurns.add(turnId);
           delta({
             ownerId,
@@ -3487,7 +3479,6 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             text,
             streamId,
             done,
-            ...(loaded.chatId ? { taskId: loaded.chatId } : {}),
           });
         }
       },

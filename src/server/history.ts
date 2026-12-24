@@ -57,15 +57,15 @@ export function createHistorySearch({
     standing ? ` AND NOT (${alias}.role='user' AND ${withdrawnSql(alias)})` : '';
   return async function search(raw: unknown, size = 20, chat?: Chat) {
     const { query, before, cursor, from, to, around, order, chats } = inputSchema.parse(raw);
-    const scoped = chat !== undefined;
-    const current = scoped && chats === 'current';
+    const task = chat?.id;
+    const current = chat !== undefined && chats === 'current';
     const own = chat?.bot ?? null;
     const reader = chat?.reader === undefined ? own : chat.reader;
     const readable = (alias: string) => ` AND ${readableChatSql(alias, reader, own)}`;
     const near = (alias: string, chatOf: string) =>
-      scoped ? ` AND ${messageChatSql(alias)} IS NOT DISTINCT FROM ${chatOf}` : '';
+      task ? ` AND ${messageChatSql(alias)} IS NOT DISTINCT FROM ${chatOf}` : '';
     const label = (alias: string, bot: string) =>
-      scoped ? chatNameSql(messageChatSql(alias), '$1', bot) : bot;
+      task ? chatNameSql(messageChatSql(alias), '$1', bot) : bot;
     if (around) {
       const { rows } = await pool.query<HistoryMessage>(
         `WITH target AS (
@@ -75,7 +75,7 @@ export function createHistorySearch({
             WHERE u.id=$2 AND u.owner_id=$1 AND ${activeThreadSql('u')} AND m.hidden_at IS NULL${readable('m')}
             ORDER BY m.created_at,m.id LIMIT 1)),
          hit AS (SELECT created_at,id,bot_id FROM target LIMIT 1),
-         place AS (SELECT ${scoped ? messageChatSql('m') : 'NULL::uuid'} AS chat FROM messages m,hit WHERE m.id=hit.id),
+         place AS (SELECT ${task ? messageChatSql('m') : 'NULL::uuid'} AS chat FROM messages m,hit WHERE m.id=hit.id),
          nearby AS (
            (SELECT m.* FROM messages m,hit WHERE m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')} AND m.bot_id IS NOT DISTINCT FROM hit.bot_id AND (m.created_at,m.id)<(hit.created_at,hit.id)${near('m', '(SELECT chat FROM place)')} ORDER BY m.created_at DESC,m.id DESC LIMIT 5)
            UNION ALL (SELECT m.* FROM messages m,hit WHERE m.id=hit.id)
@@ -125,10 +125,10 @@ export function createHistorySearch({
       from ?? null,
       to ?? null,
     ];
-    const place = current ? [chat.id, chat.bot ?? null] : [];
+    const place = current ? [chat.bot ?? null, ...(task ? [task] : [])] : [];
     const inside = (alias: string, chatOf: string, first: number) =>
       current
-        ? ` AND ${alias}.bot_id IS NOT DISTINCT FROM $${first + 1}::uuid AND ${chatOf} IS NOT DISTINCT FROM $${first}::uuid`
+        ? ` AND ${alias}.bot_id IS NOT DISTINCT FROM $${first}::uuid${task ? ` AND ${chatOf}=$${first + 1}::uuid` : ''}`
         : '';
     const [turns, page] = await Promise.all([
       includeTurns
@@ -178,7 +178,7 @@ export function createHistorySearch({
              SELECT replace(plainto_tsquery('english',coalesce($4,''))::text,'&','|')::tsquery AS q,
                (SELECT th.id FROM threads th WHERE th.owner_id=$1 AND th.archived_at IS NULL) AS thread_id),
            picked AS (
-             SELECT m.id,m.thread_id,m.bot_id,m.created_at,ids.place,${scoped ? messageChatSql('m') : 'NULL::uuid'} AS chat
+             SELECT m.id,m.thread_id,m.bot_id,m.created_at,ids.place,${task ? messageChatSql('m') : 'NULL::uuid'} AS chat
              FROM unnest($2::uuid[]) WITH ORDINALITY ids(id,place)
              CROSS JOIN terms
              JOIN messages m ON m.id=ids.id AND m.owner_id=$1 AND m.thread_id=terms.thread_id AND m.hidden_at IS NULL),

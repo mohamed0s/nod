@@ -18,7 +18,6 @@ import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { useArtifactDrawer } from './artifact-context';
 import { ownedArtifactUrl } from '../lib/attachment-url';
 import { reuseFile } from './attachment-files';
-import { openTaskChat } from '../lib/task-chats';
 import { Button, SearchField, Skeleton } from '../ui/ui';
 import { ArrowUpRight } from '../ui/icons';
 import type { SearchItems } from './chat-tools';
@@ -146,11 +145,11 @@ export default function ChatSearch({
       action: () => drawer.open(file.id),
     })),
     ...tasks
-      .filter((task) => task.messageId || !task.botId)
+      .filter((task) => task.messageId)
       .map((task) => ({
         id: task.id,
         label: `Go to ${task.title}`,
-        action: () => (task.botId ? focusMessage(task.messageId!, botId) : openTaskChat(task.id)),
+        action: () => focusMessage(task.messageId!, botId),
       })),
   ]
     .filter((item) => item.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
