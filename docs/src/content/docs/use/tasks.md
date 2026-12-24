@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Each task has its own chat. The chat list on the left of the web app shows **Main** and one chat per task, so you can follow and continue each piece of work on its own. In **Main**, a chip under Nod's message and one tasks line at the end of the chat show what your tasks are doing and what needs your attention. The **Scheduled** page holds open and finished tasks, schedules and their recent runs. Select **New schedule** to open chat, where Nod helps you decide what to do and when.
+Each task has its own chat. **Chats** at the top of Nod's chat opens a list with **Main** and one chat per task, so you can follow and continue each piece of work on its own. In **Main**, a chip under Nod's message and one tasks line at the end of the chat show what your tasks are doing and what needs your attention. The **Scheduled** page holds open and finished tasks, schedules and their recent runs. Select **New schedule** to open chat, where Nod helps you decide what to do and when.
 
 Nod keeps quick answers, simple lookups and status questions in chat. It also uses chat to set up [schedules and reminders](/use/schedules/) or to do short work in your apps, such as sending a few emails. It starts a saved task for substantial work, including multi-step work it can finish in one sitting, such as research across sources, checked comparisons or report creation, and for an outside wait, such as a person, a reply or an action elsewhere, or work you ask it to track. Nod starts the task and lets it finish the assigned work.
 
@@ -23,7 +23,9 @@ Tasks share one [workspace](/use/workspace/#one-workspace-for-all-tasks), owner 
 
 ## The chat list
 
-The chat list sits to the left of the conversation. **Main** is your ongoing conversation with Nod. Below it, every task of this conversation has its own chat, grouped by state:
+You talk to Nod in one place, **Main**, the way you talk to each [bot](/use/bots/) in its one chat. Most of the time that's all you need. When you want to follow a single piece of work, select **Chats** at the top of Nod's chat: the list opens to the left of the conversation and stays open until you select **Chats** again. The number on the button counts chats with unread replies.
+
+**Main** is your ongoing conversation with Nod. Below it, every task of this conversation has its own chat, grouped by state:
 
 | Group         | Chats in it                                                         |
 | ------------- | ------------------------------------------------------------------- |
@@ -39,7 +41,7 @@ A number next to a chat counts its unread replies, and the badge on **Chat** cou
 
 ### Start a new chat
 
-Select **New chat**, then type what you want. Your first message starts a task directly, without going through the main chat. The chat is named after the first line of your message until Nod first replies; then it gets a short title of a few words in your language, unless you've already renamed it. When Nod has your message, the app opens the new chat. You can start several new chats, and they run at the same time.
+Select **Chats**, then **New chat**, and type what you want. Your first message starts a task directly, without going through the main chat. The chat is named after the first line of your message until Nod first replies; then it gets a short title of a few words in your language, unless you've already renamed it. When Nod has your message, the app opens the new chat. You can start several new chats, and they run at the same time.
 
 A new chat never answers anything outside itself. A "yes" in a new chat starts that chat. It doesn't approve an action that another chat or the main chat is waiting on.
 
@@ -53,7 +55,7 @@ You can also tell Nod in a chat, for example "Use Opus for this chat", in the we
 
 ### Continue or close a chat
 
-Finished chats stay in the list under **Done**. Open one and type to continue it in the same saved session. It reopens and moves back to **Working**.
+Finished chats stay in the list under **Done**. The ones that haven't changed for a week fold under **Show older**, unless they have unread replies. Open one and type to continue it in the same saved session. It reopens and moves back to **Working**.
 
 To hide a finished chat, open its options menu (**…**) and select **Close chat**. Only finished or stopped chats can be closed, so stop a task first to close its chat. If you write to a closed chat again, for example after opening one of its messages from search, it comes back to the list.
 
@@ -145,7 +147,7 @@ On **Scheduled**, the card of a task that is done has **Schedule task**, which t
 
 ## Use tasks on mobile
 
-Mobile web shows the same chip and tasks line, with a shorter summary such as "2 tasks · 1 needs you". The chat list sits above the conversation. Select the tasks line to open a task's card, or open a task's chat to read its steps, write to it or stop it.
+Mobile web shows the same chip and tasks line, with a shorter summary such as "2 tasks · 1 needs you". **Chats** opens the chat list above the conversation. Select the tasks line to open a task's card, or open a task's chat to read its steps, write to it or stop it.
 
 ![Mobile web chat with a Task started chip and 2 tasks · 1 needs you next to Nod's status line.](../../../assets/screens/task-sessions-mobile.png)
 

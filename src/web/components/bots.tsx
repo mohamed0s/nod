@@ -522,15 +522,18 @@ export function BotNav({
 
 export function ChatTop({
   bot,
+  lead,
   toolsRef,
 }: {
   bot?: Bot;
+  lead?: ReactNode;
   toolsRef?(element: HTMLDivElement | null): void;
 }) {
   const panel = useContext(PanelContext);
   const summary = bot ? bot.job || 'No job yet' : 'Your main assistant';
   return (
     <header className="chat-top">
+      {lead && <div className="chat-top-lead">{lead}</div>}
       <h1 className="chat-pill-wrap">
         <button
           type="button"

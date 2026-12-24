@@ -39,6 +39,9 @@ const BotChat = lazy(() => import('./pages/bot-chat').then((m) => ({ default: m.
 const ChatList = lazy(() =>
   import('./components/chat-list').then((m) => ({ default: m.ChatList })),
 );
+const ChatListToggle = lazy(() =>
+  import('./components/chat-list').then((m) => ({ default: m.ChatListToggle })),
+);
 const TaskChat = lazy(() => import('./pages/task-chat').then((m) => ({ default: m.TaskChat })));
 const NewTaskChat = lazy(() =>
   import('./pages/task-chat').then((m) => ({ default: m.NewTaskChat })),
@@ -123,6 +126,7 @@ export default function WorkspaceView({
   const [panelHidden, setPanelHidden] = useState(
     () => readUiPreference('nod.side-panel') === 'hidden',
   );
+  const [chatsShown, setChatsShown] = useState(() => readUiPreference('nod.chat-list') === 'shown');
   const [mainTools, setMainTools] = useState<HTMLDivElement | null>(null);
   const [chatVisited, setChatVisited] = useState(path === '/');
   const [pendingMessageFocus, setPendingMessageFocus] = useState<{
@@ -309,6 +313,13 @@ export default function WorkspaceView({
   useEffect(() => {
     writeUiPreference('nod.side-panel', panelHidden ? 'hidden' : 'shown');
   }, [panelHidden]);
+  useEffect(() => {
+    writeUiPreference('nod.chat-list', chatsShown ? 'shown' : 'hidden');
+  }, [chatsShown]);
+  const unreadChats =
+    state?.tasks?.filter(
+      (task) => !task.archivedAt && !task.botId && Boolean(unread.taskCounts[task.id]),
+    ).length ?? 0;
   const shell = useRef<HTMLDivElement>(null);
   const chatProps = {
     ownerId,
@@ -376,19 +387,38 @@ export default function WorkspaceView({
                     <div className="chat-route chat-surface" hidden={path !== '/'}>
                       {state ? (
                         <div className="chat-split">
-                          <Suspense fallback={<nav className="chat-list" aria-label="Chats" />}>
-                            <ChatList
-                              tasks={state.tasks ?? []}
-                              chat={openTask?.id}
-                              fresh={Boolean(taskChat.fresh)}
-                              unread={unread.taskCounts}
-                              onChat={(id) => setTaskChat(id ? { id } : {})}
-                              onNewChat={() => setTaskChat({ fresh: true })}
-                              refresh={refresh}
-                            />
-                          </Suspense>
+                          {chatsShown && (
+                            <Suspense
+                              fallback={
+                                <nav id="chat-list" className="chat-list" aria-label="Chats" />
+                              }
+                            >
+                              <ChatList
+                                tasks={state.tasks ?? []}
+                                chat={openTask?.id}
+                                fresh={Boolean(taskChat.fresh)}
+                                unread={unread.taskCounts}
+                                onChat={(id) => setTaskChat(id ? { id } : {})}
+                                onNewChat={() => setTaskChat({ fresh: true })}
+                                refresh={refresh}
+                              />
+                            </Suspense>
+                          )}
                           <div className="chat-pane">
-                            <ChatTop toolsRef={setMainTools} />
+                            <ChatTop
+                              toolsRef={setMainTools}
+                              lead={
+                                <Suspense fallback={null}>
+                                  <ChatListToggle
+                                    shown={chatsShown}
+                                    unread={unreadChats}
+                                    aside={!showMain}
+                                    onToggle={() => setChatsShown((value) => !value)}
+                                    onMain={() => setTaskChat({})}
+                                  />
+                                </Suspense>
+                              }
+                            />
                             {!showMain && (
                               <div className="chat-main">
                                 <Suspense fallback={<ChatSkeleton />}>

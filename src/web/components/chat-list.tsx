@@ -4,7 +4,7 @@ import { taskLabels } from '../../shared/task-status';
 import { api, errorMessage } from '../lib/api';
 import { captureAnalytics } from '../lib/analytics';
 import { ActionMenu, ActionMenuItem } from '../ui/action-menu';
-import { Ellipsis, MessageCircle, Plus } from '../ui/icons';
+import { ArrowLeft, Ellipsis, MessageCircle, Plus } from '../ui/icons';
 import { Button, Input, Notice } from '../ui/ui';
 import './chat-list.css';
 
@@ -13,6 +13,50 @@ const groups = [
   { label: 'Needs you', statuses: ['needs_you', 'failed'] },
   { label: 'Done', statuses: ['done', 'cancelled'] },
 ] as const;
+
+const foldAfterMs = 7 * 86_400_000;
+
+export function ChatListToggle({
+  shown,
+  unread,
+  aside,
+  onToggle,
+  onMain,
+}: {
+  shown: boolean;
+  unread: number;
+  aside: boolean;
+  onToggle(): void;
+  onMain(): void;
+}) {
+  return (
+    <>
+      {aside && !shown && (
+        <Button variant="ghost" size="sm" onClick={onMain}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span className="chat-top-label">Main</span>
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-expanded={shown}
+        aria-controls="chat-list"
+        title={shown ? 'Hide the chat list' : 'Show Nod’s other chats, or start a new one'}
+        onClick={onToggle}
+      >
+        <MessageCircle size={16} aria-hidden="true" />
+        <span className="chat-top-label">Chats</span>
+        {unread > 0 && !shown && (
+          <span className="chat-list-unread">
+            {unread > 99 ? '99+' : unread}
+            <span className="sr-only"> with unread replies</span>
+          </span>
+        )}
+      </Button>
+    </>
+  );
+}
 
 export function ChatList({
   tasks,
@@ -35,6 +79,7 @@ export function ChatList({
   const [renaming, setRenaming] = useState<string>();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
+  const [older, setOlder] = useState(false);
   const saving = useRef(new Set<string>());
   const editing = useRef<string | undefined>(undefined);
   const renameNext = useRef<Task | undefined>(undefined);
@@ -96,7 +141,7 @@ export function ChatList({
     }
   }
   return (
-    <nav className="chat-list" aria-label="Chats">
+    <nav id="chat-list" className="chat-list" aria-label="Chats">
       <Button
         variant="outline"
         size="sm"
@@ -118,10 +163,17 @@ export function ChatList({
       </button>
       {error && <Notice onDismiss={() => setError('')}>{error}</Notice>}
       {groups.map((group) => {
-        const shown = open.filter((task) =>
+        const all = open.filter((task) =>
           (group.statuses as readonly string[]).includes(task.status),
         );
-        if (!shown.length) return null;
+        if (!all.length) return null;
+        const folds = (task: Task) =>
+          group.label === 'Done' &&
+          task.id !== chat &&
+          !unread[task.id] &&
+          Date.now() - Date.parse(task.updatedAt) > foldAfterMs;
+        const folded = all.filter(folds).length;
+        const shown = older ? all : all.filter((task) => !folds(task));
         return (
           <section key={group.label} className="chat-list-group" aria-label={group.label}>
             <h2>{group.label}</h2>
@@ -161,6 +213,7 @@ export function ChatList({
                       className="chat-list-item"
                       aria-current={chat === task.id ? 'page' : undefined}
                       aria-keyshortcuts="F2"
+                      title={task.title}
                       onClick={() => {
                         captureAnalytics('task_action', { action: 'open_chat' });
                         onChat(task.id);
@@ -231,6 +284,17 @@ export function ChatList({
                 </li>
               ))}
             </ul>
+            {folded > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="chat-list-older"
+                aria-expanded={older}
+                onClick={() => setOlder((value) => !value)}
+              >
+                {older ? 'Show fewer' : `Show ${folded} older`}
+              </Button>
+            )}
           </section>
         );
       })}
