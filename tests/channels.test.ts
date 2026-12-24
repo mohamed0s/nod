@@ -7975,8 +7975,13 @@ test(
     await service.drain();
     const unsure = await say(await turn(general.channel), 'Synthetic question nobody confirmed');
     await service.drain();
-    await pool.query("UPDATE channel_outbox SET state='uncertain' WHERE message_id=$1", [unsure]);
     const beforeUnsure = answers.length;
+    await pool.query(
+      "UPDATE channel_outbox SET provider_message_ids=array_append(provider_message_ids,'123456:999999') WHERE message_id=$1",
+      [unsure],
+    );
+    await receive('yes', 701);
+    await pool.query("UPDATE channel_outbox SET state='uncertain' WHERE message_id=$1", [unsure]);
     await receive('yes', 701);
     assert.equal(answers.length, beforeUnsure);
     await pool.query('DELETE FROM channel_outbox WHERE message_id=$1', [unsure]);

@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { withdrawnSql } from './turn-chain.ts';
 import { roomOwnerWords } from './bot-room-scope.ts';
-import { maybeSent, sentBefore, turnChatSql } from './chat-scope.ts';
+import { maybeSentBefore, sentBefore, turnChatSql } from './chat-scope.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
 import { presentationSchema, presentationText } from '../shared/presentation.ts';
 import type { TrustWords } from './trust-basis.ts';
@@ -214,10 +214,13 @@ export async function recentOwnerWords(
       ELSE t.channel IS NOT DISTINCT FROM u.channel END
     AND a.bot_id IS NOT DISTINCT FROM m.bot_id
     AND (${turnChatSql('u')} IS NULL OR ${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')}))`;
+  const arrival = ['topic.arrived', 'topic.number'] as const;
   const sentHere = `EXISTS (SELECT 1 FROM channel_outbox o JOIN channel_inbox oi ON oi.source_id=o.source_id AND oi.owner_id=a.owner_id
-    WHERE o.message_id=a.id AND oi.channel=u.channel AND (${maybeSent} OR (o.state='sent'
-      AND (NOT topic.scoped OR o.topic_id IS NOT DISTINCT FROM topic.topic_id)
-      AND ${sentBefore('topic.arrived', 'topic.number')})))`;
+    WHERE o.message_id=a.id AND oi.channel=u.channel AND (o.state<>'sent' OR topic.off IS DISTINCT FROM false
+      OR o.topic_id IS NOT DISTINCT FROM topic.topic_id)
+      AND ((o.state='sent' AND ${sentBefore(...arrival)}) OR ${maybeSentBefore(...arrival)}))`;
+  const unsure = `(topic.shown IS TRUE AND EXISTS (SELECT 1 FROM channel_outbox o WHERE o.message_id=latest.id
+    AND (${maybeSentBefore(...arrival)} OR (topic.off IS NULL AND o.topic_id IS DISTINCT FROM topic.topic_id))))`;
   const { rows } = await pool.query<{
     id: string;
     text: string;
@@ -286,11 +289,8 @@ export async function recentOwnerWords(
        topics
          ? `
      LEFT JOIN LATERAL (SELECT true AS shown,i.topic_id,i.created_at AS arrived,
-             CASE WHEN i.provider='telegram' THEN substring(i.source_id from ':-?[0-9]+:([0-9]+)$') END AS number,NOT i.topics_off AND (i.topic_id IS NOT NULL OR EXISTS (SELECT 1 FROM (
-             SELECT owner_id,provider,account_id,sender_id FROM channel_topics
-             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_main_topics
-             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_bot_topics) c WHERE c.owner_id=i.owner_id
-             AND c.provider=i.provider AND c.account_id=i.account_id AND c.sender_id=i.sender_id)) AS scoped
+             CASE WHEN i.provider='telegram' THEN substring(i.source_id from ':-?[0-9]+:([0-9]+)$') END AS number,
+             CASE WHEN i.topic_id IS NULL THEN i.topics_off ELSE false END AS off
          FROM channel_inbox i WHERE i.message_id=m.id AND i.owner_id=$1
          LIMIT 1) topic ON TRUE`
          : ''
@@ -310,7 +310,7 @@ export async function recentOwnerWords(
          ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL${
            topics
              ? `
-           AND NOT (topic.shown IS TRUE AND EXISTS (SELECT 1 FROM channel_outbox o WHERE o.message_id=latest.id AND ${maybeSent}))`
+           AND NOT ${unsure}`
              : ''
          }
            AND latest.bot_id IS NOT DISTINCT FROM m.bot_id
