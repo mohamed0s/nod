@@ -351,7 +351,7 @@ These records are your own private data, so most changes skip the [trust check](
 
 - Your CVs, profile and templates are saved in Nod's database on your computer, never in the code or on GitHub.
 - Nod copies them as files into its workspace, under `shared/career-ops`, so career-ops can read them. Nod rewrites a file when its record changes and removes it when it no longer applies, for example when the main CV has no text yet.
-- career-ops runs only scripts that don't call a model. Nod's model keys never enter the workspace. Its scans run without the options that open posting pages in a browser.
+- career-ops runs only scripts that don't call a model. Nod's model keys never enter the workspace. Its scans run without the options that open posting pages in a browser, and without the career-ops Map, which would send your search filters to career-ops' own server.
 - Your postings, channels and switches are saved in Nod's database too. Nod's server reads Telegram channels and [job-alert emails](#job-alert-emails) itself. From an alert it keeps only each job's title, company, place, link and date, and the email's ID so that it isn't read twice; the conversation gets only counts. The links in alerts are saved, never opened to import them.
 - People you invited are saved in Nod's database with their name, headline, company, status and profile link. Their profile and message links are only shown for you to open; nothing Nod runs opens or fetches them, or contacts LinkedIn.
 - To show whether one of your rules lets Nod apply by itself, Nod sends your rules to your small model once each time they change, and keeps only the answer.

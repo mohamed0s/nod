@@ -13,7 +13,7 @@ To send it, call `jobs cv_file` (or `jobs cv_file {id}` for another CV), then `s
 
 1. Call `jobs cv_get {id}`. Note its `revision` and `pdfFile`, the one path Nod accepts the PDF from: `shared/career-ops/output/cv-<id>.pdf`. Below, `<dir>` is that output folder and `<id>` the CV's id.
 2. Run `jobs sync`, so `shared/career-ops/cv.md` holds the main CV's text.
-3. Read the JSON payload format in `/opt/career-ops/modes/pdf.md` (the section that starts "Write a JSON file with this structure") and fill it from the CV's text only, in its own order and wording. This is not tailoring: no job keywords, no reordering, no summary rewrite.
+3. Read the JSON payload format in `/opt/career-ops/modes/pdf.md` (the section that starts "Write a JSON file with this structure") and fill it from the CV's text only, in its own order and wording. This is not tailoring: no job keywords, no reordering, no summary rewrite. Ignore career-ops' advice to fill the page.
 4. Keep every file in `<dir>` and pass absolute paths, because `career-ops pdf` refuses files outside the career-ops folder. Run `career-ops cv:html <dir>/cv-<id>.json <dir>/cv-<id>.html`, then `career-ops cv:verify-ats <dir>/cv-<id>.html`, then `career-ops pdf <dir>/cv-<id>.html <dir>/cv-<id>.pdf`. The pdf step checks the facts against `cv.md`; fix the payload when it reports a difference, never the check. For a Word CV that isn't the main one, `cv.md` is another CV, so compare the payload with that CV's text yourself and add `--skip-fact-check`.
 5. Save it with `jobs cv_save {id, pdf: true, revision}`, using the `revision` from step 1. If the text changed since, make the PDF again.
 

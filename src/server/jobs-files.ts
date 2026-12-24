@@ -160,6 +160,7 @@ export function scanConfig(
     ...portals,
     ...(hasRoles(profile, portals) ? {} : { job_boards: [] }),
     tracked_companies: trackedCompanies(portals, pages),
+    index: 'off',
   };
 }
 

@@ -822,6 +822,8 @@ test(
     const run = (...args: string[]) => spawnSync('sh', [wrapper, ...args], { encoding: 'utf8' });
     for (const args of [
       ['scan', '--verify'],
+      ['scan', '--index-consent', 'yes'],
+      ['scan', '--index-debug'],
       ['scan', '--since', '7', '--rediscover-404'],
       ['scan', '--throttle=8000'],
       ['scan', '--company', '--verify'],
@@ -7877,11 +7879,12 @@ test(
                 }>)
               : null;
           };
-          const boards = () =>
-            JSON.parse(files.get(`${here.threadId}/shared/career-ops/portals.yml`)!.toString())
-              .job_boards.length;
+          const settings = () =>
+            JSON.parse(files.get(`${here.threadId}/shared/career-ops/portals.yml`)!.toString());
+          const boards = () => settings().job_boards.length;
           const pages = '/api/jobs/sources/pages';
           assert.equal(await scanned(), null);
+          await s.jobs.execute(here, { action: 'profile_update', portals: { index: 'on' } });
           const { pages: added } = await body(
             'POST',
             pages,
@@ -7908,6 +7911,7 @@ test(
             ],
           );
           assert.equal(boards(), 0);
+          assert.equal(settings().index, 'off');
           await body(
             'PUT',
             '/api/jobs/sources/switches/scan:full',

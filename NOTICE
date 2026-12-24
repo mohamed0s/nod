@@ -13,7 +13,7 @@ Agent Plugins 1.0.0 JSON Schemas
 Source: https://github.com/agentplugins/agent-plugins-spec
 Schemas in src/server/agent-plugins/ are distributed under Apache-2.0.
 
-career-ops 1.39.0
+career-ops 2.0.0
 Source: https://github.com/career-ops-hq/career-ops
 The workspace image of this fork installs career-ops, distributed under the MIT
 License:

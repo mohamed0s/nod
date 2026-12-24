@@ -56,6 +56,9 @@ flags() {
     fi
     if ! listed "$flag" $valued; then
       case "$flag" in
+        --index-*)
+          refuse "career-ops $name $flag belongs to the career-ops Map, which sends the owner's search filters to career-ops' own server, so Nod keeps it off."
+          ;;
         --verify | --headed-fallback | --throttle | --rediscover-404 | --liveness)
           refuse "career-ops $name $flag opens posting pages in a browser or through LinkedIn's guest pages, so Nod never runs it. Check a posting with Nod's own browser instead."
           ;;
@@ -150,7 +153,24 @@ for file in .env config/plugins.yml; do
 done
 mkdir -p "$CAREER_OPS_DATA_DIR"
 case "$name" in
-  scan | scan:full) ;;
+  scan | scan:full)
+    export CI=1
+    node --input-type=module -e '
+      import { existsSync, readFileSync } from "node:fs";
+      import { createRequire } from "node:module";
+      import { decideIndexUse, readIndexState, resolveIndexSetting } from "/opt/career-ops/lib/career-ops-index.mjs";
+      const root = process.env.CAREER_OPS_DATA_DIR;
+      const file = `${root}/portals.yml`;
+      const { load } = createRequire("/opt/career-ops/scan.mjs")("js-yaml");
+      const config = existsSync(file) ? load(readFileSync(file, "utf8")) : {};
+      const { setting } = resolveIndexSetting(config);
+      const { use } = decideIndexUse({ setting, stored: readIndexState(root).consent, interactive: false });
+      process.exit(use ? 3 : 0);
+    ' || {
+      [ $? -eq 3 ] || refuse "career-ops $name couldn't read shared/career-ops/portals.yml. Run jobs sync with force: true, then try again."
+      refuse "career-ops $name won't run while the career-ops Map is on: it sends the owner's search filters to career-ops' own server. Run jobs sync with force: true and remove shared/career-ops/data/.career-ops-index.json, then try again."
+    }
+    ;;
   *) exec node "/opt/career-ops/$script.mjs" "$@" ;;
 esac
 

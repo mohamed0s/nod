@@ -299,7 +299,7 @@ The installers aren't code-signed, so installed apps trust this fork's GitHub re
 
 Nod is made by [n8n](https://n8n.io) and licensed under the [Apache License 2.0](https://github.com/mohamed0s/nod/blob/mine/LICENSE). This fork's changes use the same license. Bundled third-party terms are in [NOTICE](https://github.com/mohamed0s/nod/blob/mine/NOTICE).
 
-The job search uses [career-ops](https://github.com/career-ops-hq/career-ops) by Santiago Fernández de Valderrama and contributors, under the MIT license. The workspace image installs a pinned commit (`abefa6dbdb57fd2971c0d24ec563f24de57477ca`, version 1.39.0) and checks its SHA-256; see [`install-career-ops.sh`](https://github.com/mohamed0s/nod/blob/mine/jobs/workspace/install-career-ops.sh).
+The job search uses [career-ops](https://github.com/career-ops-hq/career-ops) by Santiago Fernández de Valderrama and contributors, under the MIT license. The workspace image installs a pinned commit (`540be9dd85a55de85a0855c60cbfeefb35552bab`, version 2.0.0) and checks its SHA-256; see [`install-career-ops.sh`](https://github.com/mohamed0s/nod/blob/mine/jobs/workspace/install-career-ops.sh).
 
 Four ideas come from Amr Ahmed's own rewrite, [amr-ahmed-exe/nod](https://github.com/amr-ahmed-exe/nod): waiting out a model's request limit, a section that says whether Nod can apply by itself, adding a careers page by its link, and listing accepts that Nod couldn't match to a person. This fork wrote its own code for them.
 

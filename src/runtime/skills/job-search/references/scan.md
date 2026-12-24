@@ -14,7 +14,7 @@ To follow a company when the owner asks, add its own careers page or ATS board w
 
 `jobs sync` puts the pages that are on into `portals.yml`, so `career-ops scan` reads every one on a hiring system it knows. It names the others in its messages, under "Agent/WebSearch handoff", each with its address. Read each of those yourself, while `scan` is on: open it with `fetch_content`, or with Nod's `browser` when the page stays empty without one, and follow its own list of openings for at most three pages. Don't sign in and don't apply. Write the openings that match the target roles and regions as a JSON array `[{url, title, company, location, postedAt, summary}]`, with `company` as the page's name in `jobs sources`, or the employer each opening names when the page is a job board, and import the file with `source: "web"`. A page that can't be read doesn't stop the run: name it in the message when there is one to send.
 
-`career-ops` refuses the options that open posting pages in a browser (`--verify`, `--liveness`) and the scanners that call a model. Check a posting with Nod's `browser` instead. It also refuses to run while `shared/career-ops/.env` or `config/plugins.yml` exists; Nod never writes them.
+`career-ops` refuses the options that open posting pages in a browser (`--verify`, `--liveness`) and the scanners that call a model. Check a posting with Nod's `browser` instead. It also refuses to run while `shared/career-ops/.env` or `config/plugins.yml` exists; Nod never writes them. The career-ops Map stays off: it sends the owner's search filters to career-ops' own server, so ignore career-ops' suggestions to turn it on or to share the companies on the list.
 
 ## Public Telegram channels
 
