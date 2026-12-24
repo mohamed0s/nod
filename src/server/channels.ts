@@ -40,6 +40,7 @@ import { channelText } from './channel-text.ts';
 import { appPages } from '../shared/app-links.ts';
 import { pendingAnswerChoicesSql } from './answer-choices.ts';
 import { ownerStarted } from './turn-chain.ts';
+import { maybeSent, sentBefore } from './chat-scope.ts';
 
 const fromBot = `m.speaker_bot_id IS NULL AND EXISTS (SELECT 1 FROM bots mb WHERE mb.id=m.bot_id AND mb.owner_id=m.owner_id AND mb.archived_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM turns bu JOIN tasks bt ON bt.id=bu.task_id AND bt.owner_id=bu.owner_id
@@ -51,11 +52,6 @@ const forTopic = `(${fromBot} AND EXISTS (SELECT 1 FROM channel_bot_topics ft WH
   AND ft.account_id=i.account_id AND ft.sender_id=i.sender_id AND ft.bot_id=m.bot_id AND ft.created_at<=m.created_at))`;
 const laterReply = `EXISTS (SELECT 1 FROM messages n WHERE n.turn_id=u.id AND n.owner_id=u.owner_id AND n.role='assistant'
   AND n.hidden_at IS NULL AND (n.text<>'' OR n.presentation IS NOT NULL) AND (n.created_at,n.id)>(m.created_at,m.id))`;
-const sentBefore = (time: string, number: string) =>
-  `(CASE WHEN ${number}::bigint IS NULL OR cardinality(o.provider_message_ids)=0
-      OR EXISTS (SELECT 1 FROM unnest(o.provider_message_ids) p WHERE p !~ '^-?[0-9]+:[0-9]+$')
-    THEN o.updated_at<=${time}
-    ELSE (SELECT max(split_part(p,':',2)::bigint) FROM unnest(o.provider_message_ids) p)<${number}::bigint END)`;
 const replyCommand = /^\/(memory|context|usage)(?:@[A-Za-z0-9_]+)?$/i;
 const taskCommand = /^\/(tasks|status|stop|clear)(?:@[A-Za-z0-9_]+)?$/i;
 
@@ -463,6 +459,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
   ALTER TABLE channel_outbox ADD COLUMN IF NOT EXISTS claim_id uuid;
   ALTER TABLE channel_outbox ADD COLUMN IF NOT EXISTS live_status text;
   ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS topic_id text;
+  ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS topics_off boolean NOT NULL DEFAULT false;
   ALTER TABLE channel_outbox ADD COLUMN IF NOT EXISTS topic_id text;
   CREATE TABLE IF NOT EXISTS channel_topics (
     owner_id text NOT NULL, provider text NOT NULL, account_id text NOT NULL, sender_id text NOT NULL,
@@ -816,18 +813,18 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
   }
 
   async function topicsShown(row: ChannelIdentity) {
-    return (
-      modes.get(`${row.provider}:${row.account_id}`)?.enabled ||
-      Boolean(
-        (
-          await pool.query(
-            `SELECT 1 FROM channel_topics WHERE owner_id=$1 AND provider=$2 AND account_id=$3 AND sender_id=$4
-             UNION ALL SELECT 1 FROM channel_main_topics WHERE owner_id=$1 AND provider=$2 AND account_id=$3 AND sender_id=$4
-             LIMIT 1`,
-            [ownerId, row.provider, row.account_id, row.sender_id],
-          )
-        ).rowCount,
-      )
+    if (row.provider !== 'telegram' || !transport.topics) return false;
+    if (modes.get(`${row.provider}:${row.account_id}`)?.enabled !== false) return true;
+    return Boolean(
+      (
+        await pool.query(
+          `SELECT 1 FROM (SELECT owner_id,provider,account_id,sender_id FROM channel_topics
+             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_main_topics
+             UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_bot_topics) used
+           WHERE owner_id=$1 AND provider=$2 AND account_id=$3 AND sender_id=$4 LIMIT 1`,
+          [ownerId, row.provider, row.account_id, row.sender_id],
+        )
+      ).rowCount,
     );
   }
 
@@ -886,12 +883,13 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
 
   async function shownHere(row: InboxRow) {
     const shown = (
-      await pool.query<{ id: string; turn_id: string | null }>(
-        `SELECT m.id,m.turn_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id
+      await pool.query<{ id: string; turn_id: string | null; sent: boolean }>(
+        `SELECT m.id,m.turn_id,o.state='sent' AS sent FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id
          JOIN messages m ON m.id=o.message_id AND m.owner_id=i.owner_id
          LEFT JOIN threads th ON th.id=m.thread_id AND th.owner_id=m.owner_id
          WHERE i.owner_id=$1 AND i.provider=$2 AND i.account_id=$3 AND i.sender_id=$4
-           AND o.state='sent' AND ${row.topic_id ? 'o.topic_id=$7' : topicsOff(row) ? 'true' : 'o.topic_id IS NULL'} AND ${sentBefore('$5', '$6')}
+           AND ((o.state='sent' AND ${row.topic_id ? 'o.topic_id=$7' : topicsOff(row) ? 'true' : 'o.topic_id IS NULL'} AND ${sentBefore('$5', '$6')})
+             OR (${maybeSent} AND m.created_at<=$5))
            AND m.role='assistant' AND m.hidden_at IS NULL AND (m.thread_id IS NULL OR th.archived_at IS NULL)
          ORDER BY o.updated_at DESC,m.created_at DESC,m.id DESC LIMIT 1`,
         [
@@ -905,7 +903,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         ],
       )
     ).rows[0];
-    return shown?.turn_id ? shown.id : null;
+    return shown?.turn_id && shown.sent ? shown.id : null;
   }
 
   async function pendingTelegramApproval(database: Pool | PoolClient, messageId: string) {
@@ -1710,8 +1708,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       );
       await options.attributeMediaUsage?.(client, row.media_usage_ids ?? [], turnId);
       await client.query(
-        "UPDATE channel_inbox SET state='submitted',turn_id=$2,message_id=$3,channel=$5 WHERE source_id=$1 AND owner_id=$4",
-        [row.source_id, turnId, messageId, ownerId, channel],
+        "UPDATE channel_inbox SET state='submitted',turn_id=$2,message_id=$3,channel=$5,topics_off=$6 WHERE source_id=$1 AND owner_id=$4",
+        [row.source_id, turnId, messageId, ownerId, channel, topicsOff(row)],
       );
       return { acceptedChannel: inserted ? row.provider : undefined };
     }, pool).catch(async (cause) => {

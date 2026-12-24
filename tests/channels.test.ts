@@ -7973,6 +7973,14 @@ test(
     assert.equal(answers.length, answeredBeforeStatus);
     const nextMain = await say(await turn(general.channel), 'Synthetic main update');
     await service.drain();
+    const unsure = await say(await turn(general.channel), 'Synthetic question nobody confirmed');
+    await service.drain();
+    await pool.query("UPDATE channel_outbox SET state='uncertain' WHERE message_id=$1", [unsure]);
+    const beforeUnsure = answers.length;
+    await receive('yes', 701);
+    assert.equal(answers.length, beforeUnsure);
+    await pool.query('DELETE FROM channel_outbox WHERE message_id=$1', [unsure]);
+    await pool.query('UPDATE messages SET hidden_at=now() WHERE id=$1', [unsure]);
     assert.equal(delivery('Synthetic main update').message_thread_id, 701);
     await receive('yes', 701);
     assert.deepEqual(answers.at(-1), here(nextMain));

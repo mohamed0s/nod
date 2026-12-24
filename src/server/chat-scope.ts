@@ -43,3 +43,11 @@ export async function taskChat(
   ).rows[0];
   return row ? { id: row.id, title: row.title, bot: row.bot, reader: row.reader } : undefined;
 }
+
+export const sentBefore = (time: string, number: string) =>
+  `(CASE WHEN ${number}::bigint IS NULL OR cardinality(o.provider_message_ids)=0
+      OR EXISTS (SELECT 1 FROM unnest(o.provider_message_ids) p WHERE p !~ '^-?[0-9]+:[0-9]+$')
+    THEN o.updated_at<=${time}
+    ELSE (SELECT max(split_part(p,':',2)::bigint) FROM unnest(o.provider_message_ids) p)<${number}::bigint END)`;
+
+export const maybeSent = "o.state IN ('sending','uncertain')";

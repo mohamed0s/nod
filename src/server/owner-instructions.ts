@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { withdrawnSql } from './turn-chain.ts';
 import { roomOwnerWords } from './bot-room-scope.ts';
-import { turnChatSql } from './chat-scope.ts';
+import { maybeSent, sentBefore, turnChatSql } from './chat-scope.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
 import { presentationSchema, presentationText } from '../shared/presentation.ts';
 import type { TrustWords } from './trust-basis.ts';
@@ -215,8 +215,9 @@ export async function recentOwnerWords(
     AND a.bot_id IS NOT DISTINCT FROM m.bot_id
     AND (${turnChatSql('u')} IS NULL OR ${turnChatSql('t')} IS NOT DISTINCT FROM ${turnChatSql('u')}))`;
   const sentHere = `EXISTS (SELECT 1 FROM channel_outbox o JOIN channel_inbox oi ON oi.source_id=o.source_id AND oi.owner_id=a.owner_id
-    WHERE o.message_id=a.id AND o.state='sent' AND oi.channel=u.channel
-      AND (NOT topic.scoped OR o.topic_id IS NOT DISTINCT FROM topic.topic_id))`;
+    WHERE o.message_id=a.id AND oi.channel=u.channel AND (${maybeSent} OR (o.state='sent'
+      AND (NOT topic.scoped OR o.topic_id IS NOT DISTINCT FROM topic.topic_id)
+      AND ${sentBefore('topic.arrived', 'topic.number')})))`;
   const { rows } = await pool.query<{
     id: string;
     text: string;
@@ -284,7 +285,8 @@ export async function recentOwnerWords(
      LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id${
        topics
          ? `
-     LEFT JOIN LATERAL (SELECT true AS shown,i.topic_id,(i.topic_id IS NOT NULL OR EXISTS (SELECT 1 FROM (
+     LEFT JOIN LATERAL (SELECT true AS shown,i.topic_id,i.created_at AS arrived,
+             CASE WHEN i.provider='telegram' THEN substring(i.source_id from ':-?[0-9]+:([0-9]+)$') END AS number,NOT i.topics_off AND (i.topic_id IS NOT NULL OR EXISTS (SELECT 1 FROM (
              SELECT owner_id,provider,account_id,sender_id FROM channel_topics
              UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_main_topics
              UNION ALL SELECT owner_id,provider,account_id,sender_id FROM channel_bot_topics) c WHERE c.owner_id=i.owner_id
@@ -305,7 +307,12 @@ export async function recentOwnerWords(
              AND date_trunc('milliseconds',s.created_at)<date_trunc('milliseconds',a.created_at))
            AND a.created_at>=CASE WHEN m.created_at>=cleared.at THEN cleared.at ELSE '-infinity'::timestamptz END
            AND ${topics ? `CASE WHEN topic.shown THEN ${sentHere} ELSE ${sameChat} END` : sameChat}
-         ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL
+         ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL${
+           topics
+             ? `
+           AND NOT (topic.shown IS TRUE AND EXISTS (SELECT 1 FROM channel_outbox o WHERE o.message_id=latest.id AND ${maybeSent}))`
+             : ''
+         }
            AND latest.bot_id IS NOT DISTINCT FROM m.bot_id
            AND (${turnChatSql('u')} IS NULL OR latest.chat IS NOT DISTINCT FROM ${turnChatSql('u')})) implicit ON TRUE
      CROSS JOIN LATERAL (SELECT COALESCE(explicit.id,implicit.id) AS id,COALESCE(explicit.text,implicit.text) AS text,

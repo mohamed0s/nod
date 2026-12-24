@@ -12692,7 +12692,7 @@ test(
             [source, ownerId, channel, yesTurn, yes],
           );
           await db.pool.query(
-            "INSERT INTO channel_outbox(message_id,source_id,state,topic_id) VALUES($1,$3,'sent',NULL),($2,$3,'sent','801')",
+            "INSERT INTO channel_outbox(message_id,source_id,state,topic_id,updated_at) VALUES($1,$3,'sent',NULL,now()-interval '1 hour'),($2,$3,'sent','801',now()-interval '1 hour')",
             [inGeneral, inTopic, source],
           );
           const paired = async () =>
@@ -12706,7 +12706,11 @@ test(
           );
           assert.equal(await paired(), 'Shall I archive the synthetic receipts?');
           await db.pool.query("UPDATE turns SET channel='web' WHERE id=$1", [topicTurn]);
-          const shownLater = async (text: string, botId: string | null = null) => {
+          const shownLater = async (
+            text: string,
+            botId: string | null = null,
+            sentIn = '-1 hour',
+          ) => {
             const id = await say(topicTurn, 'assistant', text);
             await db.pool.query(
               `UPDATE messages m SET bot_id=$2,created_at=y.created_at-interval '1 millisecond'
@@ -12714,11 +12718,27 @@ test(
               [id, botId, yes],
             );
             await db.pool.query(
-              "INSERT INTO channel_outbox(message_id,source_id,state) VALUES($1,$2,'sent')",
-              [id, source],
+              "INSERT INTO channel_outbox(message_id,source_id,state,updated_at) VALUES($1,$2,'sent',now()+$3::interval)",
+              [id, source, sentIn],
             );
             return id;
           };
+          await shownLater('Shall I pay the synthetic bill?', null, '1 hour');
+          assert.equal(await paired(), 'Shall I archive the synthetic receipts?');
+          const unsure = await shownLater('Shall I sign the synthetic form?');
+          await db.pool.query("UPDATE channel_outbox SET state='uncertain' WHERE message_id=$1", [
+            unsure,
+          ]);
+          assert.equal(await paired(), undefined);
+          await db.pool.query('DELETE FROM channel_outbox WHERE message_id=$1', [unsure]);
+          const setTopicsOff = (off: boolean) =>
+            db.pool.query('UPDATE channel_inbox SET topics_off=$2 WHERE source_id=$1', [
+              source,
+              off,
+            ]);
+          await setTopicsOff(true);
+          assert.equal(await paired(), 'Shall I sell the synthetic bicycle?');
+          await setTopicsOff(false);
           const fromApp = await shownLater('Shall I delete the synthetic drafts?');
           assert.equal(await paired(), 'Shall I delete the synthetic drafts?');
           await db.pool.query('DELETE FROM channel_outbox WHERE message_id=$1', [fromApp]);
