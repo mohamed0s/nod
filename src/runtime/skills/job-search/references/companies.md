@@ -25,9 +25,9 @@ A company counts as no luck when everyone invited there had their chance, and no
 
 ## The apply task
 
-Each company gets at most one apply task, and `jobs company` shows it as `applyChat`: who started it (`by` owner for the tick, rule for Nod) and how far it got. Nod's server opens it, never a chat or a tool call:
+Each company gets at most one apply task, and `jobs company` shows it as `applyChat`: who started it (`by` owner for the tick, rule for Nod) and how far it got. Nod's server starts it, never a chat or a tool call:
 
 - when the owner ticks **No luck, apply here**: "Apply for the company I marked no luck", with its company id;
 - by itself, when a company with open postings comes to count as no luck: "Apply for a company that counts as no luck", with its company id. It does this for at most `limits.apply.daily` companies a day, never for a company someone referred or the owner keeps trying, and never twice for one company.
 
-When the owner ticks a company whose apply task Nod started by itself, or whose chat is done, the tick's words arrive in that same chat as the owner's message. In either chat, follow [apply.md](apply.md).
+When the owner ticks a company whose apply task Nod started by itself, or whose task is done, the tick's words arrive in that same task as the owner's message. In either case, follow [apply.md](apply.md).

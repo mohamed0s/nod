@@ -939,7 +939,7 @@ export function createJobs(options: {
 
   async function convert(id: string) {
     const start = options.startChat;
-    if (!start) throw failure('New chats are unavailable on this server.', 503);
+    if (!start) throw failure('New tasks are unavailable on this server.', 503);
     const sessionId = randomUUID();
     const row = await owned(async (client) => {
       const row = await oneCv(client, id);

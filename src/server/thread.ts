@@ -1040,7 +1040,7 @@ export async function submitUserMessage(
   validateSource(options.sourceId, options.channel);
   const channel = options.channel ?? 'web';
   const newChat = options.sessionId !== undefined;
-  if (newChat && !startChat) throw httpError('New chats are unavailable on this server.', 503);
+  if (newChat && !startChat) throw httpError('New tasks are unavailable on this server.', 503);
   if (
     newChat &&
     (options.replyToMessageId ||
@@ -1048,8 +1048,8 @@ export async function submitUserMessage(
       options.questionAnswer ||
       options.approvalAnswer)
   )
-    throw httpError('A new chat starts without a reply. Send it as a new message.', 400);
-  if (newChat && options.botId) throw httpError('Start a new chat from Nod, not from a bot.', 400);
+    throw httpError('A new task starts without a reply. Send it as a new message.', 400);
+  if (newChat && options.botId) throw httpError('Start a new task from Nod, not from a bot.', 400);
   const confirmation = {
     text,
     displayText: options.displayText,

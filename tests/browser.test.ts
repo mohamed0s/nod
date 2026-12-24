@@ -11218,7 +11218,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
     assert.equal(result.exitCode, 0, result.stdout + result.stderr);
   });
 
-  test('a task’s bug report and browser handoff show only in its own chat', async () => {
+  test('a task’s bug report and browser handoff show in Nod’s chat', async () => {
     const result = await runProcess(process.execPath, componentProcess, {
       timeoutMs: 60_000,
       input: String.raw`
@@ -11243,7 +11243,6 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       HTMLElement.prototype.scrollIntoView = () => {};
       globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
       const streams = [];
-      let page = [];
       globalThis.fetch = async (path) => {
         if (path === '/api/apps') return Response.json([]);
         if (path === '/api/trust') return Response.json({});
@@ -11256,16 +11255,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           return new Promise(() => {});
         }
         if (path === '/api/messages/around/' + id('d2')) return Response.json(state.messages);
-        const query = new URL(String(path), 'https://nod.fixture.invalid').searchParams;
-        return Response.json({ messages: query.get('task') === task.id ? page : [], hasMore: false });
+        return Response.json({ messages: [], hasMore: false });
       };
       const { createElement, act } = await import('react');
       const { createRoot } = await import('react-dom/client');
       const { Chat } = await import('./src/web/pages/chat.tsx');
-      const { TaskChat } = await import('./src/web/pages/task-chat.tsx');
-      const { useMainMessages } = await import('./src/web/hooks/use-chat-page.ts');
-      const Main = (props) =>
-        createElement(Chat, { ...props, state: { ...props.state, ...useMainMessages(props.state) } });
       const id = (suffix) => '00000000-0000-4000-8000-0000000000' + suffix;
       const task = {
         id: id('a1'), title: 'Set up synthetic X access', doneWhen: '', now: 'Opening synthetic X',
@@ -11291,27 +11285,20 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           message('d4', 'assistant', 'Synthetic X needs a sign-in.', task.id),
         ],
       };
-      page = state.messages.slice(1);
       const common = { ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {}, visible: true };
       const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
       const root = createRoot(document.getElementById('root'));
       const shown = () => [...document.querySelectorAll('[data-message-id]')]
         .map((element) => element.getAttribute('data-message-id').slice(-2));
       try {
-        await act(async () => root.render(createElement(Main, { key: 'main', ...common })));
+        await act(async () => root.render(createElement(Chat, common)));
         await settle();
-        assert.deepEqual(shown(), ['d1', 'd2']);
+        assert.deepEqual(shown(), ['d1', 'd2', 'd3', 'd4']);
         await act(async () => window.dispatchEvent(
           new CustomEvent('nod:focus-message', { detail: { messageId: id('d2') } })));
         await settle();
-        assert.deepEqual(shown(), ['d1', 'd2']);
-        assert.equal(document.querySelector('.browser-handoff'), null);
+        assert.deepEqual(shown(), ['d1', 'd2', 'd3', 'd4']);
         assert.ok(document.querySelector('.task-chip[data-status="needs_you"]'));
-        assert.deepEqual(streams, []);
-        await act(async () => root.render(
-          createElement(TaskChat, { key: task.id, ...common, task, onRead() {} })));
-        await settle();
-        assert.deepEqual(shown(), ['d2', 'd3', 'd4']);
         assert.ok(document.querySelector('.browser-handoff'));
         assert.deepEqual(streams, ['turn-d4']);
       } finally {

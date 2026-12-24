@@ -87,7 +87,7 @@ The owner's job search lives in Nod. Postgres holds the records, and the `jobs` 
 - Checking or scoring a job: read [references/evaluate.md](references/evaluate.md).
 - Making or sending a CV PDF: read [references/cv-pdf.md](references/cv-pdf.md).
 - People the owner invited or talked to, the companies list or no luck: read [references/companies.md](references/companies.md).
-- A chat that starts "Apply for the company I marked no luck" or "Apply for a company that counts as no luck", or applying for a job on a company's own site: read [references/apply.md](references/apply.md).
+- A task that starts "Apply for the company I marked no luck" or "Apply for a company that counts as no luck", or applying for a job on a company's own site: read [references/apply.md](references/apply.md).
 - A referral message, its language, or how many people to invite at a company: read [references/referral.md](references/referral.md).
 - Job mail, accepts or replies by email, the Job mail schedule, the mailbox linked to LinkedIn, or follow-ups: read [references/mail.md](references/mail.md).
 - The weekly job report or what leads to replies: read [references/weekly.md](references/weekly.md).

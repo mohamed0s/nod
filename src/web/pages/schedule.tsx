@@ -582,7 +582,7 @@ const blockReasons: Record<ChannelBlockReason, string> = {
   presentation_unavailable: "Nod couldn't prepare the message",
   thread_changed: 'the conversation changed',
   topics_off: 'topics are off in Telegram',
-  topic_unavailable: 'Telegram did not open a topic for this chat',
+  topic_unavailable: 'Telegram did not open a topic for this task',
   topic_unreachable: 'Telegram could not be reached in time',
   copy_expired: 'the update was too old to copy',
 };

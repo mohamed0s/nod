@@ -464,7 +464,7 @@ export function createTasks(options: {
       live: boolean;
     },
   ) {
-    const title = chat.text.trim().split('\n')[0]!.trim().slice(0, 160) || 'New chat';
+    const title = chat.text.trim().split('\n')[0]!.trim().slice(0, 160) || 'New task';
     await client.query(
       `INSERT INTO tasks(id,owner_id,turn_id,session_id,source_message_id,title,done_when,brief,now_text,state,closed_at,title_by)
        VALUES($1,$2,$3,$1,$4,$5,'',$6,'',$7,CASE WHEN $7='cancelled' THEN now() END,'line')`,
@@ -1289,7 +1289,7 @@ export function createTasks(options: {
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title_by text;
       UPDATE tasks SET title_by='line' WHERE title_by IS NULL AND session_id=id AND message_id IS NULL
         AND done_when='' AND activity_key IS NULL
-        AND (title='New chat' OR title=left(btrim(split_part(btrim(brief),chr(10),1)),160));
+        AND (title IN ('New chat','New task') OR title=left(btrim(split_part(btrim(brief),chr(10),1)),160));
       CREATE INDEX IF NOT EXISTS tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS tasks_activity ON tasks(owner_id,activity_key) WHERE activity_key IS NOT NULL;
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS steps jsonb NOT NULL DEFAULT '[]';

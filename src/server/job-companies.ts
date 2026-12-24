@@ -1389,7 +1389,7 @@ export function createJobCompanies(options: {
   ): Promise<JobNoLuckResult> {
     const sessionId = randomUUID();
     if (choice === true && !options.startChat)
-      throw failure('New chats are unavailable on this server.', 503);
+      throw failure('New tasks are unavailable on this server.', 503);
     let resume: string | null = null;
     let waiting = false;
     let closed = false;
