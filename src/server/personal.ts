@@ -435,7 +435,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
            ELSE ts_headline('english',best.text,terms.q,'StartSel="",StopSel="",MaxWords=50,MinWords=15,MaxFragments=2,FragmentDelimiter=" … "') END AS text,
          best.created_at AS "createdAt"
        FROM best CROSS JOIN terms ORDER BY best.created_at`,
-      [ownerId, text, before ?? null, exclude, bot, ...(chat === undefined ? [] : [chat])],
+      [ownerId, text, before ?? null, exclude, bot, ...(chat ? [chat] : [])],
     );
     return rows as Array<{
       id: string;
@@ -565,6 +565,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     getSchedule: schedules.get,
     readSchedule,
     assertInstructionOpen,
+    scheduleWork: schedules.workOf,
     removeSchedule: schedules.remove,
     manage,
     recall,

@@ -4683,6 +4683,17 @@ test(
             [randomUUID(), ownerId, chat.threadId, chat.turnId],
           );
           await finish(chat.turnId, 'succeeded');
+          const elsewhere = await begin('Yes.');
+          t.after(() => finish(elsewhere.turnId, 'cancelled'));
+          await assert.rejects(
+            tasks.execute(
+              elsewhere,
+              { action: 'reply', ids: [dentist.id] },
+              (await row(elsewhere.turnId)).message_id,
+            ),
+            /only to the task whose question the owner just answered/,
+          );
+          await finish(elsewhere.turnId, 'cancelled');
           const relayed = await relay('Sure, go ahead with Ana.', dentist.id);
           assert.equal(relayed.userMessages.at(-1).text, 'Sure, go ahead with Ana.');
           assert.equal(lastReply(relayed), undefined);
@@ -5927,36 +5938,46 @@ test(
           }
         },
       );
-      await t.test('a bare yes in Main never answers a confirmation in a task chat', async (t) => {
-        const turn = await begin('Synthetic chat confirmation');
-        const chat = randomUUID();
-        t.after(async () => {
-          await finish(turn.turnId, 'cancelled');
-          await db.pool.query('DELETE FROM tasks WHERE id=$1', [chat]);
-        });
-        await approvals.request(turn, 'NOD_notification_preferences_update', {
-          notificationRule: 'Synthetic chat rule',
-        });
-        const saved = await proposal(turn.turnId);
-        await finish(turn.turnId);
-        await db.pool.query(
-          "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text) VALUES($1,$2,$3,$1,'Synthetic chat','Checked','Checking')",
-          [chat, ownerId, turn.turnId],
-        );
-        await db.pool.query('UPDATE turns SET session_id=$1,background=true WHERE id=$2', [
-          chat,
-          turn.turnId,
-        ]);
-        const answer = (replyToMessageId?: string) =>
-          approvals.chat.answer({
-            threadId: turn.threadId,
-            channel: 'web',
-            text: 'Yes',
-            ...(replyToMessageId ? { replyToMessageId } : {}),
+      await t.test(
+        'a bare yes answers a task’s confirmation only while it is the latest message',
+        async (t) => {
+          const turn = await begin('Synthetic chat confirmation');
+          const chat = randomUUID();
+          t.after(async () => {
+            await finish(turn.turnId, 'cancelled');
+            await db.pool.query('DELETE FROM tasks WHERE id=$1', [chat]);
           });
-        assert.notEqual((await answer())?.approvalId, saved.id);
-        assert.equal((await answer(saved.confirmation_message_id))?.approvalId, saved.id);
-      });
+          await approvals.request(turn, 'NOD_notification_preferences_update', {
+            notificationRule: 'Synthetic chat rule',
+          });
+          const saved = await proposal(turn.turnId);
+          await finish(turn.turnId);
+          await db.pool.query(
+            "INSERT INTO tasks(id,owner_id,turn_id,session_id,title,done_when,now_text) VALUES($1,$2,$3,$1,'Synthetic chat','Checked','Checking')",
+            [chat, ownerId, turn.turnId],
+          );
+          await db.pool.query('UPDATE turns SET session_id=$1,background=true WHERE id=$2', [
+            chat,
+            turn.turnId,
+          ]);
+          const answer = (replyToMessageId?: string) =>
+            approvals.chat.answer({
+              threadId: turn.threadId,
+              channel: 'web',
+              text: 'Yes',
+              ...(replyToMessageId ? { replyToMessageId } : {}),
+            });
+          assert.equal((await answer())?.approvalId, saved.id);
+          const later = await begin('Synthetic other question');
+          t.after(() => finish(later.turnId, 'cancelled'));
+          await db.pool.query(
+            "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text) VALUES($1,$2,$3,$4,'assistant','Shall I water the synthetic plant?')",
+            [randomUUID(), ownerId, later.threadId, later.turnId],
+          );
+          assert.equal(await answer(), undefined);
+          assert.equal((await answer(saved.confirmation_message_id))?.approvalId, saved.id);
+        },
+      );
       await t.test(
         'a repeated action keeps task evidence separate from later main chat',
         async () => {

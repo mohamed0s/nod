@@ -363,6 +363,7 @@ export interface Task {
   botId?: string | null;
   work?: WorkKind;
   scheduleModel?: ModelSelection;
+  botModel?: ModelSelection;
 }
 export interface TaskDetail {
   task: Task;
@@ -408,6 +409,7 @@ export interface Schedule {
   baselineObservation: ScheduleObservation | null;
   watch: string[] | null;
   model: ModelSelection | null;
+  botModel?: ModelSelection;
   monthlyUsd: number | null;
   runUsd: number | null;
   botId?: string | null;

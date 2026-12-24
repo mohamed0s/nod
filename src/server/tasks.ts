@@ -42,7 +42,7 @@ import {
   taskMessageSql,
 } from './turn-chain.ts';
 import { resemblesTaskAcknowledgement } from '../shared/task-ack.ts';
-import { bareConfirmationAnswer } from './owner-instructions.ts';
+import { bareConfirmationAnswer, recentOwnerWords } from './owner-instructions.ts';
 import { chatReader, closedTask, closedTitle } from './bot-memory.ts';
 
 const now = z.string().trim().min(1);
@@ -150,6 +150,7 @@ type Row = {
   bot_name: string;
   work: WorkKind | null;
   schedule_model: ModelSelection | null;
+  bot_model: ModelSelection | null;
 };
 
 function failure(message: string, statusCode = 400) {
@@ -242,7 +243,8 @@ export function createTasks(options: {
            t.finish_message_id,CASE WHEN t.report_main OR t.coordinator_id IS NOT NULL THEN t.main_message_id END AS main_message_id,t.main_result_id,t.coordinator_id,
            (SELECT name FROM bots b WHERE b.owner_id=t.owner_id AND b.id=t.bot_id) AS bot_name,
            t.model,t.bot_id,CASE WHEN t.session_id=t.id THEN ${workKindSql('t', 'NULL')} END AS work,
-           work_schedule.model AS schedule_model
+           work_schedule.model AS schedule_model,
+           (SELECT b.model FROM bots b WHERE b.owner_id=t.owner_id AND b.id=t.bot_id) AS bot_model
          FROM ranked t LEFT JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
          ${workOriginSql('t')}
          LEFT JOIN LATERAL (SELECT m.id,m.text FROM messages m
@@ -311,6 +313,7 @@ export function createTasks(options: {
               ...(row.work === 'schedule' && row.schedule_model
                 ? { scheduleModel: row.schedule_model }
                 : {}),
+              ...(row.bot_model ? { botModel: row.bot_model } : {}),
             }
           : {}),
       };
@@ -340,7 +343,9 @@ export function createTasks(options: {
 
   async function workOf(id: string, connection: Pick<Pool, 'query'> = pool) {
     const task = (await read(connection, { id, closed: true }))[0];
-    return task?.work ? { kind: task.work, schedule: task.scheduleModel ?? null } : undefined;
+    return task?.work
+      ? { kind: task.work, schedule: task.scheduleModel ?? null, bot: task.botModel ?? null }
+      : undefined;
   }
 
   async function setModel(
@@ -692,6 +697,22 @@ export function createTasks(options: {
       const ids = new Set(request.ids);
       if (request.retry && ids.size !== 1) throw failure('A retry must name one task.');
       await own([...ids]);
+      const source = (
+        await client.query<{ text: string }>(
+          "SELECT text FROM messages WHERE id=$1 AND owner_id=$2 AND role='user'",
+          [sourceMessageId, ownerId],
+        )
+      ).rows[0];
+      if (source && bareConfirmationAnswer(source.text)) {
+        const asked = async (id: string) =>
+          (
+            await recentOwnerWords(client, ownerId, turn.threadId, [sourceMessageId], id)
+          ).words.userMessages.find((message) => message.id === sourceMessageId)?.replyTo;
+        if (ids.size !== 1 || !(await asked([...ids][0]!)))
+          throw failure(
+            'A yes or no goes only to the task whose question the owner just answered. Ask the owner what they mean.',
+          );
+      }
       for (const id of ids)
         await deliver(client, id, sourceMessageId, turn.turnId, request.retry, sourcePrompt);
       return { tasks: (await read(client)).filter(sameChat) };

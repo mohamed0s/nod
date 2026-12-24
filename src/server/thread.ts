@@ -1310,7 +1310,7 @@ export async function submitUserMessage(
     )
       throw httpError('A tagged bot is unavailable. Remove the tag or select the bot again.', 409);
     await client.query(
-      "INSERT INTO messages(id,owner_id,role,text,display_text,thread_id,turn_id,attachments,reply_to_message_id,reply_quote,audio_caption,question_answer,card_choice,bot_id,mentions) VALUES($1,$2,'user',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+      "INSERT INTO messages(id,owner_id,role,text,display_text,thread_id,turn_id,attachments,reply_to_message_id,reply_quote,audio_caption,question_answer,card_choice,bot_id,mentions,seen_message_id) VALUES($1,$2,'user',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
       [
         messageId,
         ownerId,
@@ -1326,6 +1326,7 @@ export async function submitUserMessage(
         options.cardChoice === true,
         botId,
         mentions.length ? JSON.stringify(mentions) : null,
+        options.seenMessageId ?? null,
       ],
     );
     if (options.sessionId)
@@ -1740,13 +1741,15 @@ export async function workOrigin(turnId: string, client: Pool | PoolClient = poo
       kind: WorkKind;
       task: ModelSelection | null;
       schedule: ModelSelection | null;
+      bot: ModelSelection | null;
     }>(
-      `SELECT ${workKindSql('cur')} AS kind,COALESCE(work_task.model,CASE WHEN work_schedule.model IS NULL THEN (SELECT b.model FROM bots b WHERE b.id=cur.bot_id AND b.owner_id=cur.owner_id) END) AS task,work_schedule.model AS schedule
+      `SELECT ${workKindSql('cur')} AS kind,work_task.model AS task,work_schedule.model AS schedule,
+         (SELECT b.model FROM bots b WHERE b.id=cur.bot_id AND b.owner_id=cur.owner_id) AS bot
        FROM turns cur ${workOriginSql('cur')} WHERE cur.id=$1 AND cur.owner_id=$2`,
       [turnId, ownerId],
     )
   ).rows[0];
-  return row && { kind: row.kind, task: row.task, schedule: row.schedule };
+  return row && { kind: row.kind, task: row.task, schedule: row.schedule, bot: row.bot };
 }
 
 async function scheduleBot(turnId: string) {

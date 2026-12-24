@@ -3130,6 +3130,15 @@ test(
             'Shall I ship the synthetic bicycle?',
             'yes',
           ]);
+          await db.pool.query(
+            `UPDATE messages SET seen_message_id=(SELECT id FROM messages
+               WHERE turn_id=$2 AND text='Shall I sell the synthetic bicycle?') WHERE id=$1`,
+            [yes, pairTurn],
+          );
+          assert.deepEqual((await checked(yes, null)).slice(-2), [
+            'Shall I sell the synthetic bicycle?',
+            'yes',
+          ]);
         },
       );
 

@@ -294,6 +294,8 @@ export async function recentOwnerWords(
          WHERE m.reply_to_message_id IS NULL AND a.owner_id=$1 AND a.thread_id=$2 AND a.role='assistant'
            AND a.hidden_at IS NULL AND (a.text<>'' OR a.presentation IS NOT NULL)
            AND (a.created_at,a.id)<(m.created_at,m.id) AND a.created_at>m.created_at-interval '24 hours'
+           AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.id=(to_jsonb(m)->>'seen_message_id')::uuid AND s.owner_id=$1
+             AND date_trunc('milliseconds',s.created_at)<date_trunc('milliseconds',a.created_at))
            AND a.created_at>=CASE WHEN m.created_at>=cleared.at THEN cleared.at ELSE '-infinity'::timestamptz END
            AND CASE WHEN a.turn_id IS NULL THEN COALESCE(a.delivered_channel,'web')=u.channel
              ELSE t.channel IS NOT DISTINCT FROM u.channel END

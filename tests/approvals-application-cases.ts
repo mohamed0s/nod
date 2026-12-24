@@ -1584,6 +1584,48 @@ export const approvalCases = inParts(
             use: 'same',
           })) as { last30Days?: { withChoiceUsd: number | null } };
           assert.equal(followDefault.last30Days?.withChoiceUsd, (1000 * lunaPrice.input) / 1e6);
+          const helper = randomUUID();
+          await pool.query(
+            "INSERT INTO bots(id,owner_id,name,job,model,uid) VALUES($1,$2,'Synthetic helper','Checks',$3,100903)",
+            [helper, ownerId, inherited.scheduleModel],
+          );
+          const helped = randomUUID();
+          const helpedTurn = randomUUID();
+          await pool.query(
+            `INSERT INTO turns(id,owner_id,thread_id,session_id,bot_id,source,prompt,status,background)
+             SELECT $1,owner_id,thread_id,$2,$4,'user','Synthetic bot task','succeeded',true FROM turns WHERE id=$3`,
+            [helpedTurn, helped, second, helper],
+          );
+          await pool.query(
+            `INSERT INTO tasks(id,owner_id,turn_id,title,done_when,now_text,session_id,bot_id)
+             VALUES($1,$2,$3,'Synthetic bot task','Synthetic check is done.','Waiting.',$1,$4)`,
+            [helped, ownerId, helpedTurn, helper],
+          );
+          await pool.query(
+            'INSERT INTO model_usage(id,owner_id,turn_id,cost_usd,details) VALUES($1,$2,$3,$4,$5)',
+            [
+              randomUUID(),
+              ownerId,
+              helpedTurn,
+              0.01,
+              { category: 'agent', model: 'gpt-6.1-sol', inputTokens: 1000, outputTokens: 0 },
+            ],
+          );
+          const helpedTask = (await request('GET', '/api/tasks'))
+            .json<Task[]>()
+            .find((item) => item.id === helped)!;
+          assert.equal(helpedTask.work, 'chat');
+          assert.equal(helpedTask.botModel?.modelId, 'gpt-6-luna');
+          const helpedDefault = (await application.personal.manage('model_select', {
+            scope: 'task',
+            id: helped,
+            use: 'same',
+          })) as { last30Days?: { withChoiceUsd: number | null } };
+          assert.equal(helpedDefault.last30Days?.withChoiceUsd, (1000 * lunaPrice.input) / 1e6);
+          await pool.query('DELETE FROM model_usage WHERE turn_id=$1', [helpedTurn]);
+          await pool.query('DELETE FROM tasks WHERE id=$1', [helped]);
+          await pool.query('DELETE FROM turns WHERE id=$1', [helpedTurn]);
+          await pool.query('DELETE FROM bots WHERE id=$1', [helper]);
           const mainPrice = models
             .view()
             .connections[0]!.models.find((item) => item.id === before!.modelId)!.pricing;

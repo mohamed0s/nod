@@ -160,11 +160,13 @@ export interface WorkOrigin {
   kind: WorkKind;
   task?: ModelSelection | null;
   schedule?: ModelSelection | null;
+  bot?: ModelSelection | null;
 }
 
 const workNames = {
   task: 'This task',
   schedule: 'This schedule',
+  bot: 'This bot',
   lane: 'Schedules and tasks',
 } as const;
 
@@ -921,7 +923,7 @@ export function createModelService(options: {
   }
   function unavailable(work: WorkModel, kind: WorkKind, row: ModelRecord | undefined) {
     const name =
-      work.follows === 'task' || work.follows === 'schedule'
+      work.follows === 'task' || work.follows === 'schedule' || work.follows === 'bot'
         ? workNames[work.follows]
         : kind === 'chat'
           ? 'This work'
@@ -930,7 +932,9 @@ export function createModelService(options: {
     const place =
       work.follows === 'task' || work.follows === 'schedule'
         ? 'choose another model for it in Scheduled'
-        : `choose another model in ${appPages['/settings/models']}`;
+        : work.follows === 'bot'
+          ? 'choose another model in its Settings'
+          : `choose another model in ${appPages['/settings/models']}`;
     if (row && row.status !== 'connected') {
       const reason = attention(row).message;
       return new ConnectionError(

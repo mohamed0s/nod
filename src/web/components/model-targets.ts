@@ -99,19 +99,23 @@ export function backupTarget(data: ModelsResponse, index: number): ModelTarget {
   };
 }
 
+export const scheduleModel = (data: ModelsResponse, { model, botModel }: Schedule) =>
+  routeModel(data, 'schedule', { schedule: model, bot: botModel });
+
 export function scheduleTarget(
   data: ModelsResponse,
   schedule: Schedule,
   usage: WorkUsage | undefined,
 ): ModelTarget {
+  const fallback = scheduleModel(data, { ...schedule, model: null });
   return {
     title: `Model for ${schedule.title}`,
     value: kept(data, schedule.model),
     defaults: [
       {
         value: null,
-        label: 'Same as schedules',
-        model: routeModel(data, 'schedule')?.selection ?? null,
+        label: fallback?.follows === 'bot' ? 'Same as its bot' : 'Same as schedules',
+        model: fallback?.selection ?? null,
       },
     ],
     usage,
@@ -128,19 +132,27 @@ export function scheduleTarget(
   };
 }
 
+export const taskDefault = (data: ModelsResponse, task: Task & { work: WorkKind }) =>
+  routeModel(data, task.work, { schedule: task.scheduleModel, bot: task.botModel });
+
 export function taskTarget(
   data: ModelsResponse,
   task: Task & { work: WorkKind },
   usage: WorkUsage | undefined,
 ): ModelTarget {
+  const fallback = taskDefault(data, task);
   return {
     title: `Model for ${task.title}`,
     value: kept(data, task.model),
     defaults: [
       {
         value: null,
-        label: task.scheduleModel ? 'Same as its schedule' : `Same as ${kindNames[task.work]}`,
-        model: routeModel(data, task.work, { schedule: task.scheduleModel })?.selection ?? null,
+        label: task.scheduleModel
+          ? 'Same as its schedule'
+          : fallback?.follows === 'bot'
+            ? 'Same as its bot'
+            : `Same as ${kindNames[task.work]}`,
+        model: fallback?.selection ?? null,
       },
     ],
     usage,
@@ -168,7 +180,8 @@ export function botTarget(data: ModelsResponse, bot: Bot): ModelTarget {
           body: JSON.stringify({ model }),
         });
         window.dispatchEvent(new Event('nod:bots-changed'));
-        void pageDataCache.refresh(workUsagePath, true);
+        for (const path of [workUsagePath, schedulesPath, '/api/tasks'])
+          void pageDataCache.refresh(path, true);
         return true;
       } catch (cause) {
         return errorMessage(cause);

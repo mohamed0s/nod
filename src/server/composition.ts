@@ -124,7 +124,12 @@ import { createPreferencesStore, deliveryTime, isQuietTime } from './preferences
 import { registerSpeechSettings } from './speech-settings.ts';
 import { createImageAnalysis } from './images.ts';
 import type { ModelBackend } from '../ports/models.ts';
-import { createModelService, endpointAddress, modelKeyCredential } from './models.ts';
+import {
+  createModelService,
+  endpointAddress,
+  modelKeyCredential,
+  type WorkOrigin,
+} from './models.ts';
 import { createIntegrationBrowser } from './integration-browser.ts';
 import { createIntegrationIdentityCheckpoint } from './integration-identity.ts';
 import { createFeedbackActivity, parseFeedbackActivity } from '../shared/feedback-activity.ts';
@@ -1407,16 +1412,10 @@ async function initializeApplication(
               : usage.lanes.chat;
       const last30Usd = spent ? spent.agentUsd + spent.otherUsd : 0;
       if (!spent || last30Usd <= 0) return null;
-      const origin =
-        scope === 'schedule'
-          ? { kind: 'schedule' as const }
-          : scope === 'task'
-            ? ((await tasks.workOf(id!, client)) ?? { kind: 'chat' as const })
-            : { kind: 'chat' as const };
       const target = models.priceOf(
         model === 'light'
           ? (models.light() ?? models.view().selection)
-          : (model ?? models.workModel(origin).selection),
+          : (model ?? models.workModel(await defaultWork(scope, id, client)).selection),
       );
       if (!target) return null;
       const withChoiceUsd = canReuseWorkCost(spent, target.modelId, target.pricing)
@@ -1677,6 +1676,14 @@ async function initializeApplication(
     closeQuestions: (client, sessionId, turnId) => approvals.chat.close(client, sessionId, turnId),
     clearBrowser: (id) => adapters.computer.clear(id),
   });
+  async function defaultWork(
+    scope: string,
+    id?: string,
+    client?: import('pg').PoolClient,
+  ): Promise<WorkOrigin> {
+    if (scope === 'schedule') return id ? personal.scheduleWork(id, client) : { kind: 'schedule' };
+    return (scope === 'task' && id && (await tasks.workOf(id, client))) || { kind: 'chat' };
+  }
   async function describeModelChoice(input: Record<string, unknown>, turnId?: string) {
     const chat = turnId ? (await taskChat(pool, ownerId, turnId))?.id : undefined;
     const models = adapters.models;
@@ -1689,11 +1696,7 @@ async function initializeApplication(
         ? (view.light ?? view.selection)
         : input.use === 'same'
           ? scope === 'schedule' || scope === 'task'
-            ? models.workModel(
-                scope === 'task' && id
-                  ? ((await tasks.workOf(id)) ?? { kind: 'chat' })
-                  : { kind: 'schedule' },
-              ).selection
+            ? models.workModel(await defaultWork(scope, id)).selection
             : view.selection
           : { connectionId: String(input.connectionId), modelId: String(input.modelId) };
     const connection = view.connections.find((item) => item.id === choice?.connectionId);

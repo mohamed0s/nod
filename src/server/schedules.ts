@@ -132,7 +132,7 @@ const historySchema = z
   })
   .strict();
 const columns =
-  'id,title,prompt,kind,cron,run_at AS "runAt",time_zone AS "timeZone",enabled,revision,next_run_at AS "nextRun",job_id AS "jobId",authority,baseline_observation AS "baselineObservation",watch,watch_marker AS "watchMarker",model,default_key AS "defaultKey",bot_id AS "botId",created_at AS "createdAt"';
+  'id,title,prompt,kind,cron,run_at AS "runAt",time_zone AS "timeZone",enabled,revision,next_run_at AS "nextRun",job_id AS "jobId",authority,baseline_observation AS "baselineObservation",watch,watch_marker AS "watchMarker",model,default_key AS "defaultKey",bot_id AS "botId",(SELECT b.model FROM bots b WHERE b.id=schedules.bot_id AND b.owner_id=schedules.owner_id) AS "botModel",created_at AS "createdAt"';
 
 export interface ScheduleDependencies {
   analytics?: CaptureAnalytics;
@@ -206,6 +206,7 @@ interface ScheduleRow {
   watch: string[] | null;
   watchMarker: string | null;
   model: ModelSelection | null;
+  botModel: ModelSelection | null;
   defaultKey: ScheduleDefaultKey | null;
   createdAt: Date;
 }
@@ -768,7 +769,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       if (busy) return true;
       if (
         row.kind === 'recurring' &&
-        dependencies.modelPaused?.(row.model) &&
+        dependencies.modelPaused?.(row.model ?? row.botModel) &&
         (
           await client.query<{ modelFailed: boolean }>(
             `SELECT model_failed AS "modelFailed" FROM schedule_runs WHERE owner_id=$1 AND schedule_id=$2
@@ -1145,7 +1146,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       return rate;
     };
     for (const row of recurring) {
-      const target = dependencies.workPricing?.(row.model);
+      const target = dependencies.workPricing?.(row.model ?? row.botModel);
       if (target?.plan || (dependencies.workPricing && !target)) continue;
       const own = pricedRuns(target, (run) => run.schedule_id === row.id);
       const recent = pricedRuns(target, (run) => run.latest);
@@ -1194,6 +1195,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       baselineObservation: row.baselineObservation,
       watch: row.watch,
       model: row.model,
+      ...(row.botModel ? { botModel: row.botModel } : {}),
       ...estimate((monthly ?? (await monthlyCosts([row], turnId, connection))).get(row.id)),
       botId: row.botId,
       createdAt: row.createdAt.toISOString(),
@@ -1281,6 +1283,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       botId: row.botId,
       createdAt: row.createdAt.toISOString(),
       model: row.model,
+      ...(row.botModel ? { botModel: row.botModel } : {}),
       ...estimate(monthly.get(row.id)),
     }));
   }
@@ -1852,6 +1855,10 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     list,
     get: async (id: string, shared?: PoolClient) =>
       value(await read(id, shared), undefined, undefined, shared),
+    workOf: async (id: string, shared?: PoolClient) => {
+      const { model, botModel } = await read(id, shared);
+      return { kind: 'schedule' as const, schedule: model, bot: botModel };
+    },
     create,
     update,
     setModel,
