@@ -148,6 +148,7 @@ type Row = {
   bot_name: string;
   work: WorkKind | null;
   schedule_model: ModelSelection | null;
+  bot_model: ModelSelection | null;
 };
 
 function failure(message: string, statusCode = 400) {
