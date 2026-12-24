@@ -121,7 +121,7 @@ export type WorkKind = 'chat' | 'schedule' | 'background';
 
 export interface WorkModel {
   selection: ModelSelection;
-  follows: 'task' | 'schedule' | 'lane' | 'light' | 'chat';
+  follows: 'task' | 'schedule' | 'bot' | 'lane' | 'light' | 'chat';
 }
 
 export interface WorkUsage {
@@ -163,7 +163,11 @@ export function routeModel(
     light?: ModelSelection | null;
   },
   kind: WorkKind,
-  own: { task?: ModelSelection | null; schedule?: ModelSelection | null } = {},
+  own: {
+    task?: ModelSelection | null;
+    schedule?: ModelSelection | null;
+    bot?: ModelSelection | null;
+  } = {},
 ): WorkModel | null {
   const present = (choice: ModelSelection | null | undefined) =>
     choice && models.connections.some((row) => row.id === choice.connectionId) ? choice : undefined;
@@ -171,6 +175,8 @@ export function routeModel(
   if (task) return { selection: task, follows: 'task' };
   const schedule = kind === 'schedule' ? present(own.schedule) : undefined;
   if (schedule) return { selection: schedule, follows: 'schedule' };
+  const bot = own.schedule ? undefined : present(own.bot);
+  if (bot) return { selection: bot, follows: 'bot' };
   const route = kind === 'chat' ? undefined : models.routes?.schedule;
   if (route === 'light' && models.light) return { selection: models.light, follows: 'light' };
   const lane = route === 'light' ? undefined : present(route);

@@ -9,6 +9,7 @@ import {
   botTarget,
   kindNames,
   modelOf,
+  scheduleModel,
   scheduleTarget,
   taskTarget,
   workUsagePath,
@@ -22,7 +23,11 @@ export function WorkModel({ task }: { task: Task }) {
   const data = models.data;
   const kind = task.work;
   if (!data || !kind) return null;
-  const current = routeModel(data, kind, { task: task.model, schedule: task.scheduleModel });
+  const current = routeModel(data, kind, {
+    task: task.model,
+    schedule: task.scheduleModel,
+    bot: task.botModel,
+  });
   if (!current) return null;
   const chosen = modelOf(data, current.selection);
   const follows =
@@ -30,9 +35,11 @@ export function WorkModel({ task }: { task: Task }) {
       ? 'its own choice'
       : current.follows === 'schedule'
         ? 'same as its schedule'
-        : current.follows === 'light'
-          ? `same as ${kindNames[kind]}, the light model`
-          : `same as ${kindNames[kind]}`;
+        : current.follows === 'bot'
+          ? 'same as its bot'
+          : current.follows === 'light'
+            ? `same as ${kindNames[kind]}, the light model`
+            : `same as ${kindNames[kind]}`;
   return (
     <div className="work-model">
       <span className="work-model-label">Model</span>
@@ -53,7 +60,7 @@ export function ScheduleCost({ schedule }: { schedule: Schedule }) {
   const models = useModels();
   const usage = usePageData<WorkUsageResponse>(workUsagePath);
   const data = models.data;
-  const current = data && routeModel(data, 'schedule', { schedule: schedule.model });
+  const current = data && scheduleModel(data, schedule);
   const name = data && current ? modelOf(data, current.selection)?.name : undefined;
   const spent = usage.data?.schedules[schedule.id];
   const recent = spent ? spent.agentUsd + spent.otherUsd : 0;
@@ -89,7 +96,7 @@ export function ScheduleModel({ schedule }: { schedule: Schedule }) {
   const usage = usePageData<WorkUsageResponse>(workUsagePath);
   const data = models.data;
   if (!data) return null;
-  const current = routeModel(data, 'schedule', { schedule: schedule.model });
+  const current = scheduleModel(data, schedule);
   if (!data.connections.some((item) => item.status === 'connected')) return null;
   return (
     <ModelPicker

@@ -64,6 +64,7 @@ test(
     const watched = new Map<string, string>();
     let watchPolls = 0;
     let modelPaused = false;
+    let pausedModel: string | undefined;
     let awake = Number.POSITIVE_INFINITY;
     const clearedBrowsers: string[] = [];
     let phoneChannels = [{ provider: 'telegram', status: 'configured', ownerLinked: true }];
@@ -91,7 +92,7 @@ test(
         watchPolls++;
         return ids.every((id) => watched.has(id)) ? ids.map((id) => watched.get(id)).join() : null;
       },
-      modelPaused: () => modelPaused,
+      modelPaused: (model) => modelPaused || (!!pausedModel && model?.modelId === pausedModel),
       enqueueTurn: async (...args) => {
         assert.ok(args[1]?.client);
         const id = await thread.enqueueTurn(...args);
@@ -1532,6 +1533,7 @@ test(
             kind: 'schedule',
             task: null,
             schedule: main,
+            bot: null,
           });
           await thread.resumeTurn(run.turnId, `fixture-resume:${run.turnId}`, 'Continue.');
           const resumed = (
@@ -1591,6 +1593,36 @@ test(
           await setModel(schedule.id, null);
           assert.equal((await modelled.getSchedule(schedule.id)).model, null);
           await expectRunCost(3.26);
+          const bot = randomUUID();
+          await db.pool.query(
+            `INSERT INTO bots(id,owner_id,name,job,model,uid) VALUES($1,$2,'Synthetic bot','Checks',$3,100901)`,
+            [bot, ownerId, light],
+          );
+          await db.pool.query('UPDATE schedules SET bot_id=$2 WHERE id=$1', [schedule.id, bot]);
+          await db.pool.query('UPDATE turns SET bot_id=$2 WHERE id=$1', [run.turnId, bot]);
+          assert.deepEqual((await modelled.getSchedule(schedule.id)).botModel, light);
+          assert.deepEqual(
+            (await modelled.listSchedules()).find((item) => item.id === schedule.id)?.botModel,
+            light,
+          );
+          assert.deepEqual(await modelled.scheduleWork(schedule.id), {
+            kind: 'schedule',
+            schedule: null,
+            bot: light,
+          });
+          assert.deepEqual(await thread.workOrigin(run.turnId), {
+            kind: 'schedule',
+            task: null,
+            schedule: null,
+            bot: light,
+          });
+          await expectRunCost(0.16);
+          await setModel(schedule.id, main);
+          await expectRunCost(3.26);
+          await setModel(schedule.id, null);
+          await db.pool.query('UPDATE schedules SET bot_id=NULL WHERE id=$1', [schedule.id]);
+          await db.pool.query('UPDATE turns SET bot_id=NULL WHERE id=$1', [run.turnId]);
+          await db.pool.query('DELETE FROM bots WHERE id=$1', [bot]);
           nativeAudio = true;
           assert.equal(await monthly(), null);
           nativeAudio = false;
@@ -2091,6 +2123,42 @@ test(
           assert.equal(await fire(), 6);
           await settle('succeeded');
           await request('DELETE', `/api/schedules/${schedule.id}`);
+          clock = before;
+        },
+      );
+      await t.test(
+        "a bot's schedule skips timed runs while the bot's model is paused",
+        async () => {
+          const before = clock;
+          const bot = randomUUID();
+          await db.pool.query(
+            `INSERT INTO bots(id,owner_id,name,job,model,uid) VALUES($1,$2,'Synthetic bot','Checks','{"modelId":"fixture-bot"}',100902)`,
+            [bot, ownerId],
+          );
+          const schedule = await create({ cron: '*/15 * * * *' });
+          await db.pool.query('UPDATE schedules SET bot_id=$2 WHERE id=$1', [schedule.id, bot]);
+          const fire = async () => {
+            const job = await jobFor(schedule.id);
+            clock = new Date(job.data.scheduledFor);
+            await deliver([job]);
+            return (await runs(schedule.id)).length;
+          };
+          assert.equal(await fire(), 1);
+          const [run] = await runs(schedule.id);
+          await db.pool.query("UPDATE turns SET status='failed' WHERE id=$1", [run!.turnId]);
+          await db.pool.query('UPDATE schedule_runs SET model_failed=true WHERE turn_id=$1', [
+            run!.turnId,
+          ]);
+          pausedModel = 'fixture-bot';
+          try {
+            assert.equal(await fire(), 1);
+            pausedModel = 'fixture-other';
+            assert.equal(await fire(), 2);
+          } finally {
+            pausedModel = undefined;
+          }
+          await request('DELETE', `/api/schedules/${schedule.id}`);
+          await db.pool.query('DELETE FROM bots WHERE id=$1', [bot]);
           clock = before;
         },
       );
@@ -4444,7 +4512,8 @@ test(
       );
       CREATE UNIQUE INDEX threads_active_owner ON threads(owner_id) WHERE archived_at IS NULL;
       CREATE TABLE bots (
-        id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, archived_at timestamptz
+        id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, model jsonb,
+        archived_at timestamptz
       );
       CREATE TABLE turns (
         id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid NOT NULL REFERENCES threads(id),

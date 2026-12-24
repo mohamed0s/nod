@@ -1667,13 +1667,15 @@ export async function workOrigin(turnId: string, client: Pool | PoolClient = poo
       kind: WorkKind;
       task: ModelSelection | null;
       schedule: ModelSelection | null;
+      bot: ModelSelection | null;
     }>(
-      `SELECT ${workKindSql('cur')} AS kind,COALESCE(work_task.model,CASE WHEN work_schedule.model IS NULL THEN (SELECT b.model FROM bots b WHERE b.id=cur.bot_id AND b.owner_id=cur.owner_id) END) AS task,work_schedule.model AS schedule
+      `SELECT ${workKindSql('cur')} AS kind,work_task.model AS task,work_schedule.model AS schedule,
+         (SELECT b.model FROM bots b WHERE b.id=cur.bot_id AND b.owner_id=cur.owner_id) AS bot
        FROM turns cur ${workOriginSql('cur')} WHERE cur.id=$1 AND cur.owner_id=$2`,
       [turnId, ownerId],
     )
   ).rows[0];
-  return row && { kind: row.kind, task: row.task, schedule: row.schedule };
+  return row && { kind: row.kind, task: row.task, schedule: row.schedule, bot: row.bot };
 }
 
 export async function resumeTurn(

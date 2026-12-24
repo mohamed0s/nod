@@ -520,6 +520,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     listSchedules: schedules.list,
     planFirstBrief: schedules.planFirstBrief,
     getSchedule: schedules.get,
+    scheduleWork: schedules.workOf,
     removeSchedule: schedules.remove,
     manage,
     recall,

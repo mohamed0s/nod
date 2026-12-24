@@ -316,6 +316,8 @@ Nod uses your model when you talk to it, in the app, Telegram and WhatsApp, and 
 - **Light, picked by Nod** uses the smaller model on your model's connection, such as Claude Haiku 5.5 or GPT-6 Luna, when it costs no more than your model. Without one, Nod uses your model.
 - Any connected text model.
 
+A [bot](/use/bots/) uses its own model for its chat, its tasks and its schedules.
+
 A lighter model costs much less, but in Nod's evals it read less and flagged fewer time-sensitive things for you than your main model.
 
 Subagents, the helpers Nod hands part of a turn to, use the light model in every kind of work, including chat, so they finish faster. Without a light model they use the turn's model. Subagents and task turns use lighter reasoning: low, else medium, else minimal, and never more than the model's own setting. Work you gave a model of its own, a task or schedule with its own model or work set to a connected model beside **Schedules and tasks**, keeps that model and its effort for its turns and subagents.

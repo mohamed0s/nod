@@ -239,7 +239,8 @@ export function createTasks(options: {
            t.finish_message_id,CASE WHEN t.report_main OR t.coordinator_id IS NOT NULL THEN t.main_message_id END AS main_message_id,t.main_result_id,t.coordinator_id,
            (SELECT name FROM bots b WHERE b.owner_id=t.owner_id AND b.id=t.bot_id) AS bot_name,
            t.model,t.bot_id,CASE WHEN t.session_id=t.id THEN ${workKindSql('t', 'NULL')} END AS work,
-           work_schedule.model AS schedule_model
+           work_schedule.model AS schedule_model,
+           (SELECT b.model FROM bots b WHERE b.owner_id=t.owner_id AND b.id=t.bot_id) AS bot_model
          FROM ranked t LEFT JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
          ${workOriginSql('t')}
          LEFT JOIN LATERAL (SELECT m.id,m.text FROM messages m
@@ -308,6 +309,7 @@ export function createTasks(options: {
               ...(row.work === 'schedule' && row.schedule_model
                 ? { scheduleModel: row.schedule_model }
                 : {}),
+              ...(row.bot_model ? { botModel: row.bot_model } : {}),
             }
           : {}),
       };
@@ -337,7 +339,9 @@ export function createTasks(options: {
 
   async function workOf(id: string, connection: Pick<Pool, 'query'> = pool) {
     const task = (await read(connection, { id, closed: true }))[0];
-    return task?.work ? { kind: task.work, schedule: task.scheduleModel ?? null } : undefined;
+    return task?.work
+      ? { kind: task.work, schedule: task.scheduleModel ?? null, bot: task.botModel ?? null }
+      : undefined;
   }
 
   async function setModel(
