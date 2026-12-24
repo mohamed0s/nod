@@ -9,6 +9,7 @@ import { failure, type Query } from './jobs-shared.ts';
 export const jobOpeningTables = `
   ALTER TABLE job_people ADD COLUMN IF NOT EXISTS opening jsonb;
   ALTER TABLE job_companies ADD COLUMN IF NOT EXISTS opening jsonb;
+  ALTER TABLE job_companies ADD COLUMN IF NOT EXISTS inviting_at timestamptz;
 `;
 
 const word = (value: string | null | undefined) =>
@@ -171,11 +172,16 @@ export function createJobOpenings(options: {
         "That job is closed: it's no longer in the company's hiring system. Choose another one.",
         409,
       );
-    if (posting.status === 'skipped')
+    if (posting.status === 'skipped') {
       await client.query(
         "UPDATE job_postings SET status='shortlisted',revision=revision+1,updated_at=now() WHERE owner_id=$1 AND id=$2",
         [ownerId, id],
       );
+      await client.query('UPDATE job_companies SET inviting_at=now() WHERE owner_id=$1 AND id=$2', [
+        ownerId,
+        companyId,
+      ]);
+    }
     return ofPosting(posting, 'owner');
   }
 
@@ -196,7 +202,9 @@ export function createJobOpenings(options: {
       const { here, role } = await programmes(client, companyId);
       if (opening.title) return opening.title === role ? null : opening;
       const entry = here.find((known) => fold(known.name) === fold(opening.programme));
-      const track = entry?.tracks.find((known) => fold(known) === fold(opening.track));
+      const track =
+        entry?.tracks.find((known) => fold(known) === fold(opening.track)) ??
+        (entry?.tracks.length === 1 ? '' : opening.track);
       return entry ? ofProgramme(entry, 'guess', word(track)) : null;
     }
     const posting = await known(client, companyId, opening.postingId);
@@ -257,12 +265,14 @@ export function createJobOpenings(options: {
       ? await named(client, person.company_id, inputs.postingId)
       : kept;
     const moved = programme && before?.programme && fold(before.programme) !== fold(programme);
+    const track = word(inputs.track);
+    const corrected = track && before?.track && fold(before.track) !== fold(track);
     return {
-      by: role || programme || inputs.postingId ? 'owner' : (before?.by ?? 'owner'),
+      by: role || programme || inputs.postingId || corrected ? 'owner' : (before?.by ?? 'owner'),
       ...(before?.postingId && (inputs.postingId || !role) ? { postingId: before.postingId } : {}),
       title: role || (before?.title ?? ''),
       programme: programme || (before?.programme ?? ''),
-      track: word(inputs.track) || (moved ? '' : (before?.track ?? '')),
+      track: track || (moved ? '' : (before?.track ?? '')),
     };
   }
 
@@ -342,11 +352,12 @@ export function createJobOpenings(options: {
     for (const row of rows) {
       const { postingId, ...given } = row.inputs ?? {};
       const posting = postingId ? await known(client, row.company_id, postingId) : undefined;
-      if (posting || Object.values(given).some(Boolean)) {
+      const open = posting && !posting.closed && posting.status !== 'skipped';
+      if (open || Object.values(given).some(Boolean)) {
         const opening = await typed(
           client,
           { company_id: row.company_id, opening: null },
-          { ...given, ...(posting && !posting.closed ? { postingId } : {}) },
+          { ...given, ...(open ? { postingId } : {}) },
         );
         await client.query('UPDATE job_people SET opening=$3 WHERE owner_id=$1 AND id=$2', [
           ownerId,

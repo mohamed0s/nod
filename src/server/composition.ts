@@ -70,7 +70,7 @@ import {
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
 import { privateEmailResult } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
-import { patientMailCheck } from './patient-mail-check.ts';
+import { rememberedMailCheck } from './patient-mail-check.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { Trash } from '../ports/trash.ts';
 import type { ChromeBridge } from '../ports/chrome.ts';
@@ -1148,7 +1148,9 @@ async function initializeApplication(
       ? onboardingCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
       : undefined;
   };
-  const mailCheck = patientMailCheck(createMailCheck({ curator, decisions }));
+  const { once: mailCheckOnce, patient: mailCheck } = rememberedMailCheck(
+    createMailCheck({ curator, decisions }),
+  );
   const { createSkillLibrary } = await import('../providers/pi/skills.ts');
   const skillLibrary = createSkillLibrary(
     [
@@ -1844,7 +1846,7 @@ async function initializeApplication(
     mailCheck: async (...args) => {
       const pause = await preparationPause();
       if (pause) return args[0].map(() => `background email checks wait because ${pause}`);
-      return ledger.withPreparation(randomUUID(), () => mailCheck(...args));
+      return ledger.withPreparation(randomUUID(), () => mailCheckOnce(...args));
     },
     paused: async () => Boolean(await preparationPause()),
     analytics: captureAnalytics,
@@ -2283,7 +2285,8 @@ async function initializeApplication(
                                     return `/workspace/${provenance.threadId}/${name}`;
                                   })
                                 ).value,
-                                mailCheck,
+                                mailCheckOnce,
+                                provenance.signal,
                               );
                             })());
       if (action.startsWith('NOD_') && action !== 'NOD_vault_allow')
@@ -2435,7 +2438,7 @@ async function initializeApplication(
     quiet: async () => isQuietTime(await getPreferences()),
     paused: async () => Boolean(await ledger.reachedLimit()),
     analytics: captureAnalytics,
-    mailCheck,
+    mailCheck: mailCheckOnce,
     connectable: async () => (await integrations.catalog()).map((service) => service.slug),
     answers: async () =>
       (await memory.visible(null)).entries
@@ -2643,7 +2646,7 @@ async function initializeApplication(
       createTaskObservations(pool, ownerId, createRedactor(secrets)),
       ...(adapters.observations ?? []),
     ],
-    { secrets, check: mailCheck, analytics: captureAnalytics },
+    { secrets, check: mailCheckOnce, analytics: captureAnalytics },
   );
   proactivity = createProactivity({
     pool,

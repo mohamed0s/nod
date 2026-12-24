@@ -60,7 +60,7 @@ export type MailCheck = (
   signal?: AbortSignal,
 ) => Promise<Array<boolean | string | undefined>>;
 
-const mailCheckChars = 8000;
+const mailCheckChars = 24_000;
 
 export function mailCheckText(text: string) {
   const parts: string[] = [];

@@ -153,6 +153,7 @@ const mostEmails = 200;
 const mostLabels = 20;
 const labelTimeout = 20_000;
 const readTimeout = 120_000;
+const checkTimeout = 45_000;
 const memberId = /ACoAA[A-Za-z0-9_-]{10,120}/g;
 const readableSlug = /^[\p{L}\p{N}][\p{L}\p{N}_-]{1,99}$/u;
 const reportFile = 'shared/job-search/weekly.html';
@@ -909,7 +910,12 @@ export function createJobMail(options: {
     return null;
   }
 
-  async function label(mail: Mail, company: string, signal: AbortSignal): Promise<Label> {
+  async function label(
+    mail: Mail,
+    company: string,
+    limit: AbortSignal,
+    signal?: AbortSignal,
+  ): Promise<Label> {
     if (!options.curator?.configured)
       return { label: 'other', refused: 'no small model is set up' };
     try {
@@ -928,7 +934,7 @@ export function createJobMail(options: {
           },
           automatic: true,
         },
-        AbortSignal.any([AbortSignal.timeout(labelTimeout), signal]),
+        AbortSignal.any([AbortSignal.timeout(labelTimeout), limit]),
       );
       const value = (reply as { label?: unknown } | null)?.label;
       return (employerLabels as readonly unknown[]).includes(value)
@@ -938,7 +944,8 @@ export function createJobMail(options: {
             refused: "the small model's label wasn't interview, rejection, other or unrelated",
           };
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal?.aborted) throw error;
+      if (limit.aborted) return { retry: 'this run had no time left to label it' };
       logFailure('job_mail_label_failed', error);
       const detail = redactSecretText(message(error)).replace(/\s+/g, ' ').trim().slice(0, 200);
       return { retry: `the small model couldn't label it${detail ? ` (${detail})` : ''}` };
@@ -1258,7 +1265,7 @@ export function createJobMail(options: {
                 subject: mail.subject,
                 text: mail.text.slice(0, 8000),
               })),
-              stop,
+              AbortSignal.any([AbortSignal.timeout(checkTimeout), stop]),
             )
             .catch((error: unknown) => unchecked.map(() => message(error)))
         : unchecked.map(() => 'no mail safety check is available');
@@ -1274,7 +1281,7 @@ export function createJobMail(options: {
     const labels = new Map<string, Label>();
     for (const { mail, target } of candidates)
       if (checks.get(mail.id) === false)
-        labels.set(mail.id, await label(mail, target.company.name, stop));
+        labels.set(mail.id, await label(mail, target.company.name, stop, signal));
     if (deferred) {
       reasons.push(
         `${deferred} more employer ${deferred === 1 ? 'email waits' : 'emails wait'} for the next run, which labels at most ${mostLabels} at a time.`,

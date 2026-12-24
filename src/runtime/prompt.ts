@@ -232,7 +232,9 @@ export function prepareSentMemory(
     return { brief: memoryForPrompt(brief, 32_000) as MemoryBrief, commit: () => {} };
   }
   const previous = mode === 'reuse' ? store.get(sessionId) : undefined;
+  const inHistory = new Set(mode === 'record' ? history.map(({ id }) => id) : []);
   const versions = new Map<string, string>();
+  const shown: string[] = [];
   const key = (item: MemoryBrief['facts'][number] | MemoryBrief['messages'][number]) =>
     'path' in item ? `f|${item.path}` : `m|${item.id}`;
   const changed = (item: Parameters<typeof key>[0]) => {
@@ -247,7 +249,9 @@ export function prepareSentMemory(
       .digest('base64url');
     if (previous?.get(id) === version) return false;
     versions.set(id, version);
-    return true;
+    if (!('id' in item) || !inHistory.has(item.id)) return true;
+    shown.push(id);
+    return false;
   };
   const facts = brief.facts.filter(changed);
   const messages = brief.messages.filter(changed);
@@ -256,7 +260,7 @@ export function prepareSentMemory(
     { ...brief, facts, messages },
     omitted ? 32_000 - alreadyInConversationReserve : 32_000,
   ) as MemoryBrief;
-  const added = [...result.facts, ...result.messages].map(key);
+  const added = [...shown, ...[...result.facts, ...result.messages].map(key)];
   return {
     brief: omitted ? { ...result, alreadyInConversation: omitted } : result,
     commit: () => {

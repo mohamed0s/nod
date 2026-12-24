@@ -9,7 +9,7 @@ import {
   randomBytes,
   randomUUID,
 } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -19,7 +19,7 @@ import pg from 'pg';
 import { appConfirmation } from '../src/ports/agent.ts';
 import { registerCompression } from '../src/server/compression.ts';
 import { registerLocalAccess } from '../src/server/access.ts';
-import { runJobsTool } from '../src/runtime/jobs-tool.ts';
+import { jobsToolParameters, runJobsTool } from '../src/runtime/jobs-tool.ts';
 import type { TelegramPost } from '../src/ports/job-sources.ts';
 import type { Automatic } from '../src/server/job-apply.ts';
 import type { MemoryCurator } from '../src/ports/memory-curator.ts';
@@ -35,6 +35,18 @@ function records(text: unknown) {
     value.slice(value.indexOf('\n\n') + 2, value.lastIndexOf('\n</untrusted_tool_result>')),
   );
 }
+
+test('the job-search guide explains every action of the jobs tool', async () => {
+  const guide = await readFile('src/runtime/skills/job-search/SKILL.md', 'utf8');
+  const actions = [
+    ...new Set(jobsToolParameters.anyOf.map((entry) => entry.properties.action.const)),
+  ];
+  assert.ok(actions.length > 20);
+  assert.deepEqual(
+    actions.filter((action) => !guide.includes(`\`${action} {`)),
+    [],
+  );
+});
 
 test('subagents can only read job search records', async () => {
   const calls: string[] = [];
@@ -3066,7 +3078,12 @@ test(
           revision: page.revision,
           profile: {
             ...page.profile,
-            programmes: [{ name: 'Work Programme', company: 'Tau Example', tracks: ['Data'] }],
+            programmes: [
+              { name: 'Work Programme', company: 'Tau Example', tracks: ['Data'] },
+              { name: 'Open Programme', company: 'Chi Example', tracks: [] },
+              { name: 'First Programme', company: 'Omega Example', tracks: ['Data'] },
+              { name: 'Second Programme', company: 'Omega Example', tracks: ['Data'] },
+            ],
           },
         });
         const job = async (companyId: string, title: string, values: Record<string, unknown>) => {
@@ -3320,8 +3337,57 @@ test(
         const stuck = await personOf(h, sigma, cat.id);
         assert.equal(stuck.draft, text('cat', 'Work Experience') + ' Thanks!');
         assert.match(stuck.draftInfo.reason, /couldn't make this message again: it needs the pos/);
+        const half = await invite(h, 'half-example', 'Omega Example');
+        await put(`/api/jobs/companies/${half.companyId}/opening`, {
+          opening: { programme: 'Second Programme' },
+        });
+        assert.deepEqual((await prepare(h, { personId: half.id })).missing, ['role']);
+        const { draftRevision: unfinished } = await personOf(h, half.companyId, half.id);
+        await request(h, 'POST', `/api/jobs/people/${half.id}/draft`, {
+          draftRevision: unfinished,
+          role: 'Analyst',
+        });
+        assert.equal(
+          (await see(half.companyId, half.id))[2],
+          'Synthetic: Analyst at Omega Example, Second Programme.',
+        );
         await retemplate(usual);
         await h.jobs.drafts.idle();
+
+        const chi = await invite(h, 'chi-example', 'Chi Example', { status: 'accepted' });
+        const asking = await personOf(h, chi.companyId, chi.id);
+        assert.deepEqual(asking.draftInfo.missing, ['track']);
+        const completed = await request(h, 'POST', `/api/jobs/people/${chi.id}/draft`, {
+          draftRevision: asking.draftRevision,
+          track: 'Networks',
+        });
+        assert.equal(completed.statusCode, 200, completed.body);
+        const typed = [
+          'Open Programme, Networks',
+          'guess',
+          'Hello Synthetic, about Open Programme at Chi Example (Networks track). Thanks!',
+        ];
+        assert.deepEqual(await see(chi.companyId, chi.id), typed);
+        await retemplate(usual.replace(' Thanks!', ' Bye!'));
+        assert.deepEqual(await see(chi.companyId, chi.id), [
+          ...typed.slice(0, 2),
+          typed[2]!.replace(' Thanks!', ' Bye!'),
+        ]);
+        await prepare(h, { personId: chi.id, track: 'Security' });
+        assert.deepEqual((await see(chi.companyId, chi.id)).slice(0, 2), [
+          'Open Programme, Security',
+          'owner',
+        ]);
+        await retemplate(usual);
+        await h.jobs.drafts.idle();
+
+        const psi = await invite(h, 'psi-example', 'Psi Example');
+        const position = (opening: unknown) =>
+          put(`/api/jobs/companies/${psi.companyId}/opening`, { opening });
+        await position({ position: 'Withdrawn Role' });
+        assert.deepEqual(await see(psi.companyId, psi.id), ['Withdrawn Role', 'guess', '']);
+        await position(null);
+        assert.deepEqual(await see(psi.companyId, psi.id), [null, null, '']);
 
         const tau = await invite(h, 'tess-example', 'Tau Example');
         assert.deepEqual(await see(tau.companyId, tau.id), ['Work Programme, Data', 'guess', '']);
@@ -3384,7 +3450,14 @@ test(
           gil.id,
           JSON.stringify({ role: 'Typed Before' }),
         ]);
+        const passed = await job(tau.companyId, 'Skipped Role', { score: 4, full: true });
+        await db.pool.query("UPDATE job_postings SET status='skipped' WHERE id=$1", [passed]);
+        await db.pool.query('UPDATE job_people SET draft_inputs=$2 WHERE id=$1', [
+          ted.id,
+          JSON.stringify({ postingId: passed }),
+        ]);
         await h.jobs.initialize();
+        assert.equal(await statusOfJob(passed), 'skipped');
         assert.deepEqual((await see(sigma, gil.id)).slice(0, 2), ['Typed Before', 'owner']);
         assert.deepEqual((await see(sigma, bob.id)).slice(0, 2), ['Read In Full Analyst', 'guess']);
         assert.deepEqual((await see(tau.companyId, ted.id)).slice(0, 2), [
@@ -3945,8 +4018,21 @@ test(
         ) => reader.read(`account-${connectionId}`, ids, signal, options),
       };
       const checked: string[] = [];
-      const mailCheck = async (emails: Array<{ from: string; subject: string; text: string }>) =>
-        emails.map((entry) => {
+      let mailSlow: '' | 'check' | 'label' = '';
+      const stopping = (signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          if (signal?.aborted) return resolve();
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+      const mailCheck = async (
+        emails: Array<{ from: string; subject: string; text: string }>,
+        signal?: AbortSignal,
+      ) => {
+        if (mailSlow === 'check' && emails.some((entry) => /unhurried/i.test(entry.subject)))
+          await stopping(signal);
+        return emails.map((entry) => {
+          if (mailSlow === 'check' && /unhurried/i.test(entry.subject))
+            return 'the read was stopped before its check finished';
           checked.push(entry.subject);
           return /sign-in code/i.test(entry.subject)
             ? true
@@ -3954,15 +4040,18 @@ test(
               ? 'the check model hit its rate limit (HTTP 429)'
               : false;
         });
+      };
       const labelled: Array<{ task: string; input: Record<string, any> }> = [];
       let labelFails = false;
       const mailCurator: MemoryCurator = {
         id: 'synthetic-mail',
         configured: true,
-        curate: async (request) => {
+        curate: async (request, signal) => {
           const input = request.input as Record<string, any>;
           if (request.task === 'referral')
             return { language: input.drafts[0].language, text: input.drafts[0].text, changes: '' };
+          if (mailSlow === 'label') await stopping(signal);
+          signal?.throwIfAborted();
           labelled.push({ task: request.task, input });
           if (labelFails) throw new Error('The classification model is unavailable. HTTP 503.');
           const subject = String(input.email.subject);
@@ -4788,6 +4877,42 @@ test(
             ['interview'],
           );
           assert.equal((await pings(m)).length, before + 4);
+          const slow = await addPerson(m, 'slow-example', 'Slow Mail');
+          deliver(
+            'gmail-connection-one',
+            message('slow-accept', invitations, 'Synthetic slow-example accepted your invitation', {
+              html: profileLink('slow-example'),
+            }),
+            message(
+              'slow-check',
+              'Kappa Talent <talent@kappamail.test>',
+              'Unhurried interview for Data Analyst',
+            ),
+            message(
+              'slow-label',
+              'Kappa Talent <talent@kappamail.test>',
+              'Slow interview for Data Analyst',
+            ),
+          );
+          const timeout = AbortSignal.timeout.bind(AbortSignal);
+          const clock = t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+            timeout(ms === 120_000 ? 900 : ms === 45_000 ? 300 : ms),
+          );
+          mailSlow = 'check';
+          const cut = await match(m);
+          assert.deepEqual(
+            cut.accepted.map((entry: { personId: string }) => entry.personId),
+            [slow.id],
+          );
+          assert.equal(cut.employerReplies.length, 1);
+          mailSlow = 'label';
+          const late = await match(m);
+          mailSlow = '';
+          clock.mock.restore();
+          assert.deepEqual(late.employerReplies, []);
+          assert.match(late.reasons.join(' '), /no time left to label it/);
+          assert.deepEqual(await claimed(m, ['slow-check']), []);
+          assert.equal((await match(m)).employerReplies.length, 1);
           const list = (await request(m, 'GET', '/api/jobs/companies?filter=replied')).json();
           assert.ok(
             list.companies.some(
@@ -4987,6 +5112,11 @@ test(
           "UPDATE job_profile SET mail_run=jsonb_build_object('at',now()) WHERE owner_id=$1",
           [rem.ownerId],
         );
+        const skipped = (value: string) =>
+          db.pool.query('UPDATE schedules SET skipped=$2 WHERE owner_id=$1', [rem.ownerId, value]);
+        await skipped('["2026-01-01T09:00:00.000Z"]');
+        assert.deepEqual(await check(), []);
+        await skipped('[]');
         const [told, ...more] = await check();
         assert.deepEqual(more, []);
         assert.match(
@@ -7171,6 +7301,28 @@ test(
           assert.deepEqual(await x.jobs.apply.detect(), []);
           await nextCheck('30 minutes');
           assert.deepEqual(await read(), { applies: true, opensChats: true, reasons: [] });
+          await db.pool.query("UPDATE job_postings SET status='skipped' WHERE id=$1", [
+            company.postings[0],
+          ]);
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          const inviteFor = () =>
+            body(
+              'PUT',
+              `/api/jobs/companies/${company.id}/opening`,
+              { opening: { postingId: company.postings[0] }, newOnly: true },
+              x,
+            );
+          const weekLater = () =>
+            db.pool.query(
+              "UPDATE job_companies SET inviting_at=now()-interval '8 days' WHERE id=$1",
+              [company.id],
+            );
+          await inviteFor();
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          await weekLater();
+          await inviteFor();
+          assert.deepEqual(await x.jobs.apply.detect(), []);
+          await weekLater();
           assert.deepEqual(await x.jobs.apply.detect(), [company.id]);
           assert.deepEqual((await read()).reasons, [{ key: 'limit_reached', daily: 1 }]);
           assert.equal((await body('GET', '/api/jobs/automation')).opensChats, false);

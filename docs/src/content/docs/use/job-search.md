@@ -142,12 +142,12 @@ You invite people on LinkedIn yourself. A [paired browser helper](#a-paired-brow
 
 ### The job each person is asked about
 
-Nod remembers one job or programme for each person, so their message never asks about another one. It's saved when you invite them:
+Nod remembers one job or programme for each person, so their message never asks about another one. It's saved when you invite them, and Nod's own pick can still get better until you ask them, as when a job turns up at a company where only your general programme fitted:
 
 - **What you chose for the company.** **Invite people here for**, on a company and in a browser helper, lists your programmes there, the jobs Nod found, and **Another position…** for one you type. Opening a company's people from a posting chooses that posting for the invites that follow.
 - **What Nod picks** when you chose nothing: the one programme of yours that names this company, otherwise the best open job there that scores 3 or more (a job Nod read in full comes before one it had only a quick look at), otherwise your only programme without a company, or your one target role. When none of these fits, Nod asks you.
 
-A person's card and the message you get when they accept say when the job is Nod's pick. Change it with **Ask them about** on their card or in the helper, or tell Nod in chat, for example "Ask Sam about the data analyst job": Nod makes their message again. Choosing another job for the company also changes the people there whose job Nod picked, and keeps the ones you chose. Someone you already asked keeps the message you sent. Choosing a job you skipped puts it back on your shortlist. When a job closes, or you skip or delete it, the cards of its people say so, and their next message asks about another one.
+A person's card and the message you get when they accept say when the job is Nod's pick. Change it with **Ask them about** on their card or in the helper, or tell Nod in chat, for example "Ask Sam about the data analyst job": Nod makes their message again. Choosing another job for the company also changes the people there whose job Nod picked, and keeps the ones you chose. Someone you already asked keeps the message you sent. Choosing a job you skipped puts it back on your shortlist. When you go back to **Nod picks** and nothing fits, the people who got your earlier choice from the company have no job again, and Nod asks you. When a job closes, or you skip or delete it, the cards of its people say so, and their next message asks about another one.
 
 ### Referral messages
 
@@ -184,7 +184,7 @@ Nod can't stop an invite you send. Invites past your limits are still logged, an
 
 ### No luck
 
-Nod counts a company as **no luck** when everyone you invited there had their chance and nobody referred you. Below the most people to invite there (10 by default), it waits 7 more days for you to invite others, and the wave line says on which day it will count, so a small company with nobody left to invite isn't forgotten. Your tick overrides it both ways. When a company with open postings comes to count as no luck, Nod [applies](#applying) there by itself. Select **Keep trying** to keep a company open, and **Let Nod decide** to go back to the waves.
+Nod counts a company as **no luck** when everyone you invited there had their chance and nobody referred you. Below the most people to invite there (10 by default), it waits 7 more days for you to invite others, and the wave line says on which day it will count, so a small company with nobody left to invite isn't forgotten. Choosing a job to invite people for, or opening a company's people from a posting, also gives it 7 more days, so Nod doesn't start applying for a job you're still inviting people about. Your tick overrides it both ways. When a company with open postings comes to count as no luck, Nod [applies](#applying) there by itself. Select **Keep trying** to keep a company open, and **Let Nod decide** to go back to the waves.
 
 ### No luck, apply here
 

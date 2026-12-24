@@ -217,7 +217,7 @@ export function PostingCard({
             variant="secondary"
             title="The people you invite there from now on are asked about this job"
             onClick={inviteFor}
-            onAuxClick={inviteFor}
+            onAuxClick={(event) => event.button === 1 && inviteFor()}
             render={<a href={posting.peopleLink.url} target="_blank" rel="noopener noreferrer" />}
           >
             {posting.peopleLink.page ? 'People on LinkedIn' : 'Find the company on LinkedIn'}

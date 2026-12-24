@@ -7773,13 +7773,8 @@ test('a loaded schema that exceeds the request budget returns to deferred tools'
   );
   assert.ok(!events.some((event) => event.type === 'error'));
   assert.equal(bodies.length, 3);
-  const files = await readdir(join(workspace.path, '.nod/outputs').replace(prefix, root));
-  const sources = await Promise.all(
-    files.map((file) =>
-      readFile(join(workspace.path, '.nod/outputs', file).replace(prefix, root), 'utf8'),
-    ),
-  );
-  assert.ok(sources.some((source) => source.includes(description)));
+  for (const body of bodies)
+    assert.ok(!JSON.stringify(body.messages).includes('Synthetic description. '));
 });
 
 test('loaded tools stay available across turns until they are removed', async (t) => {
@@ -7857,6 +7852,8 @@ test('loaded tools stay available across turns until they are removed', async (t
   assert.ok(!declared(bodies[4]!).includes('synthetic_lookup'));
   assert.ok(JSON.stringify(bodies[4]!.messages).includes('synthetic_lookup'));
   assert.ok(!JSON.stringify(bodies[0]!.messages).includes('Synthetic server guide.'));
+  assert.ok(!JSON.stringify(bodies[1]!.messages).includes('Look up the synthetic record. '));
+  assert.match(JSON.stringify(bodies[1]!.messages), /from your next call: synthetic_lookup\\n/);
   assert.equal(JSON.stringify(bodies[4]!.messages).split('Synthetic server guide.').length, 2);
 });
 
@@ -9052,6 +9049,11 @@ test('a browser tool or a guide loads the tools that go with it', async (t) => {
       tools: ['skills', 'flights'],
       loads: ['flights'],
       calls: [['skills', { action: 'read', name: 'travel' }]],
+    },
+    {
+      tools: ['skills', 'jobs'],
+      loads: ['jobs'],
+      calls: [['skills', { action: 'read', name: 'job-search' }]],
     },
   ] as const) {
     const opener = calls.at(-1)![0];

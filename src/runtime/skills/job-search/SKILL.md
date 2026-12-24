@@ -1,6 +1,7 @@
 ---
 name: job-search
 description: Run the owner's own job search pipeline in Nod. Use whenever the owner sends or mentions their own CV or resume, even with just "this is my CV", to add it to their CV library before anything else, and for their CVs, job profile, message templates, finding jobs (career-ops scans, Telegram job channels, job-alert emails, the Job radar), the postings list, scoring jobs, CV PDFs, the companies and the people the owner invited on LinkedIn, referral messages for the people who accepted, waves of invites, companies with no luck, applying for the owner's jobs on a company's own site, job mail (LinkedIn accepts and replies, employer replies, the Job mail schedule), follow-ups and the weekly job report. Use hiring-and-career for other people's CVs and any other career or hiring task.
+tools: jobs
 ---
 
 # Job search
@@ -32,6 +33,52 @@ The owner's job search lives in Nod. Postgres holds the records, and the `jobs` 
 - `jobs import`, `jobs telegram` and `jobs list` bring in and read postings, and `jobs posting_update` saves checks, scores and statuses. `jobs sources` and `jobs source_update` read and change the Telegram channels and which scanners are on; change them only when the owner asks or accepts.
 - `jobs companies` and `jobs company` read the companies, their people and their postings. `jobs person_update` saves the people the owner tells you they invited or talked to. `jobs draft_prepare` and `jobs draft_save` make and change referral messages.
 - `jobs cv_tailored` saves a posting's tailored CV, and `jobs posting_update` with `status: "applied"` records a submitted application. Both work only in work the owner started and in that company's own apply chat.
+
+### Every action
+
+`?` marks an optional field. "Owner's work" means work the owner started, not a schedule or background run.
+
+**CVs and profile**
+
+- `setup_status {}` reads the checklist, CVs, profile and the career-ops folder.
+- `sync {force?}` writes cv.md (the main CV), config/profile.yml, modes/_profile.md, modes/_brief.md and portals.yml into shared/career-ops when they changed, and removes the ones that no longer apply. `force` rewrites all.
+- `cv_get {id}` or `{workspaceFile}` reads one CV with its markdown, revision and pdfFile. `workspaceFile` finds the CV of a file attached in this conversation.
+- `cv_add {workspaceFile, label?}` adds a CV file the owner sent in this conversation. `cv_main {id}` or `{label}` makes that CV the main one.
+- `cv_save {id, markdown, revision}` saves a CV's text with the revision you read from `cv_get`; a newer revision refuses the save. `cv_save {id, pdf: true, revision}` saves the PDF of a Word CV from its pdfFile, made from that revision of its text.
+- `cv_file {id?}` copies the main CV's PDF, or that CV's, into the workspace for `share_file`.
+- `profile_update {profile?, portals?}` changes only the profile fields given: name, intro, location, targetRoles, regions, languages, languageRule {default, byCountry}, programmes [{name, company?, tracks}], workAuthorization, links [{label, url}], and, after the owner's approval, inviteLimits {daily, weekly}, noLuck {noAcceptDays, noReplyDays}, waves {size, max} and applyLimits {daily, perCompany}.
+
+**Postings and sources**
+
+- `import {source: 'email', sweep?}` makes Nod read the owner's recent job-alert emails in Gmail itself, each once, and returns only counts: read the new postings with `list {scored: 'none'}`.
+- `import {workspaceFile, source, sweep?}` adds postings from a file. Source `career-ops` reads data/scan-history.tsv, `email` reads a JSON array of alert emails another source saved {id, from, subject, date, html or text}, and `web` reads a JSON array of {url, title, company, location, postedAt, summary}. It drops duplicates by link and by company, title and place, and returns counts and only the new postings. `sweep: true` is for the weekly `scan:full` import and records when the sweep last ran.
+- `telegram {channel?}` reads the new posts of the saved public channels and imports them.
+- `list {status?, minScore?, scored?, source?, sinceHours?, limit?}` reads postings, best score first. Status defaults to new; `scored: 'none'` lists unchecked ones.
+- `posting_update {postings: [{id, score?, check?, summary?, status?, programme?, track?, appliedAt?, applicationRef?}]}` saves short checks (`check: 'short'`) and full scores (`check: 'full'`), a one-line summary, the status (new, shortlisted, skipped or applied), and the programme and track a posting belongs to. Status applied, with appliedAt and the site's applicationRef, records a submitted application, only in the owner's work or in that company's own apply chat.
+- `cv_tailored {postingId}` saves the tailored CV PDF made at shared/career-ops/output/tailored-<postingId>.pdf, linked to that posting and never as a CV of its own, in the same work only. It returns uploadFile, the copy to upload on the company's form.
+- `sources {}` reads the Telegram channels, the careers pages the owner added and which scanners are on, with each switch's lastRunAt and sweepDue (true when `scan:full` is on and its last sweep was 7 or more days ago).
+- `source_update {telegram?: {add?, remove?}, pages?: {add?: [{url, company?}], remove?: [url]}, switches?: {scan?, 'scan:full'?, email?}}` changes them, only in the owner's work.
+
+**Companies, people and messages**
+
+- `companies {filter?, search?, limit?}` lists companies with their open postings, best score, how many people were invited, accepted, asked, replied and referred, whether the company counts as no luck, its waves of invites (state open, waiting, next, stopped or done, with how many more to invite today under the invite limits), outcome (the last email it sent the owner: interview, rejection or other) and followUps (how many are due). Filters: waiting (an invite not accepted yet), to_ask (accepted, not asked yet), asked (asked, no reply yet), replied (someone replied, or the company answered by email), next_wave (its next wave of invites can start) or no_luck.
+- `company {id}` reads one company with its people, the opening for new invites there, its postings with each one's application (appliedAt, applicationRef, tailoredCv), its apply chat (who started it and how far it got) and limits.apply. A person's profileKey is the name in their LinkedIn profile link, opening is the job or programme they are asked about, by the owner or Nod's guess, and followUp is waiting, due, done or dismissed, with `at`.
+- `person_update {people: [{profileUrl or id, name?, headline?, company or companyId, opening?, language?, status?, at?, memberUrn?, undo?}]}` adds or changes the people the owner invited or talks to, only in the owner's work.
+  - profileUrl is their LinkedIn profile link. A new person needs profileUrl and company, and starts as invited.
+  - opening is what the owner asks them about: `{postingId}` of a posting at their company, `{programme, track?}`, or `{position}` for anything else. Without it Nod guesses, so send it whenever the owner names the job.
+  - status is invited, accepted, asked (the owner sent the referral request), replied, referred or declined; `at` is when that happened if not now. Accepting makes the person's referral message by itself.
+  - A status earlier than the saved one is refused unless undo is true. Send undo only when the owner says the later status was a mistake, because it clears the later dates, the follow-up and the prepared message.
+- `draft_prepare {personId, postingId?, programme?, track?, role?, language?, replace?}` fills the owner's saved template for that person without a model and saves it, about the job or programme Nod remembers for them. postingId, or programme, track and role, change what they are asked about from then on; language sets the owner's choice of language for that person; a message the owner edited is replaced only with `replace: true`. It returns the message with the greeting filled (text) and as saved (raw), the fields it couldn't fill (missing, and then nothing is saved), the language, draftRevision, the company's waves and the rules for any change.
+- `draft_save {personId, text, changes?, revision, replace?}` saves a changed message the owner asked for, against draftRevision. Keep `{greeting}`, the message's length and the names of the company and of the job or programme; use no other field and add no link, web or email address, handle or phone number it didn't have. Replace a message the owner edited only with `replace: true` when the owner asks. For the owner's first 10 messages give changes, one or two sentences on what you changed and why.
+
+**Job mail and the report**
+
+- `mail_status {}` reads the job mail account the owner chose, the connected Gmail accounts, the Job mail schedule, the last run, offer (true when Nod should offer the Job mail schedule) and reportOffer (true when Nod should offer the Weekly job report).
+- `mail_setup {account?, scheduleId?}` saves the owner's choice of Gmail account or the Job mail schedule's id, only in the owner's work.
+- `match_mail {}` makes Nod read new job mail in that account itself, check each sender with Gmail's Authentication-Results, mark accepts and LinkedIn replies, record employer replies, ping the owner, and return counts and the accepts it couldn't match. Only the owner's work or a run of the Job mail schedule may call it.
+- `follow_up {personId, state}` marks a follow-up done or dismissed, only in the owner's work.
+- `offer_made {offer}` records that the job_mail or weekly_report offer was made, so it is made once. The owner's work or a schedule may call it.
+- `report {since?, page?}` reads the job search report since that time (default 7 days): this period's counts, everyone's invite-to-referral funnel overall and by company, language and template version, applications and outcomes, interviews, replies and follow-ups due. `page: true` also writes it as an HTML file to publish with `pages`.
 
 ## Guides
 

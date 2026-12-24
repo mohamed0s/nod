@@ -31,7 +31,12 @@ import type {
 } from '../src/ports/agent.ts';
 import { createSkillLibrary } from '../src/providers/pi/skills.ts';
 import { createDocumentation } from '../src/server/documentation.ts';
-import { coreSkills, forgetSentMemory, unsentMemory } from '../src/runtime/prompt.ts';
+import {
+  coreSkills,
+  forgetSentMemory,
+  prepareSentMemory,
+  unsentMemory,
+} from '../src/runtime/prompt.ts';
 import type { MemoryBrief } from '../src/ports/memory-recall.ts';
 import { localResultTimes } from '../src/runtime/time-context.ts';
 import { memoryActions, nodActions, toolDefinitions } from '../src/runtime/tools.ts';
@@ -48,7 +53,7 @@ import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { BrowserActionError } from '../src/ports/computer.ts';
 import { ScheduledAppReadError } from '../src/ports/integrations.ts';
 import { createMailCheck } from '../src/server/mail-check.ts';
-import { mailPatience, patientMailCheck } from '../src/server/patient-mail-check.ts';
+import { mailPatience, rememberedMailCheck } from '../src/server/patient-mail-check.ts';
 import { spendingLimitReached } from '../src/server/ledger.ts';
 import type { MemoryCurator } from '../src/ports/memory-curator.ts';
 import { createMemoryRecall } from '../src/server/memory-recall.ts';
@@ -1310,7 +1315,7 @@ test('mail privacy checks retain HTML link destinations without changing ordinar
   const bounded = mailCheckText(
     `<a href="${links[0].url}">Continue</a>${'Ordinary newsletter text. '.repeat(1000)}<a href="${links[1].url}">Continue</a>`,
   );
-  assert.ok(bounded.length <= 8003);
+  assert.ok(bounded.length <= 24_003);
   assert.ok(bounded.includes(links[0].url));
   assert.ok(bounded.includes(links[1].url));
 });
@@ -1403,7 +1408,7 @@ test('payload mail remains private when outer check text is truncated or its ide
     },
   };
   for (const [name, mail] of [
-    ['truncated', { snippet: 'Preview text. '.repeat(1000), payload }],
+    ['truncated', { snippet: 'Preview text. '.repeat(2000), payload }],
     ['different identity', { from: 'receipts@example.test', subject: 'Receipt', payload }],
   ] as const) {
     await t.test(name, async () => {
@@ -5950,6 +5955,24 @@ describe('memory evidence resend', () => {
   };
   const withFacts = (...facts: object[]) => ({ ...brief([]), facts }) as unknown as MemoryBrief;
 
+  test('a new session gets a recalled message once when the recent chat already holds it', () => {
+    const history = [{ id: 'a', role: 'user', text: 'text a' }];
+    const { brief: sent } = prepareSentMemory(
+      's8',
+      brief(['a', 'b']),
+      'record',
+      undefined,
+      history,
+    );
+    assert.deepEqual(
+      sent.messages.map((m) => m.id),
+      ['b'],
+    );
+    assert.equal(sent.alreadyInConversation, 1);
+    const resumed = prepareSentMemory('s9', brief(['a']), 'reuse', undefined, history);
+    assert.equal(resumed.brief.messages.length, 1);
+  });
+
   test('an identical fact on a later turn is not sent again', () => {
     unsentMemory('s7', withFacts(dentist), 'record');
     const same = unsentMemory('s7', withFacts({ ...dentist }), 'reuse');
@@ -6139,7 +6162,7 @@ describe('memory evidence resend through the runtime', () => {
       messages: ['a', 'b'].map((id) => ({ ...message(id), text, shortened: true })),
     });
     const first = await turn({ ...selection('First item.'), resumed: false }, { history });
-    assert.deepEqual(ids(first), ['a', 'b']);
+    assert.deepEqual(ids(first), ['b']);
     const next = await turn(selection('Second item.'), { history });
     assert.deepEqual(ids(next), ['b']);
     history[0]!.text = 'First item. Revised item.';
@@ -6354,60 +6377,115 @@ test('apps passes an action name in upper case and keeps local and Chrome names 
   assert.deepEqual(called, ['GOOGLECALENDAR_LIST_EVENTS']);
 });
 
-test('emails wait for a model with a request limit, and none is checked twice', async () => {
+describe('remembered email checks', () => {
   const quick = {
     ...mailPatience,
     eachReadMs: 2000,
     withoutProgressMs: 120,
     betweenMs: 20,
+    turnMs: 5,
     restMs: 60_000,
   };
   const slow = 'the check model did not answer within 15 seconds';
   const mail = (n: number) => ({ from: `sender-${n}@example.test`, subject: `${n}`, text: 'Hi' });
-  const emails = Array.from({ length: 9 }, (_, n) => mail(n));
-  const asked: string[] = [];
-  let allowed = 2;
-  const check = patientMailCheck(async (list) => {
-    let left = allowed;
-    return list.map((email) => {
-      if (left-- <= 0) return slow;
-      asked.push(email.subject);
-      return email.subject === '4';
-    });
-  }, quick);
-  assert.deepEqual(
-    await check(emails),
-    emails.map((_, n) => n === 4),
-  );
-  assert.deepEqual([...asked].sort(), emails.map((email) => email.subject).sort());
-  allowed = 0;
-  assert.deepEqual(await check([mail(4), mail(5)]), [true, false]);
-  const started = Date.now();
-  const [known, waiting] = await check([mail(1), mail(20)]);
-  assert.equal(known, false);
-  assert.match(String(waiting), /still waits for its check/);
-  assert.ok(Date.now() - started >= 100);
-  let answers = 0;
-  const forgetful = patientMailCheck(async (list) => list.map(() => ++answers > 1), {
-    ...quick,
-    rememberMs: 30,
+
+  test('emails wait for a model with a request limit, and none is checked twice', async () => {
+    const emails = Array.from({ length: 9 }, (_, n) => mail(n));
+    const asked: string[] = [];
+    let allowed = 2;
+    const { patient, once } = rememberedMailCheck(async (list) => {
+      let left = allowed;
+      return list.map((email) => {
+        if (left-- <= 0) return left === -1 ? 'the check model request failed (HTTP 429)' : slow;
+        asked.push(email.subject);
+        return email.subject === '4';
+      });
+    }, quick);
+    assert.deepEqual(
+      await patient(emails),
+      emails.map((_, n) => n === 4),
+    );
+    assert.deepEqual([...asked].sort(), emails.map((email) => email.subject).sort());
+    allowed = 0;
+    assert.deepEqual(await once([mail(4), mail(5)]), [true, false]);
+    const started = Date.now();
+    const [known, waiting] = await patient([mail(1), mail(20)]);
+    assert.equal(known, false);
+    assert.match(String(waiting), /\(HTTP 429\)\. Nod keeps the checks it finished/);
+    assert.ok(Date.now() - started >= 100);
+    const rested = Date.now();
+    assert.match(String((await patient([mail(21)]))[0]), /HTTP 429/);
+    assert.ok(Date.now() - rested < 100);
   });
-  assert.deepEqual([await forgetful([mail(1)]), await forgetful([mail(1)])], [[false], [false]]);
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.deepEqual(await forgetful([mail(1)]), [true]);
-  let calls = 0;
-  const broken = patientMailCheck(async (list) => {
-    calls++;
-    return list.map(() => 'the check model request failed (HTTP 503)');
-  }, quick);
-  assert.deepEqual(await broken([mail(1)]), ['the check model request failed (HTTP 503)']);
-  assert.equal(calls, 1);
-  const stop = new AbortController();
-  const stopped = patientMailCheck(async (list) => {
-    stop.abort();
-    return list.map(() => 'the read was stopped before its check finished');
-  }, quick);
-  assert.deepEqual(await stopped([mail(1)], stop.signal), [
-    'the read was stopped before its check finished',
-  ]);
+
+  test('an unfinished check is never remembered, and a finished one only for a while', async () => {
+    let answers = 0;
+    const forgetful = rememberedMailCheck(async (list) => list.map(() => ++answers > 1), {
+      ...quick,
+      rememberMs: 30,
+    }).patient;
+    assert.deepEqual([await forgetful([mail(1)]), await forgetful([mail(1)])], [[false], [false]]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(await forgetful([mail(1)]), [true]);
+    let calls = 0;
+    const broken = rememberedMailCheck(async (list) => {
+      calls++;
+      return list.map(() => 'the check model request failed (HTTP 503)');
+    }, quick).patient;
+    assert.deepEqual(await broken([mail(1)]), ['the check model request failed (HTTP 503)']);
+    assert.equal(calls, 1);
+    const stop = new AbortController();
+    const stopped = rememberedMailCheck(async (list) => {
+      stop.abort();
+      return list.map(() => 'the read was stopped before its check finished');
+    }, quick).patient;
+    assert.deepEqual(await stopped([mail(1)], stop.signal), [
+      'the read was stopped before its check finished',
+    ]);
+  });
+
+  test('a secret found by one check stays private when another check of it says no', async () => {
+    const answers: Array<(access: boolean) => void> = [];
+    const { once } = rememberedMailCheck(
+      () => new Promise((resolve) => answers.push((access) => resolve([access]))),
+      quick,
+    );
+    const both = [once([mail(1)]), once([mail(1)])];
+    answers[0]!(true);
+    await both[0];
+    answers[1]!(false);
+    assert.deepEqual(await Promise.all(both), [[true], [true]]);
+    assert.deepEqual(await once([mail(1)]), [true]);
+  });
+
+  test('reads that wait together ask one round at a time, and a quick check never waits', async () => {
+    let busy = 0;
+    let most = 0;
+    let first = true;
+    const { patient, once } = rememberedMailCheck(async (list) => {
+      if (first) return list.map(() => slow);
+      most = Math.max(most, ++busy);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      busy--;
+      return list.map(() => false);
+    }, quick);
+    const reads = Array.from({ length: 6 }, (_, n) => patient([mail(n)]));
+    assert.deepEqual(await once([mail(30)]), [slow]);
+    first = false;
+    assert.deepEqual(await Promise.all(reads), Array(6).fill([false]));
+    assert.equal(most, 1);
+  });
+});
+
+test('a secret in the middle of a long email is found', async () => {
+  const code = 'Your verification code is 482913.';
+  const filler = 'Synthetic newsletter sentence with nothing private in it. ';
+  const check: MailCheck = async (emails) =>
+    emails.map((email) => /482913/.test(`${email.subject} ${email.text}`));
+  const from = 'login@example.test';
+  const messageText = filler.repeat(160) + code + filler.repeat(160);
+  const seen = JSON.stringify(
+    await privateEmailResult({ messages: [{ id: 'long', from, messageText }] }, check),
+  );
+  assert.equal(seen.includes('482913'), false, seen.slice(0, 300));
 });

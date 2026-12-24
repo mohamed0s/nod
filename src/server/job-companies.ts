@@ -28,6 +28,7 @@ import { forgetAccept, takeAccept } from './job-accepts.ts';
 import { companyReplies, followUpOf } from './job-mail.ts';
 import {
   openingChoice,
+  openingName,
   savedOpening,
   type JobOpenings,
   type StoredOpening,
@@ -219,7 +220,10 @@ type PersonState = {
   declined_at: string | null;
   follow_up_at?: string | null;
 };
-type NoLuckRule = Pick<JobProfile, 'noLuck' | 'waves'> & { smallFrom?: number };
+type NoLuckRule = Pick<JobProfile, 'noLuck' | 'waves'> & {
+  smallFrom?: number;
+  invitingAt?: number;
+};
 type WaveSettings = NoLuckRule & Pick<JobProfile, 'inviteLimits'>;
 export type CompanySettings = WaveSettings & Pick<JobProfile, 'applyLimits'>;
 
@@ -246,9 +250,11 @@ function noLuckFrom(people: PersonState[], limits: NoLuckRule) {
   if (!people.length || people.some((person) => person.status === 'referred')) return null;
   const last = Math.max(...people.map((person) => chanceEnd(person, limits.noLuck)));
   if (!Number.isFinite(last)) return null;
-  return people.length < limits.waves.max
-    ? Math.max(last, limits.smallFrom ?? 0) + limits.noLuck.noAcceptDays * day
-    : last;
+  const longer = limits.noLuck.noAcceptDays * day;
+  return Math.max(
+    people.length < limits.waves.max ? Math.max(last, limits.smallFrom ?? 0) + longer : last,
+    limits.invitingAt === undefined ? last : limits.invitingAt + longer,
+  );
 }
 
 export function companyWaves(
@@ -598,6 +604,7 @@ type CompanyRow = {
   status: JobNoLuckChoice;
   no_luck_at: Date | null;
   no_luck_by: 'owner' | 'rule' | null;
+  inviting_at: Date | null;
   apply_session_id: string | null;
   apply_state: 'open' | 'starting' | 'lost' | null;
   apply_progress: 'working' | 'needs_you' | 'done' | null;
@@ -750,7 +757,7 @@ export function createJobCompanies(options: {
     const invites = await inviteCounts(client);
     const search = filter.search?.toLowerCase() ?? null;
     const { rows } = await client.query<CompanyRow>(
-      `SELECT c.id,c.name,c.linkedin_slug,${careersUrl} AS careers_url,c.status,c.no_luck_at,c.no_luck_by,c.apply_session_id,
+      `SELECT c.id,c.name,c.linkedin_slug,${careersUrl} AS careers_url,c.status,c.no_luck_at,c.no_luck_by,c.inviting_at,c.apply_session_id,
          c.apply_by,c.revision,c.updated_at,
          ${applyState} AS apply_state,${applyProgress} AS apply_progress,
          p.open,p.best,COALESCE(f.people,'[]') AS people,f.active,
@@ -776,9 +783,13 @@ export function createJobCompanies(options: {
     );
     const list = rows.map((row): Summary => {
       const reply = replies.get(row.id);
-      const rule = row.status === 'auto' ? automaticNoLuck(row.people, settings, now) : null;
+      const limits = {
+        ...settings,
+        ...(row.inviting_at ? { invitingAt: row.inviting_at.getTime() } : {}),
+      };
+      const rule = row.status === 'auto' ? automaticNoLuck(row.people, limits, now) : null;
       const noLuck = noLuckOf(row, rule);
-      const paced = companyWaves(row.people, settings, invites, now);
+      const paced = companyWaves(row.people, limits, invites, now);
       const waves =
         row.status !== 'auto' && paced.state !== 'waiting' ? { ...paced, until: null } : paced;
       const statuses = new Set(row.people.map((person) => person.status));
@@ -1584,20 +1595,31 @@ export function createJobCompanies(options: {
   ) {
     const companyId = parse(z.uuid(), id, 'The company id');
     const chosen = choice && (await options.openings.chosen(client, companyId, choice));
-    const { rowCount } = await client.query(
-      'UPDATE job_companies SET opening=$3 WHERE owner_id=$1 AND id=$2',
-      [ownerId, companyId, chosen && JSON.stringify(chosen)],
+    const { rows: companies } = await client.query<{ opening: unknown }>(
+      'SELECT opening FROM job_companies WHERE owner_id=$1 AND id=$2 FOR UPDATE',
+      [ownerId, companyId],
     );
-    if (!rowCount) throw failure('Company not found.', 404);
-    const next = newOnly ? null : await options.openings.forCompany(client, companyId);
-    if (!next) return;
+    if (!companies[0]) throw failure('Company not found.', 404);
+    await client.query(
+      `UPDATE job_companies SET opening=$3,inviting_at=CASE WHEN $4 THEN now() ELSE inviting_at END
+       WHERE owner_id=$1 AND id=$2`,
+      [ownerId, companyId, chosen && JSON.stringify(chosen), Boolean(chosen)],
+    );
+    if (newOnly) return;
+    const withdrawn = savedOpening(companies[0].opening);
+    const next = await options.openings.forCompany(client, companyId);
+    if (!next && !withdrawn) return;
     const { rows } = await client.query<PersonRow>(
       `SELECT * FROM job_people WHERE owner_id=$1 AND company_id=$2 AND status IN ('invited','accepted')
          AND opening->>'by' IS DISTINCT FROM 'owner' ORDER BY created_at,id FOR UPDATE`,
       [ownerId, companyId],
     );
-    for (const row of rows)
-      await change(client, row, { opening: { ...next, by: 'guess' } }, 'The person');
+    for (const row of rows) {
+      const own = savedOpening(row.opening);
+      if (next) await change(client, row, { opening: { ...next, by: 'guess' } }, 'The person');
+      else if (own && withdrawn && openingName(own) === openingName(withdrawn))
+        await change(client, row, { opening: null }, 'The person');
+    }
   }
 
   async function removePeople(client: Query, ids: string[]) {
@@ -1703,7 +1725,7 @@ export function createJobCompanies(options: {
           .map((column) => `${column}=${chat}.${column}`)
           .join(',')},
         apply_origins=ARRAY(SELECT DISTINCT unnest(k.apply_origins||d.apply_origins)),
-        opening=COALESCE(k.opening,d.opening),
+        opening=COALESCE(k.opening,d.opening),inviting_at=GREATEST(k.inviting_at,d.inviting_at),
         outcome=CASE WHEN d.outcome_at>k.outcome_at OR k.outcome_at IS NULL THEN d.outcome ELSE k.outcome END,
         outcome_at=GREATEST(k.outcome_at,d.outcome_at),revision=k.revision+1,updated_at=now()
       FROM d WHERE k.owner_id=$1 AND k.id=$2`);

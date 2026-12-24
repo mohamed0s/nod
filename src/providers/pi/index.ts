@@ -1127,22 +1127,23 @@ export function createPiAgent(options: {
                           );
                           const loaded = (result.details as { loaded?: string[] } | undefined)
                             ?.loaded;
-                          if (budget.compact && loaded?.length)
-                            return {
-                              ...result,
-                              content: [
-                                { type: 'text' as const, text: `Loaded: ${loaded.join(', ')}` },
-                              ],
-                            };
-                          const guides = (loaded ?? []).flatMap((name) => {
+                          if (!loaded?.length) return result;
+                          const content = [
+                            {
+                              type: 'text' as const,
+                              text: budget.compact
+                                ? `Loaded: ${loaded.join(', ')}`
+                                : `Loaded and available from your next call: ${loaded.join(', ')}`,
+                            },
+                          ];
+                          if (budget.compact) return { ...result, content };
+                          const guides = loaded.flatMap((name) => {
                             const deferred = byName.get(name)?.deferred;
                             if (!deferred?.guide || guided.has(deferred.namespace)) return [];
                             guided.add(deferred.namespace);
                             return [{ type: 'text' as const, text: deferred.guide }];
                           });
-                          return guides.length
-                            ? { ...result, content: [...result.content, ...guides] }
-                            : result;
+                          return { ...result, content: [...content, ...guides] };
                         },
                       }),
                   }),
